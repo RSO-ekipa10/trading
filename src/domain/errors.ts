@@ -1,0 +1,37 @@
+// Rule violations of the domain. They carry a stable code; the caller decides what each one means.
+export type DomainErrorCode =
+  // Input that breaks a rule of its own (a bad request, 400).
+  | "invalid_amount"
+  | "invalid_side"
+  | "invalid_price"
+  | "invalid_shares"
+  | "invalid_offers"
+  | "invalid_market_id"
+  | "invalid_user_id"
+  | "invalid_tenant_id"
+  | "invalid_outcome"
+  | "crossed_offers"
+  // A valid request that the current state refuses (a conflict, 409).
+  | "insufficient_credits"
+  | "insufficient_liquidity"
+  | "insufficient_holdings"
+  | "price_limit_exceeded"
+  | "market_not_open"
+  | "market_closed"
+  // A number left the range of exact integers, or an event would make a balance or a holding negative. Both mean a bug
+  // or corrupt data: the transaction is refused and nothing is written.
+  | "amount_out_of_range"
+  | "invariant_violated";
+
+export class DomainError extends Error {
+  constructor(
+    readonly code: DomainErrorCode,
+    message: string,
+    readonly field?: string,
+    /** Machine-readable facts for the caller, for example the largest amount the offers can fill. */
+    readonly details?: Readonly<Record<string, unknown>>,
+  ) {
+    super(message);
+    this.name = "DomainError";
+  }
+}

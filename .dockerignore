@@ -6,6 +6,7 @@ coverage
 reports
 helm
 tests
+contracts/*
 Dockerfile
 .dockerignore
 .gitignore
