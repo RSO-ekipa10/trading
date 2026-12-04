@@ -57,7 +57,12 @@ keys cannot be fetched.
 
 | Endpoint | Client | Answers |
 |---|---|---|
+| `POST /v1/internal/market-funding` | `markets` | `201` funded, `200` for a repeat, `409 insufficient_credits` or `market_closed`, `422` for a market funded before with other values, `400` |
 | `POST /v1/internal/debits` | `payments` | `200` debited, `409 insufficient_credits`, `422` for a withdrawal id used with other values or for another tenant, `400` |
+
+A funding takes `amount` credits from the creator and turns them into pairs held by the market's bot account. The
+`Idempotency-Key` is required and must equal the market id. Only a completed funding is stored under it: a refusal leaves
+nothing behind, and the same request may be made again once the credits are there. `MarketFunded` goes to the outbox.
 
 A debit is idempotent by its `withdrawalId`; the optional `Idempotency-Key` must equal it. Both answers, the debit and the
 refusal for too few credits, are final and stored under the id. Payments' events are applied too: a deposit is credited
@@ -146,11 +151,13 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 - An **identity provider** (Keycloak) whose realm issues the service tokens: one client for each of `markets`,
   `payments` and `market-maker`, with the audience `INTERNAL_AUTH_AUDIENCE`.
+- **Markets**, which funds each market on the internal port and announces `MarketOpened`, `MarketClosed` and
+  `MarketResolved`.
 - **Payments**, which calls the debit endpoint of the internal port.
 
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
-`TRADING_BASE_URL` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod (the chart leaves it empty so
-that a deploy without it stops at start).
+`TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
+(the chart leaves it empty so that a deploy without it stops at start).
 
 ## Tests
 

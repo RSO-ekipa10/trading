@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { CREDIT, TENANT_A, TENANT_B, TRADER, balanceOf, grant } from "../usecases/core.js";
+import { CREATOR, CREDIT, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER, balanceOf, grant, marketClosed } from "../usecases/core.js";
 import { callInternal, createHarness, expectInternalContract, sign, signService, signStranger } from "../support/harness.js";
 import type { Harness } from "../support/harness.js";
 
 const DEBITS = "/v1/internal/debits";
+const FUNDING = "/v1/internal/market-funding";
 const WITHDRAWAL = "018f3c1e-7a00-7000-8000-0000000000d1";
 const debitBody = (patch: Record<string, unknown> = {}) => ({ withdrawalId: WITHDRAWAL, tenantId: TENANT_A, userId: TRADER, amount: 40, ...patch });
 
@@ -128,5 +129,85 @@ describe("POST /v1/internal/debits", () => {
     const header = await callInternal(h, "POST", DEBITS, { token, body: debitBody(), headers: { "idempotency-key": "018f3c1e-7a00-7000-8000-0000000000d9" } });
     expect(header.status).toBe(400);
     expect(header.body?.["errors"]).toEqual([expect.objectContaining({ field: "Idempotency-Key" })]);
+  });
+});
+
+describe("POST /v1/internal/market-funding", () => {
+  const fundingBody = (marketId: string, patch: Record<string, unknown> = {}) => ({ marketId, tenantId: TENANT_A, creatorId: CREATOR, amount: 300, ...patch });
+  const fund = async (marketId: string, patch: Record<string, unknown> = {}, headers: Record<string, string> = { "idempotency-key": marketId }) =>
+    callInternal(h, "POST", FUNDING, { token: await signService("markets"), body: fundingBody(marketId, patch), headers });
+  const outboxTypes = () => h.core.store.snapshot().outbox.map((row) => row.type);
+
+  it("answers 201 for the funding and 200 with the same body for every repeat, and takes the credits once", async () => {
+    await grant(h.core, CREATOR, 1000);
+    const first = await fund(MARKET_1);
+    const again = await fund(MARKET_1);
+
+    expect(first.status).toBe(201);
+    expect(again.status).toBe(200);
+    for (const answer of [first, again]) {
+      expect(answer.body).toEqual({ marketId: MARKET_1, amount: 300, fundedAt: first.body?.["fundedAt"] });
+      expectInternalContract(FUNDING, "POST", answer);
+    }
+    expect(new Date(first.body?.["fundedAt"]).toISOString()).toBe(first.body?.["fundedAt"]);
+    expect(balanceOf(h.core, CREATOR)).toBe(700 * CREDIT);
+    expect(outboxTypes().filter((type) => type.includes("MarketFunded"))).toHaveLength(1);
+  });
+
+  it("answers 409 when the credits are too few, stores nothing under the key, and funds once the credits are there", async () => {
+    const refused = await fund(MARKET_2, { amount: 900 });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: "insufficient_credits" });
+    expectInternalContract(FUNDING, "POST", refused);
+    expect(h.core.store.snapshot().tenantData[TENANT_A]?.marketStates.map((market) => market.marketId)).not.toContain(MARKET_2);
+
+    await grant(h.core, CREATOR, 900);
+    expect((await fund(MARKET_2, { amount: 900 })).status).toBe(201);
+  });
+
+  it("answers 409 market_closed for a market that was closed before it was funded", async () => {
+    const closedId = "018f3c1e-7a00-7000-8000-000000000103";
+    await h.core.useCases.recordMarketEvent.execute(marketClosed(h.core, { marketId: closedId }));
+    const answer = await fund(closedId);
+    expect(answer.status).toBe(409);
+    expect(answer.body).toMatchObject({ code: "market_closed" });
+    expectInternalContract(FUNDING, "POST", answer);
+  });
+
+  it("answers 422 when the market comes back with another body", async () => {
+    const answer = await fund(MARKET_1, { amount: 301 });
+    expect(answer.status).toBe(422);
+    expect(answer.body).toMatchObject({ code: "idempotency_key_reused" });
+    expectInternalContract(FUNDING, "POST", answer);
+  });
+
+  it("answers 400 for wrong fields and for an Idempotency-Key that is missing or not the market id", async () => {
+    const token = await signService("markets");
+    const invalid = await callInternal(h, "POST", FUNDING, { token, body: { marketId: "x", tenantId: TENANT_A, amount: 0 } });
+    expect(invalid.status).toBe(400);
+    expect((invalid.body?.["errors"] as Array<{ field: string }>).map((issue) => issue.field).sort()).toEqual(["amount", "creatorId", "marketId"]);
+    expectInternalContract(FUNDING, "POST", invalid);
+
+    for (const headers of [{} as Record<string, string>, { "idempotency-key": MARKET_2 }]) {
+      const answer = await fund(MARKET_1, {}, headers);
+      expect(answer.status).toBe(400);
+      expect(answer.body?.["errors"]).toEqual([expect.objectContaining({ field: "Idempotency-Key" })]);
+    }
+  });
+
+  it("admits the markets service only, and only with a valid token", async () => {
+    for (const token of [await signService("payments"), await signService("market-maker"), await sign()]) {
+      const answer = await callInternal(h, "POST", FUNDING, { token, body: fundingBody(MARKET_1), headers: { "idempotency-key": MARKET_1 } });
+      expect(answer.status).toBe(403);
+      expectInternalContract(FUNDING, "POST", answer);
+    }
+    const anonymous = await callInternal(h, "POST", FUNDING, { body: fundingBody(MARKET_1) });
+    expect(anonymous.status).toBe(401);
+    expectInternalContract(FUNDING, "POST", anonymous);
+
+    h.failKeys(true);
+    const down = await fund(MARKET_1);
+    expect(down.status).toBe(503);
+    expectInternalContract(FUNDING, "POST", down);
   });
 });

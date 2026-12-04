@@ -5,6 +5,7 @@ import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
+import { FundMarket } from "./usecases/fund-market.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { requestHash } from "./usecases/support.js";
 import { buildInternalApp } from "./web/internal-app.js";
@@ -34,6 +35,8 @@ async function main(): Promise<void> {
   logger.warn({}, "Keeping all data in memory");
   const store = new MemoryStore({ autoProvision: true, logger });
 
+  const deps = { store, clock: systemClock, ids: randomIds, logger };
+
   const publicApp = buildPublicApp({
     logger,
     health: { ping: () => store.ping(), isDraining: () => shuttingDown },
@@ -42,7 +45,7 @@ async function main(): Promise<void> {
   const { auth, internalAuth } = config;
   const internalApp = buildInternalApp({
     logger,
-    useCases: { debitWithdrawal: new DebitWithdrawal({ store, clock: systemClock, ids: randomIds, logger }) },
+    useCases: { fundMarket: new FundMarket(deps), debitWithdrawal: new DebitWithdrawal(deps) },
     auth: {
       jwks: createRemoteJWKSet(new URL(auth.jwksUrl), { timeoutDuration: 3000 }),
       issuer: auth.issuer,
@@ -53,7 +56,7 @@ async function main(): Promise<void> {
   });
 
   // Test credits are seed data of a local run. Each entry is granted once: its grant id comes from its content.
-  const grantCredits = new GrantCredits({ store, clock: systemClock, ids: randomIds, logger });
+  const grantCredits = new GrantCredits(deps);
   for (const entry of config.seedCredits) {
     await store.ensureTenant(entry.tenantId, systemClock.now());
     const grantId = `seed-${requestHash(entry).slice(0, 32)}`;

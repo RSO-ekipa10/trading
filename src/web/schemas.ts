@@ -4,6 +4,7 @@ const integer = { type: "integer" } as const;
 const uuid = { type: "string", format: "uuid" } as const;
 /** Whole credits, as payments and markets carry them. */
 const amount = { type: "integer", minimum: 1, maximum: 1_000_000 } as const;
+const dateTime = { type: "string", format: "date-time" } as const;
 const userIdText = { type: "string", minLength: 1, maxLength: 255 } as const;
 
 const fieldError = {
@@ -28,6 +29,11 @@ export const problemSchema = {
 
 const errorResponses = { "4xx": problemSchema, "5xx": problemSchema } as const;
 
+const fundedResponse = {
+  type: "object",
+  properties: { marketId: uuid, amount: integer, fundedAt: dateTime },
+} as const;
+
 export const schemas = {
   health: {
     response: {
@@ -37,6 +43,19 @@ export const schemas = {
   },
 
   // The internal API.
+  fundMarket: {
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["marketId", "tenantId", "creatorId", "amount"],
+      properties: { marketId: uuid, tenantId: uuid, creatorId: userIdText, amount },
+    },
+    response: {
+      200: fundedResponse,
+      201: fundedResponse,
+      ...errorResponses,
+    },
+  },
   debitCredits: {
     body: {
       type: "object",

@@ -89,6 +89,7 @@ export interface DebitWithdrawalUseCase {
 
 /** What the internal web application needs. */
 export interface InternalUseCases {
+  fundMarket: FundMarketUseCase;
   debitWithdrawal: DebitWithdrawalUseCase;
 }
 
