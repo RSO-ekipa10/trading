@@ -84,7 +84,8 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share | nothing outside itself |
+| `src/usecases` | The ports (interfaces) the other layers share, the errors a use case can raise and their retry helper | the domain |
+| `src/adapters` | Implementations of the ports: the clock and id generator, and the in-memory store | the domain and the ports |
 | `src/web` | The Fastify application, problem details, the health routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |

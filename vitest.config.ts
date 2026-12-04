@@ -12,8 +12,9 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
-      // The composition root only wires things together; the tests build the applications themselves.
-      exclude: ["src/main.ts"],
+      // The composition root only wires things together; the tests build the applications themselves. The ports are
+      // interfaces only.
+      exclude: ["src/main.ts", "src/usecases/ports.ts"],
       reporter: ["text", "lcov", "json-summary"],
       reportsDirectory: "coverage",
       thresholds: { lines: 80, functions: 80, statements: 80 },

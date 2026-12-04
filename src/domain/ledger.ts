@@ -118,6 +118,14 @@ export const BOT_EVENT_TYPES = ["BotFunded", "BotSharesSold", "BotSettled", "Bot
 
 export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = [...new Set<LedgerEventType>([...USER_EVENT_TYPES, ...BOT_EVENT_TYPES])];
 
+/** Who and what caused an event: ids only, never personal data (DM-14). */
+export interface LedgerMeta {
+  correlationId: string;
+  causationId: string;
+  /** The user subject, a service client ("client:payments") or "system" for a consumed event. */
+  actor: string;
+}
+
 /**
  * The business key of an event: the ledger table holds UNIQUE (type, business_key), the last guard against crediting a
  * deposit, debiting or refunding a withdrawal, funding or settling a market twice (DM-10). PositionSettled is unique
