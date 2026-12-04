@@ -1,6 +1,10 @@
+import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { GrantCredits } from "./usecases/grant-credits.js";
+import { requestHash } from "./usecases/support.js";
 import { buildPublicApp } from "./web/public-app.js";
 
 // Composition root: configuration, then the web application, then the shutdown.
@@ -22,11 +26,25 @@ async function main(): Promise<void> {
   // True from the first SIGTERM on; the readiness probe reads it.
   let shuttingDown = false;
 
+  // Everything is kept in memory until a database exists. A tenant is registered on first use, because no TenantCreated
+  // event arrives to do it.
+  logger.warn({}, "Keeping all data in memory");
+  const store = new MemoryStore({ autoProvision: true, logger });
+
   const publicApp = buildPublicApp({
     logger,
-    // Nothing to check yet.
-    health: { ping: () => Promise.resolve(), isDraining: () => shuttingDown },
+    health: { ping: () => store.ping(), isDraining: () => shuttingDown },
   });
+
+  // Test credits are seed data of a local run. Each entry is granted once: its grant id comes from its content.
+  const grantCredits = new GrantCredits({ store, clock: systemClock, ids: randomIds, logger });
+  for (const entry of config.seedCredits) {
+    await store.ensureTenant(entry.tenantId, systemClock.now());
+    const grantId = `seed-${requestHash(entry).slice(0, 32)}`;
+    const outcome = await grantCredits.execute({ ...entry, grantId, reason: "SEED_CREDITS" });
+    logger.info({ tenantId: entry.tenantId, userId: entry.userId, amount: entry.amount, outcome }, "Seed credits");
+  }
+
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
   logger.info({ port: config.port }, "Listening");
 

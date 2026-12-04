@@ -3,14 +3,14 @@ import { Writable } from "node:stream";
 import { expect } from "vitest";
 import { createLogger } from "../../src/logger.js";
 import { buildPublicApp } from "../../src/web/public-app.js";
+import { createCore } from "../usecases/core.js";
+import type { CoreOptions } from "../usecases/core.js";
 import { internalResponseErrors, publicResponseErrors } from "./contracts.js";
 
-export interface HarnessOptions {
-  /** What the readiness probe asks; default: always ready. */
-  ping?: () => Promise<void>;
-}
+/** `provision` and `autoProvision` are those of createCore. */
+export type HarnessOptions = CoreOptions;
 
-/** The public application with a logger that collects its lines. */
+/** The public application over a memory store, with a logger that collects its lines. `core` is what it runs on. */
 export async function createHarness(options: HarnessOptions = {}) {
   const logLines: string[] = [];
   let draining = false;
@@ -21,9 +21,10 @@ export async function createHarness(options: HarnessOptions = {}) {
     },
   });
   const logger = createLogger("info", sink);
+  const core = await createCore(options);
   const publicApp = buildPublicApp({
     logger,
-    health: { ping: options.ping ?? (() => Promise.resolve()), isDraining: () => draining },
+    health: { ping: () => core.store.ping(), isDraining: () => draining },
   });
   await publicApp.ready();
 
@@ -35,7 +36,7 @@ export async function createHarness(options: HarnessOptions = {}) {
     await publicApp.close();
   };
 
-  return { publicApp, logLines, logger, setDraining, close };
+  return { publicApp, core, logLines, logger, setDraining, close };
 }
 
 export type Harness = Awaited<ReturnType<typeof createHarness>>;

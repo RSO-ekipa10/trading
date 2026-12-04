@@ -13,7 +13,7 @@ function problemsOf(env: NodeJS.ProcessEnv): string[] {
 
 describe("loadConfig", () => {
   it("starts with nothing set as a production run: port 8080, info logs, five seconds of drain", () => {
-    expect(loadConfig({})).toEqual({ appEnv: "production", isLocal: false, port: 8080, logLevel: "info", shutdownDelayMs: 5000 });
+    expect(loadConfig({})).toEqual({ appEnv: "production", isLocal: false, port: 8080, logLevel: "info", shutdownDelayMs: 5000, seedCredits: [] });
   });
 
   it("runs locally with no wait on shutdown", () => {
@@ -27,6 +27,7 @@ describe("loadConfig", () => {
       port: 9000,
       logLevel: "debug",
       shutdownDelayMs: MAX_SHUTDOWN_DELAY_MS,
+      seedCredits: [],
     });
   });
 
@@ -52,4 +53,29 @@ describe("loadConfig", () => {
   it("puts every problem into the message of the ConfigError", () => {
     expect(() => loadConfig({ PORT: "0", LOG_LEVEL: "loud" })).toThrow(/Invalid configuration:\n- PORT .*\n- LOG_LEVEL /);
   });
+});
+
+describe("SEED_CREDITS", () => {
+  const TENANT = "018F3C1E-7A00-7000-8000-0000000000AA";
+
+  it("is read in local mode: each entry names a tenant, a user and the credits", () => {
+    const config = loadConfig({ APP_ENV: "local", SEED_CREDITS: ` ${TENANT}/user-1=5000, ,${TENANT}/team/lead = 1000000 ` });
+    expect(config.seedCredits).toEqual([
+      { tenantId: TENANT.toLowerCase(), userId: "user-1", amount: 5000 },
+      { tenantId: TENANT.toLowerCase(), userId: "team/lead", amount: 1_000_000 },
+    ]);
+  });
+
+  it("is refused outside local mode, with the reason", () => {
+    expect(problemsOf({ SEED_CREDITS: `${TENANT}/user-1=5` })).toEqual(["SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data"]);
+    expect(loadConfig({ APP_ENV: "local" }).seedCredits).toEqual([]);
+  });
+
+  it.each(["user-1=5", `${TENANT}`, `${TENANT}/user-1`, `${TENANT}/=5`, `${TENANT}/user-1=0`, `${TENANT}/user-1=1000001`, `${TENANT}/user-1=1.5`, `${TENANT}/user-1=ten`, `nope/user-1=5`, `/user-1=5`])(
+    "names the entry that is wrong: %s",
+    (entry) => {
+      const problems = problemsOf({ APP_ENV: "local", SEED_CREDITS: `${TENANT}/ok=1,${entry}` });
+      expect(problems).toEqual(["SEED_CREDITS entry 2 must be <tenantId>/<userId>=<credits> with a UUID tenant and 1 to 1000000 credits"]);
+    },
+  );
 });

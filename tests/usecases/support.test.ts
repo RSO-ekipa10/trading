@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ConcurrentUpdate, LedgerConflict } from "../../src/usecases/errors.js";
-import { CONFLICT_ATTEMPTS, withConflictRetry } from "../../src/usecases/support.js";
+import { CONFLICT_ATTEMPTS, requestHash, stableStringify, withConflictRetry } from "../../src/usecases/support.js";
 
 describe("withConflictRetry", () => {
   const lost = () => new LedgerConflict("version", "account:a");
@@ -33,5 +33,19 @@ describe("withConflictRetry", () => {
     });
     await expect(run).rejects.toThrow("disk full");
     expect(calls).toBe(1);
+  });
+});
+
+describe("request fingerprints", () => {
+  it("writes objects with sorted keys and without undefined members, at every depth", () => {
+    expect(stableStringify({ b: 1, a: [1, { d: 2, c: undefined, a: null }] })).toBe('{"a":[1,{"a":null,"d":2}],"b":1}');
+    expect(stableStringify("x")).toBe('"x"');
+    expect(stableStringify(undefined)).toBe("null");
+  });
+
+  it("is the same for requests that differ only in key order, and different for any other change", () => {
+    expect(requestHash({ marketId: "m", amount: 5 })).toBe(requestHash({ amount: 5, marketId: "m" }));
+    expect(requestHash({ amount: 5 })).not.toBe(requestHash({ amount: 6 }));
+    expect(requestHash({ amount: 5 })).toMatch(/^[0-9a-f]{64}$/);
   });
 });

@@ -1,8 +1,8 @@
 # trading
 
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
-the service is a process that reads its configuration, writes JSON logs, answers the three health probes and shuts
-down gracefully.
+the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, and keeps
+tenants and credits in memory.
 
 ## Configuration
 
@@ -15,6 +15,7 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `PORT` | `8080` | Port of the HTTP server (1 to 65535) |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | Drain time after SIGTERM (0 to 15000), see "Shutdown" |
+| `SEED_CREDITS` | empty | Local runs only: test credits to grant at startup, comma-separated `<tenantId>/<userId>=<credits>` (UUID tenant, 1 to 1 000 000 credits). Each entry is granted once. Refused unless `APP_ENV=local` |
 
 ## API
 
@@ -36,6 +37,26 @@ The tests check the code against them; so far the health answers are checked aga
 - Credits and shares live in a ledger of event streams, one per user account and one per market's bot account. A pure
   `evolve` folds the events of a stream and refuses any balance or holding below zero (ADR-056).
 
+## How the ledger works
+
+Credits and shares are not stored as numbers that change. Every movement is an event appended to a ledger, and balances
+and positions are a projection of those events that can be rebuilt from them.
+
+- **Streams.** `account:<userId>` holds a user's credits and positions. `bot:<marketId>` is the account of a market's
+  bot; its owner is the market's creator. A stream's events have the versions 1, 2, 3 and so on, and an append names the
+  version it expects the stream to be at.
+- **Event types.** On user streams: `CreditsGranted` (test credits), `DepositCredited`, `WithdrawalDebited`,
+  `WithdrawalRefunded`, `MarketFundingPaid`, `SharesBought`, `PositionSettled`, `HoldingsReturned`, `PairsRedeemed`. On
+  bot streams: `BotFunded`, `BotSharesSold`, `BotSettled`, `BotHoldingsReturned`, `PairsRedeemed`. These types stay
+  inside the service; the events other services read are separate ones.
+- **No double booking.** A version can be taken once per stream, and an event type with a business key (a grant id, a
+  deposit id, a withdrawal id, a market id) can be written once. An append that loses either race fails with a
+  conflict and the request is decided again from the new state; after three tries it answers
+  `concurrent_update` (503).
+- **Replay.** Folding the events of a stream gives its balance and positions; the stored projections must equal that.
+  `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
+  every scenario.
+
 ## Health probes
 
 On the public port, without a token:
@@ -43,7 +64,7 @@ On the public port, without a token:
 | Path | Answers 200 when | Otherwise |
 |---|---|---|
 | `GET /health/startup` | the service listens | |
-| `GET /health/ready` | the service is not shutting down | 503 `shutting_down`, or 503 `not_ready` when the readiness check fails |
+| `GET /health/ready` | the service is not shutting down and the store answers | 503 `shutting_down`, or 503 `not_ready` when the readiness check fails |
 | `GET /health/live` | the process runs | |
 
 Errors are problem details (RFC 9457, `application/problem+json`). Every answer under `/v1/` carries
@@ -63,13 +84,16 @@ The delay is limited to 15 seconds so that delay plus close ends inside the 30 s
 
 ## Run locally
 
-Node.js 24 is required.
+Node.js 24 is required. The service keeps all of its data in memory and registers a tenant on its first use, so it
+needs nothing else:
 
 ```bash
 npm ci
 npm run build
-APP_ENV=local npm start
+APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm start
 ```
+
+`SEED_CREDITS` grants test credits when the process starts; the data is gone when it stops.
 
 ## Tests
 
@@ -84,7 +108,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the errors a use case can raise and their retry helper | the domain |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, and the in-memory store | the domain and the ports |
 | `src/web` | The Fastify application, problem details, the health routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

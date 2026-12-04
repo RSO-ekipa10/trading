@@ -32,10 +32,10 @@
     },
     "env": {
       "type": "object",
-      "description": "Non-secret startup settings only. PORT is rendered by the chart from service.port. APP_ENV=local is for development machines and is refused here.",
+      "description": "Non-secret startup settings only. PORT is rendered by the chart from service.port. APP_ENV=local and SEED_CREDITS are for development machines and are refused here.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["PORT"] }
+        "not": { "enum": ["PORT", "SEED_CREDITS"] }
       },
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "const": "local" } },

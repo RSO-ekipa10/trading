@@ -60,7 +60,8 @@ describe("health", () => {
   });
 
   it("is not ready when the storage does not answer, and still alive", async () => {
-    const own = await createHarness({ ping: () => Promise.reject(new Error("the storage is down")) });
+    const own = await createHarness();
+    own.core.store.ping = () => Promise.reject(new Error("the storage is down"));
     const ready = await call(own, "GET", "/health/ready");
     expect(ready.status).toBe(503);
     expect(ready.body).toMatchObject({ code: "not_ready" });
@@ -84,12 +85,11 @@ describe("health", () => {
 
   it("does not ask the storage while draining", async () => {
     let asked = 0;
-    const own = await createHarness({
-      ping: () => {
-        asked += 1;
-        return Promise.resolve();
-      },
-    });
+    const own = await createHarness();
+    own.core.store.ping = () => {
+      asked += 1;
+      return Promise.resolve();
+    };
     own.setDraining(true);
     await call(own, "GET", "/health/ready");
     expect(asked).toBe(0);
