@@ -74,6 +74,10 @@ The lint fails when an inner layer imports an outer one.
 
 ## Delivery
 
+Pull requests run the organization's shared pipeline: workflow lint, lint, type check, tests with coverage, chart checks
+and an image build. A merge to `main` also pushes the image to Docker Hub; the deploy is switched off in the workflow (`deploy: false`). The workflow is
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
+
 The image holds `dist/` and the production dependencies, exposes port 8080, and runs as a non-root user on a read-only
 file system. `docker build -t trading .` builds it.
 

@@ -1,0 +1,3 @@
+# Pipeline and deploy definitions decide what runs in prod: both maintainers own them.
+/.github/ @radov02 @DominikkMaximus
+/helm/ @radov02 @DominikkMaximus
