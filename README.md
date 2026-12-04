@@ -83,7 +83,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 
 | Path | Holds | May import |
 |---|---|---|
-| `src/domain` | Units and the ledger of event streams; pure rules, imports nothing outside | nothing outside the domain |
+| `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share | nothing outside itself |
 | `src/web` | The Fastify application, problem details, the health routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

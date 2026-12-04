@@ -5,7 +5,7 @@ import { creditsToMicro, wholeCredits } from "./units.js";
 
 // The decide side of the ledger for credit movements (DM-07): each function takes the current state of the streams it
 // touches and returns the events to append, with the expected version of each stream and the state after them. It
-// never writes anything; the use case appends the events and saves the projection in one transaction.
+// never writes anything; the caller appends the events and saves the projection in one transaction.
 
 /** Events for one stream: append them with `expectedVersion`, then save `next` as the projection. */
 export interface StreamDecision {

@@ -33,7 +33,7 @@ export interface MarketState {
   fundingMicro: number | null;
   /** Set exactly when the market is resolved. */
   outcome: Outcome | null;
-  /** +1 for every trade; the bot replaces its offers based on it (ADR-041) and market-data orders prices by it. */
+  /** +1 for every trade; it orders the trades of a market (ADR-041). */
   tradeSequence: number;
   fundedAt: Date | null;
   openedAt: Date | null;

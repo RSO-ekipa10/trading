@@ -62,10 +62,13 @@ describe("orders and offers on the market copy", () => {
       expect(offerRefusal(state, NOW)).toBe(`The market is ${state.status}`);
       expect(codeOf(() => assertOffersAccepted(state, NOW))).toBe("market_not_open");
     }
+    let refusal: unknown;
     try {
       assertOffersAccepted(closed, NOW);
     } catch (error) {
-      expect((error as DomainError).details).toEqual({ status: "closed" });
+      refusal = error;
     }
+    expect(refusal).toBeInstanceOf(DomainError);
+    expect((refusal as DomainError).details).toEqual({ status: "closed" });
   });
 });

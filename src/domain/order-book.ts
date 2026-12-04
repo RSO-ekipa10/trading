@@ -31,9 +31,6 @@ export interface Offer {
   sharesMicro: number;
 }
 
-/** The most offers per side the bot may post; the runtime setting MAX_OFFERS_PER_SIDE is at most this. */
-export const MAX_OFFERS_PER_SIDE_LIMIT = 50;
-
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** YES before NO, cheapest first: the order the book is stored and shown in. */

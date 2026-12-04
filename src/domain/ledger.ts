@@ -5,8 +5,8 @@ import type { Side } from "./units.js";
 // The ledger as an event store (DM-07, ADR-005, ADR-056). Every movement of credits and shares is an event appended to
 // one stream: one stream per user account ("account:<userId>") and one per market's bot account ("bot:<marketId>",
 // which belongs to the market's creator). Balances and positions are projections: the fold of `evolve` over a stream's
-// events, rebuilt by replay. These event types are internal (DM-08): they never leave trading; the use cases write the
-// matching public events (TradeExecuted, ...) into the outbox in the same transaction.
+// events, rebuilt by replay. These event types are internal (DM-08): they never leave trading; the public events
+// (TradeExecuted, ...) are separate types, written in the same transaction as the ledger events they describe.
 // All quantities are micro-units (src/domain/units.ts).
 
 export type AccountKind = "user" | "bot";
@@ -118,14 +118,6 @@ export const BOT_EVENT_TYPES = ["BotFunded", "BotSharesSold", "BotSettled", "Bot
 
 export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = [...new Set<LedgerEventType>([...USER_EVENT_TYPES, ...BOT_EVENT_TYPES])];
 
-/** Who and what caused an event (DM-07 meta); ids only (DM-14). */
-export interface LedgerMeta {
-  correlationId: string;
-  causationId: string;
-  /** The user subject, a service client ("client:payments") or "system" for a consumed event. */
-  actor: string;
-}
-
 /**
  * The business key of an event: the ledger table holds UNIQUE (type, business_key), the last guard against crediting a
  * deposit, debiting or refunding a withdrawal, funding or settling a market twice (DM-10). PositionSettled is unique
@@ -167,7 +159,7 @@ export const EMPTY_HOLDING: Holding = Object.freeze({ yesMicro: 0, noMicro: 0 })
 
 /**
  * The state of one account: the projection of its stream. `positions` holds only the markets that were loaded or that
- * the events touched; a use case loads every market its decision touches, because the projection is saved with the
+ * the events touched; the caller loads every market its decision touches, because the projection is saved with the
  * absolute values of exactly these positions.
  */
 export interface AccountState {

@@ -37,7 +37,7 @@ export interface SettlementSummary {
 }
 
 export interface SettlementDecision {
-  /** The bot account first, then the user accounts by stream id (the lock order of the use case). */
+  /** The bot account first, then the user accounts by stream id (the lock order). */
   decisions: StreamDecision[];
   summary: SettlementSummary;
 }

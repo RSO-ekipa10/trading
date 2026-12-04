@@ -1,6 +1,6 @@
-// Rule violations of the domain. They carry a stable code; the use cases decide what each one means for a caller.
+// Rule violations of the domain. They carry a stable code; the caller decides what each one means.
 export type DomainErrorCode =
-  // Input that breaks a rule of its own (the use cases answer 400).
+  // Input that breaks a rule of its own (a bad request, 400).
   | "invalid_amount"
   | "invalid_side"
   | "invalid_price"
@@ -11,7 +11,7 @@ export type DomainErrorCode =
   | "invalid_tenant_id"
   | "invalid_outcome"
   | "crossed_offers"
-  // A valid request that the current state refuses (the use cases answer 409).
+  // A valid request that the current state refuses (a conflict, 409).
   | "insufficient_credits"
   | "insufficient_liquidity"
   | "insufficient_holdings"

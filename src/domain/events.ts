@@ -10,7 +10,6 @@ export const EVENT_SOURCE = "/chance/trading";
 export const SUBJECT_PREFIX = "chance.trading";
 
 export type EventName = "TradeExecuted" | "MarketFunded" | "MarketSettled" | "WithdrawalRefunded";
-export const EVENT_NAMES: readonly EventName[] = ["TradeExecuted", "MarketFunded", "MarketSettled", "WithdrawalRefunded"];
 
 export interface CloudEvent<TData> {
   specversion: "1.0";
@@ -26,7 +25,7 @@ export interface CloudEvent<TData> {
   data: TData;
 }
 
-/** What the use case knows about the event it is writing. */
+/** What the caller knows about the event it is writing. */
 export interface EventContext {
   eventId: string;
   tenantId: string;
@@ -36,7 +35,7 @@ export interface EventContext {
 }
 
 /**
- * A trade against the bot's offers (FL-A). market-data adds a price point; the bot re-prices (EP-1).
+ * A trade against the bot's offers (FL-A).
  */
 export interface TradeExecutedData {
   tradeId: string;
@@ -63,7 +62,7 @@ export interface TradeExecutedData {
   executedAt: string;
 }
 
-/** What the use case supplies; tradeExecutedEvent derives yesPriceMicro so no caller can get the conversion wrong. */
+/** What the caller supplies; tradeExecutedEvent derives yesPriceMicro so no caller can get the conversion wrong. */
 export type TradeExecutedInput = Omit<TradeExecutedData, "yesPriceMicro">;
 
 /** A price of `side` expressed as the price of YES. */

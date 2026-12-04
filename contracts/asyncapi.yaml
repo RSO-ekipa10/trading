@@ -56,7 +56,7 @@ channels:
         $ref: '#/components/messages/MarketSettled'
   withdrawalRefunded:
     address: chance.trading.WithdrawalRefunded.{tenantId}
-    description: The credits of a failed withdrawal are back (payments' proposal, FL-C step 7); payments marks it refunded
+    description: The credits of a failed withdrawal are back (payments' proposal, FL-C); payments marks it refunded
     parameters:
       tenantId:
         description: Id of the tenant (UUID)
