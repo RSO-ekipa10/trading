@@ -1,8 +1,11 @@
 import { expect } from "vitest";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import type { PaymentEventNotice } from "../../src/domain/consumed.js";
+import { DebitWithdrawal } from "../../src/usecases/debit-withdrawal.js";
 import { GrantCredits } from "../../src/usecases/grant-credits.js";
 import type { Actor, Store, TenantRepositories } from "../../src/usecases/ports.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
+import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
 import { ReplayLedger } from "../../src/usecases/replay-ledger.js";
 import { CREATOR, MARKET_1, MARKET_2, RecordingLogger, SequentialIds, TENANT_A, TENANT_B, TRADER, TestClock, actor } from "../support/fakes.js";
 
@@ -29,6 +32,8 @@ export async function createCore(options: CoreOptions = {}) {
   const useCases = {
     provisionTenant: new ProvisionTenant(deps),
     grantCredits: new GrantCredits(deps),
+    debitWithdrawal: new DebitWithdrawal(deps),
+    recordPaymentEvent: new RecordPaymentEvent(deps),
     replayLedger: new ReplayLedger(deps),
   };
   return { store, clock, ids, logger, deps, useCases };
@@ -47,6 +52,35 @@ export async function grant(core: Core, userId: string, credits: number, tenantI
   const grantId = `grant-${core.ids.newId()}`;
   const result = await core.useCases.grantCredits.execute({ tenantId, userId, amount: credits, grantId, reason: "test" });
   expect(result).toBe("granted");
+}
+
+/** DepositSucceeded of payments, with fresh event and deposit ids unless given. */
+export function depositSucceeded(core: Core, userId: string, amount: number, overrides: { depositId?: string; tenantId?: string } = {}): PaymentEventNotice {
+  return {
+    kind: "deposit_succeeded",
+    eventId: core.ids.newId(),
+    eventType: "si.chance.payments.DepositSucceeded.v1",
+    tenantId: overrides.tenantId ?? TENANT_A,
+    correlationId: "corr-payments",
+    depositId: overrides.depositId ?? core.ids.newId(),
+    userId,
+    amount,
+  };
+}
+
+/** WithdrawalFailed of payments for a withdrawal. */
+export function withdrawalFailed(core: Core, withdrawalId: string, userId: string, amount: number, overrides: { tenantId?: string } = {}): PaymentEventNotice {
+  return {
+    kind: "withdrawal_failed",
+    eventId: core.ids.newId(),
+    eventType: "si.chance.payments.WithdrawalFailed.v1",
+    tenantId: overrides.tenantId ?? TENANT_A,
+    correlationId: "corr-payments",
+    withdrawalId,
+    userId,
+    amount,
+    reason: "payout_failed",
+  };
 }
 
 /** The accounts a tenant holds, as the store has them right now. */
