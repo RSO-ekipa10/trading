@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { call, createHarness } from "../support/harness.js";
+import { call, createHarness, expectPublicContract } from "../support/harness.js";
 import type { Harness } from "../support/harness.js";
 
 let h: Harness;
@@ -55,6 +55,7 @@ describe("health", () => {
       const answer = await call(h, "GET", `/health/${probe}`);
       expect(answer.status, probe).toBe(200);
       expect(answer.body).toEqual({ status: "up" });
+      expectPublicContract(`/health/${probe}`, "GET", answer);
     }
   });
 
@@ -63,6 +64,7 @@ describe("health", () => {
     const ready = await call(own, "GET", "/health/ready");
     expect(ready.status).toBe(503);
     expect(ready.body).toMatchObject({ code: "not_ready" });
+    expectPublicContract("/health/ready", "GET", ready);
     expect(own.logLines.join("")).toContain("the storage is down");
     expect((await call(own, "GET", "/health/live")).status).toBe(200);
     await own.close();
@@ -74,6 +76,7 @@ describe("health", () => {
     const ready = await call(own, "GET", "/health/ready");
     expect(ready.status).toBe(503);
     expect(ready.body).toMatchObject({ code: "shutting_down" });
+    expectPublicContract("/health/ready", "GET", ready);
     expect((await call(own, "GET", "/health/live")).status).toBe(200);
     expect((await call(own, "GET", "/health/startup")).status).toBe(200);
     await own.close();

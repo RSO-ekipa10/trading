@@ -1,7 +1,9 @@
 import type { OutgoingHttpHeaders } from "node:http";
 import { Writable } from "node:stream";
+import { expect } from "vitest";
 import { createLogger } from "../../src/logger.js";
 import { buildPublicApp } from "../../src/web/public-app.js";
+import { internalResponseErrors, publicResponseErrors } from "./contracts.js";
 
 export interface HarnessOptions {
   /** What the readiness probe asks; default: always ready. */
@@ -62,4 +64,14 @@ export async function call(h: Harness, method: "GET" | "POST" | "PUT", url: stri
     ...(options.body === undefined ? {} : { payload: options.body as object }),
   });
   return answerOf(response);
+}
+
+/** Asserts that a real answer of the public API has the shape written in contracts/openapi.yaml (`path` as written there). */
+export function expectPublicContract(path: string, method: string, answer: Answer): void {
+  expect(publicResponseErrors(path, method, answer.status, answer.body), `${method} ${path} -> ${answer.status}`).toEqual([]);
+}
+
+/** Asserts the same for the internal API and contracts/internal.openapi.yaml. */
+export function expectInternalContract(path: string, method: string, answer: Answer): void {
+  expect(internalResponseErrors(path, method, answer.status, answer.body), `${method} ${path} -> ${answer.status}`).toEqual([]);
 }
