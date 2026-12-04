@@ -1,4 +1,4 @@
-import type { PaymentEventNotice } from "../domain/consumed.js";
+import type { MarketEventNotice, PaymentEventNotice } from "../domain/consumed.js";
 import type { TenantCreatedNotice } from "../domain/tenant.js";
 import type { ServiceCaller } from "./ports.js";
 
@@ -15,6 +15,17 @@ export interface ProvisionTenantUseCase {
   execute(notice: TenantCreatedNotice): Promise<ProvisionTenantResult>;
 }
 
+/** "settled" is "applied" for a MarketResolved that also settled the market. */
+export type MarketEventResult = "applied" | "filled" | "stale" | "settled" | "duplicate";
+
+/**
+ * MarketOpened, MarketClosed and MarketResolved of markets: each updates the market copy, and MarketResolved settles
+ * the market exactly once. Each runs in one transaction with its inbox entry.
+ */
+export interface RecordMarketEventUseCase {
+  execute(notice: MarketEventNotice): Promise<MarketEventResult>;
+}
+
 /** "no_debit": a failed withdrawal that was never debited here; logged, nothing refunded or published. */
 export type PaymentEventResult = "credited" | "refunded" | "duplicate" | "no_debit";
 
@@ -24,6 +35,38 @@ export interface RecordPaymentEventUseCase {
 }
 
 // --- Internal API (the internal port, services only) ---
+
+export interface FundMarketInput {
+  caller: ServiceCaller;
+  /** The Idempotency-Key header; it must equal `marketId`. */
+  idempotencyKey: string | undefined;
+  marketId: string;
+  tenantId: string;
+  creatorId: string;
+  /** Whole credits. */
+  amount: number;
+}
+
+export interface MarketFunding {
+  marketId: string;
+  amount: number;
+  fundedAt: Date;
+}
+
+export interface FundMarketResult {
+  funding: MarketFunding;
+  /** True for the funding itself, false for a repeat that was answered from its key. */
+  created: boolean;
+}
+
+/**
+ * Markets opens a market by funding it from its creator's credits, which become pairs in the market's bot account.
+ * Only a completed funding is stored under the key; a refusal leaves nothing behind.
+ * Errors: ValidationFailed, InsufficientCredits, Conflict market_closed, IdempotencyKeyReused.
+ */
+export interface FundMarketUseCase {
+  execute(input: FundMarketInput): Promise<FundMarketResult>;
+}
 
 export interface DebitInput {
   caller: ServiceCaller;

@@ -25,7 +25,11 @@ export async function withConflictRetry<T>(transaction: () => Promise<T>, attemp
 
 // The names under which consumers record events in the inbox; each kind of consumed event has its own.
 export const TENANT_CREATED_CONSUMER = "tenant-created";
+export const MARKET_EVENTS_CONSUMER = "market-events";
 export const PAYMENT_EVENTS_CONSUMER = "payment-events";
+
+/** Idempotency scope of market funding; the key is the market id. */
+export const FUNDING_SCOPE = "funding";
 
 /** Idempotency scope of the withdrawal debits; the key is the withdrawal id and is kept for good. */
 export const DEBIT_SCOPE = "debit";

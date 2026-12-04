@@ -84,6 +84,25 @@ and positions are a projection of those events that can be rebuilt from them.
   `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
   every scenario.
 
+## The market copy
+
+The service keeps its own row for each market, filled from what the markets service announces. `MarketOpened`,
+`MarketClosed` and `MarketResolved` each carry the market's version, and the copy changes only for a version higher than
+its own, so repeats, late events and any order of arrival leave the same result. A funding may create the row before
+`MarketOpened` does, and the opening then fills in the question and the times. A market belongs to one tenant for good:
+the first tenant seen for a market id is the owner, and another tenant naming it is refused.
+
+Closing or resolving a market cancels the bot's offers. Every event is recorded in the inbox in the same transaction as
+its effect, so a repeated delivery is answered `duplicate` and does nothing.
+
+## Settlement
+
+When `MarketResolved` arrives, the market (outcome YES or NO) is settled in the same transaction. Each winning
+share pays one microcredit to its holder, the bot account's shares included, and what the bot account then holds goes
+back to the creator. Losing shares are worth nothing. The
+ledger's business keys and the copy's `settledAt` both turn a second settlement away, and `MarketSettled` goes to the
+outbox with the totals.
+
 ## Health probes
 
 On the public port, without a token:
@@ -146,7 +165,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger), their errors and helpers | the domain |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, and the in-memory store | the domain and the ports |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

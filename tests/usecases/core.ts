@@ -1,13 +1,16 @@
 import { expect } from "vitest";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
-import type { PaymentEventNotice } from "../../src/domain/consumed.js";
+import type { MarketEventNotice, PaymentEventNotice } from "../../src/domain/consumed.js";
+import type { Outcome } from "../../src/domain/units.js";
 import { DebitWithdrawal } from "../../src/usecases/debit-withdrawal.js";
+import { FundMarket } from "../../src/usecases/fund-market.js";
 import { GrantCredits } from "../../src/usecases/grant-credits.js";
 import type { Actor, Store, TenantRepositories } from "../../src/usecases/ports.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
+import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
 import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
 import { ReplayLedger } from "../../src/usecases/replay-ledger.js";
-import { CREATOR, MARKET_1, MARKET_2, RecordingLogger, SequentialIds, TENANT_A, TENANT_B, TRADER, TestClock, actor } from "../support/fakes.js";
+import { CREATOR, MARKET_1, MARKET_2, RecordingLogger, SequentialIds, TENANT_A, TENANT_B, TRADER, TestClock, actor, closeTimeIn, serviceCaller } from "../support/fakes.js";
 
 // The use cases wired over a memory store, and the scenario helpers the use-case tests share.
 
@@ -32,6 +35,8 @@ export async function createCore(options: CoreOptions = {}) {
   const useCases = {
     provisionTenant: new ProvisionTenant(deps),
     grantCredits: new GrantCredits(deps),
+    fundMarket: new FundMarket(deps),
+    recordMarketEvent: new RecordMarketEvent(deps),
     debitWithdrawal: new DebitWithdrawal(deps),
     recordPaymentEvent: new RecordPaymentEvent(deps),
     replayLedger: new ReplayLedger(deps),
@@ -52,6 +57,71 @@ export async function grant(core: Core, userId: string, credits: number, tenantI
   const grantId = `grant-${core.ids.newId()}`;
   const result = await core.useCases.grantCredits.execute({ tenantId, userId, amount: credits, grantId, reason: "test" });
   expect(result).toBe("granted");
+}
+
+interface MarketEventOverrides {
+  marketId?: string;
+  tenantId?: string;
+  version?: number;
+}
+
+/** MarketOpened of markets: version 1, closing in 24 hours, unless told otherwise. */
+export function marketOpened(core: Core, overrides: MarketEventOverrides & { closeTime?: Date; creatorId?: string; question?: string } = {}): MarketEventNotice {
+  return {
+    kind: "market_opened",
+    eventId: core.ids.newId(),
+    eventType: "si.chance.markets.MarketOpened.v1",
+    tenantId: overrides.tenantId ?? TENANT_A,
+    correlationId: "corr-markets",
+    facts: {
+      marketId: overrides.marketId ?? MARKET_1,
+      version: overrides.version ?? 1,
+      question: overrides.question ?? "Will the bridge open before 2027?",
+      closeTime: overrides.closeTime ?? closeTimeIn(core.clock, 24),
+      startingPriceMicro: 400_000,
+      creatorId: overrides.creatorId ?? CREATOR,
+      openedAt: core.clock.now(),
+    },
+    fundingAmount: 1000,
+  };
+}
+
+/** MarketClosed of markets: version 2. */
+export function marketClosed(core: Core, overrides: MarketEventOverrides = {}): MarketEventNotice {
+  return {
+    kind: "market_closed",
+    eventId: core.ids.newId(),
+    eventType: "si.chance.markets.MarketClosed.v1",
+    tenantId: overrides.tenantId ?? TENANT_A,
+    correlationId: "corr-markets",
+    facts: { marketId: overrides.marketId ?? MARKET_1, version: overrides.version ?? 2, closedAt: core.clock.now() },
+    closedBy: CREATOR,
+  };
+}
+
+/** MarketResolved of markets: version 3. */
+export function marketResolved(core: Core, outcome: Outcome, overrides: MarketEventOverrides & { creatorId?: string } = {}): MarketEventNotice {
+  return {
+    kind: "market_resolved",
+    eventId: core.ids.newId(),
+    eventType: "si.chance.markets.MarketResolved.v1",
+    tenantId: overrides.tenantId ?? TENANT_A,
+    correlationId: "corr-markets",
+    facts: { marketId: overrides.marketId ?? MARKET_1, version: overrides.version ?? 3, outcome, resolvedAt: core.clock.now(), creatorId: overrides.creatorId ?? CREATOR },
+    resolvedBy: CREATOR,
+  };
+}
+
+/** The input of FundMarket from markets; the key is the market id unless told otherwise (also to leave it out). */
+export function fundInput(marketId = MARKET_1, amount = 1000, overrides: { tenantId?: string; creatorId?: string; idempotencyKey?: string | undefined } = {}) {
+  return {
+    caller: serviceCaller("markets"),
+    idempotencyKey: "idempotencyKey" in overrides ? overrides.idempotencyKey : marketId,
+    marketId,
+    tenantId: overrides.tenantId ?? TENANT_A,
+    creatorId: overrides.creatorId ?? CREATOR,
+    amount,
+  };
 }
 
 /** DepositSucceeded of payments, with fresh event and deposit ids unless given. */

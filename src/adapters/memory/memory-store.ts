@@ -463,14 +463,25 @@ class MemoryIdempotency implements IdempotencyRepository {
   }
 }
 
+/** A repository's methods as own properties, so that a test can copy it with a spread and replace one method. */
+function plain<T extends object>(repository: T): T {
+  const prototype = Object.getPrototypeOf(repository) as object;
+  const methods: Array<[string, unknown]> = [];
+  for (const name of Object.getOwnPropertyNames(prototype)) {
+    const member: unknown = Object.getOwnPropertyDescriptor(prototype, name)?.value;
+    if (name !== "constructor" && typeof member === "function") methods.push([name, (member as (...args: unknown[]) => unknown).bind(repository)]);
+  }
+  return Object.fromEntries(methods) as T;
+}
+
 function tenantRepositories(tenantId: string, access: Access): TenantRepositories {
   return {
     ...sharedRepositories(access),
-    ledger: new MemoryLedger(tenantId, access),
-    accounts: new MemoryAccounts(tenantId, access),
-    marketStates: new MemoryMarketStates(tenantId, access),
-    botOrders: new MemoryBotOrders(tenantId, access),
-    idempotency: new MemoryIdempotency(tenantId, access),
+    ledger: plain(new MemoryLedger(tenantId, access)),
+    accounts: plain(new MemoryAccounts(tenantId, access)),
+    marketStates: plain(new MemoryMarketStates(tenantId, access)),
+    botOrders: plain(new MemoryBotOrders(tenantId, access)),
+    idempotency: plain(new MemoryIdempotency(tenantId, access)),
   };
 }
 
