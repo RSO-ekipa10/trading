@@ -1,0 +1,65 @@
+import type { OutgoingHttpHeaders } from "node:http";
+import { Writable } from "node:stream";
+import { createLogger } from "../../src/logger.js";
+import { buildPublicApp } from "../../src/web/public-app.js";
+
+export interface HarnessOptions {
+  /** What the readiness probe asks; default: always ready. */
+  ping?: () => Promise<void>;
+}
+
+/** The public application with a logger that collects its lines. */
+export async function createHarness(options: HarnessOptions = {}) {
+  const logLines: string[] = [];
+  let draining = false;
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      logLines.push(chunk.toString("utf8"));
+      callback();
+    },
+  });
+  const logger = createLogger("info", sink);
+  const publicApp = buildPublicApp({
+    logger,
+    health: { ping: options.ping ?? (() => Promise.resolve()), isDraining: () => draining },
+  });
+  await publicApp.ready();
+
+  /** Pretends the process got SIGTERM and is in the drain delay (or is running again). */
+  const setDraining = (value: boolean): void => {
+    draining = value;
+  };
+  const close = async (): Promise<void> => {
+    await publicApp.close();
+  };
+
+  return { publicApp, logLines, logger, setDraining, close };
+}
+
+export type Harness = Awaited<ReturnType<typeof createHarness>>;
+
+export interface CallOptions {
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+
+export interface Answer {
+  status: number;
+  headers: OutgoingHttpHeaders;
+  body: Record<string, any> | null;
+}
+
+export function answerOf(response: { statusCode: number; headers: OutgoingHttpHeaders; body: string }): Answer {
+  return { status: response.statusCode, headers: response.headers, body: response.body ? (JSON.parse(response.body) as Record<string, any>) : null };
+}
+
+/** One request through the public application, as a client would send it. */
+export async function call(h: Harness, method: "GET" | "POST" | "PUT", url: string, options: CallOptions = {}): Promise<Answer> {
+  const response = await h.publicApp.inject({
+    method,
+    url,
+    ...(options.headers ? { headers: options.headers } : {}),
+    ...(options.body === undefined ? {} : { payload: options.body as object }),
+  });
+  return answerOf(response);
+}
