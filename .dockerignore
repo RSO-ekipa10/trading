@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+dist
+coverage
+reports
+helm
+tests
+Dockerfile
+.dockerignore
+.gitignore
+.env
+*.md

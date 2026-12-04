@@ -68,5 +68,24 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
+| `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.
+
+## Delivery
+
+The image holds `dist/` and the production dependencies, exposes port 8080, and runs as a non-root user on a read-only
+file system. `docker build -t trading .` builds it.
+
+The chart (`helm`) creates a Deployment, a Service (`http` 8080), a ConfigMap with the startup settings and a
+`helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
+schema bounds `SHUTDOWN_DELAY_MS`, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
+`helm lint` and not the rollout. The pipeline passes the image repository, tag and digest as values; with a digest the
+Pod pulls the image by digest.
+
+The chart is checked with `helm lint` and `kubeconform` on the dev and the prod values:
+
+```bash
+helm lint helm -f helm/values-prod.yaml
+helm template trading helm -f helm/values-prod.yaml | kubeconform -strict -summary -ignore-missing-schemas -
+```

@@ -1,0 +1,55 @@
+# Defaults that suit a local cluster. values-dev.yaml and values-prod.yaml override them. The pipeline sets
+# image.repository, image.tag (sha-<commit>) and image.digest with --set-string; no secret belongs in values.
+
+image:
+  repository: docker.io/example/trading
+  tag: latest
+  # sha256:<64 hex>. When set, the image is pulled by digest and the tag is only a label for people.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+service:
+  port: 8080
+
+# Annotations added to the Pods.
+podAnnotations: {}
+
+# Non-secret startup settings, rendered into a ConfigMap (all values are strings). A change restarts the Pods, because
+# the environment is read only at start. Every setting is described in README.md; PORT comes from service.port.
+env:
+  APP_ENV: production
+  # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving for this long before it closes. With the 10
+  # seconds a close may take it has to fit into terminationGracePeriodSeconds (30 in the Deployment).
+  SHUTDOWN_DELAY_MS: "5000"
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
+
+# The probes use the public port. Keep timeoutSeconds below periodSeconds; 1 is the kubelet's default. Readiness gets 4
+# seconds: its check asks the service's own storage, which can be slow under load.
+probes:
+  startup:
+    path: /health/startup
+    periodSeconds: 2
+    timeoutSeconds: 1
+    failureThreshold: 30
+  readiness:
+    path: /health/ready
+    periodSeconds: 10
+    timeoutSeconds: 4
+    failureThreshold: 3
+  liveness:
+    path: /health/live
+    periodSeconds: 10
+    timeoutSeconds: 1
+    failureThreshold: 3
+
+# Run by "helm test" after every deploy: asks the readiness endpoint through the Service.
+smokeTest:
+  image: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
