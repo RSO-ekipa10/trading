@@ -84,7 +84,7 @@ file system. `docker build -t trading .` builds it.
 The chart (`helm`) creates a Deployment, a Service (`http` 8080), a ConfigMap with the startup settings and a
 `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
 schema bounds `SHUTDOWN_DELAY_MS`, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
-`helm lint` and not the rollout. The pipeline passes the image repository, tag and digest as values; with a digest the
+`helm lint` and not the rollout. The chart takes `image.digest`; with it the
 Pod pulls the image by digest.
 
 The chart is checked with `helm lint` and `kubeconform` on the dev and the prod values:

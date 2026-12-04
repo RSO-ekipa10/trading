@@ -1,7 +1,7 @@
 # Caller of the organization's shared pipeline (RSO-ekipa10/.github, service-ci-cd.yml); the steps live there.
 #   pull request   tests and checks (required check "pipeline / test")
 #   push to main   tests, then the image is built once and pushed to Docker Hub; the deploy is off (deploy: false)
-#   manual run     redeploy or roll back to the image of an earlier commit of main (input "sha")
+#   manual run     redeploy or roll back by commit SHA (input "sha"); no effect while deploy is false
 name: ci-cd
 
 on:

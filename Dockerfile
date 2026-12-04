@@ -1,6 +1,6 @@
 # Image of the trading service, in two stages: the build stage compiles TypeScript, the runtime stage holds the
 # production dependencies and the compiled code. The base image is pinned by tag and digest (same Node.js major as
-# "engines" in package.json); Dependabot proposes updates.
+# "engines" in package.json).
 
 # --- build stage ---------------------------------------------------------------------------------------
 FROM node:24.22.2-trixie-slim@sha256:0820eaa85e07d0490446dd01d14707e17e6108a36988cf374899cd057eb3812d AS build
