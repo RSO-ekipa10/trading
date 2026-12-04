@@ -23,6 +23,19 @@ The contracts are written first, in [`contracts/`](contracts): [`openapi.yaml`](
 both OpenAPI 3.1, and [`asyncapi.yaml`](contracts/asyncapi.yaml) (the events trading publishes and reads), AsyncAPI 3.0.
 The tests check the code against them; so far the health answers are checked against the public contract.
 
+## Units
+
+- **`amount` is whole credits**, as payments and markets carry it (1 credit = 1 EUR cent, 1 to 1 000 000): deposits,
+  withdrawals, funding and the amount of an order.
+- **Every other quantity is an exact integer in micro-units**, and its field ends in `Micro`: microcredits (1 credit =
+  1 000 000), microshares (1 share = 1 000 000; a winning share pays exactly 1 credit) and prices in microcredits per
+  share, `10000` (0.01) to `990000` (0.99) in steps of `10000`. All of them fit in a JSON safe integer. Money and
+  shares are never floating point (ADR-055).
+- A buy **spends exactly its `amount`**. A conversion that cannot be exact rounds in favour of the market's bot account,
+  never in favour of the person asking, by less than one microunit per fill. Withdrawals take whole credits.
+- Credits and shares live in a ledger of event streams, one per user account and one per market's bot account. A pure
+  `evolve` folds the events of a stream and refuses any balance or holding below zero (ADR-056).
+
 ## Health probes
 
 On the public port, without a token:
@@ -70,6 +83,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 
 | Path | Holds | May import |
 |---|---|---|
+| `src/domain` | Units and the ledger of event streams; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share | nothing outside itself |
 | `src/web` | The Fastify application, problem details, the health routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
