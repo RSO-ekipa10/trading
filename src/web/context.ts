@@ -19,6 +19,9 @@ declare module "fastify" {
   }
 }
 
+/** Letters, digits and a few separators: a client cannot smuggle anything odd into the log or a header. */
+export const CORRELATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
 /**
  * The longest path parameter the router takes, measured on the raw URL. Fastify's default of 100 is more than an id
  * (a UUID has 36 characters) needs, and a longer value gets the 414 problem of frameworkErrorHandler.
@@ -29,7 +32,7 @@ const MAX_PARAM_LENGTH = 512;
 const VALIDATOR_OPTIONS = { allErrors: true, removeAdditional: false, useDefaults: true, allowUnionTypes: true };
 
 /**
- * What every application of this service shares: request ids, strict body validation, problem details, the
+ * What every application of this service shares: request ids, correlation ids, strict body validation, problem details, the
  * no-store header of the API and the list of registered routes. The routes of each port are added by its own builder.
  */
 export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number }): FastifyInstance {
@@ -76,6 +79,19 @@ export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number }
   app.addHook("onSend", (request, reply, payload, done) => {
     noStoreForApi(request, reply);
     done(null, payload);
+  });
+
+  app.decorateRequest("service", null);
+  app.decorateRequest("correlationId", "");
+
+  // The caller's X-Correlation-Id is kept when it is well formed, otherwise a new one is made; it is sent back and
+  // bound to the request's log.
+  app.addHook("onRequest", (request, reply, done) => {
+    const offered = request.headers["x-correlation-id"];
+    request.correlationId = typeof offered === "string" && CORRELATION_ID.test(offered) ? offered : uuidv7();
+    reply.header("x-correlation-id", request.correlationId);
+    request.log = reply.log = request.log.child({ correlationId: request.correlationId });
+    done();
   });
 
   registerProblemHandlers(app);

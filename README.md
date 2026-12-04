@@ -12,7 +12,14 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_ENV` | `production` | Lowercase letters, digits and dashes. `local` is a development run |
-| `PORT` | `8080` | Port of the HTTP server (1 to 65535) |
+| `PORT` | `8080` | Port of the public HTTP server (1 to 65535) |
+| `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT`. A local identity provider listens on 8081, hence 8091 |
+| `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
+| `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
+| `AUTH_AUDIENCE` | required (local: `chance`) | The audience (`aud`) tokens must carry |
+| `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
+| `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
+| `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | Drain time after SIGTERM (0 to 15000), see "Shutdown" |
 | `SEED_CREDITS` | empty | Local runs only: test credits to grant at startup, comma-separated `<tenantId>/<userId>=<credits>` (UUID tenant, 1 to 1 000 000 credits). Each entry is granted once. Refused unless `APP_ENV=local` |
@@ -36,6 +43,26 @@ The tests check the code against them; so far the health answers are checked aga
   never in favour of the person asking, by less than one microunit per fill. Withdrawals take whole credits.
 - Credits and shares live in a ledger of event streams, one per user account and one per market's bot account. A pure
   `evolve` folds the events of a stream and refuses any balance or holding below zero (ADR-056).
+
+## Internal API
+
+Markets and payments call the internal API on its own port (8081, `INTERNAL_PORT`); the gateway never routes to it. It is
+described in [`contracts/internal.openapi.yaml`](contracts/internal.openapi.yaml).
+
+Callers present the token of the identity provider's client-credentials grant. It is checked like every bearer token
+(signature, issuer, expiry) against `INTERNAL_AUTH_AUDIENCE`, and the claim `INTERNAL_CLIENT_CLAIM` names the service.
+Each endpoint admits exactly one service, and the tenant is never read from the token. `401` is a token that is missing
+or wrong (with `WWW-Authenticate`), `403` another service or a token of a user, `503` with `Retry-After` when the signing
+keys cannot be fetched.
+
+| Endpoint | Client | Answers |
+|---|---|---|
+| `POST /v1/internal/debits` | `payments` | `200` debited, `409 insufficient_credits`, `422` for a withdrawal id used with other values or for another tenant, `400` |
+
+A debit is idempotent by its `withdrawalId`; the optional `Idempotency-Key` must equal it. Both answers, the debit and the
+refusal for too few credits, are final and stored under the id. Payments' events are applied too: a deposit is credited
+once per deposit id, and a failed withdrawal is refunded with exactly what the debit took, announced by
+`WithdrawalRefunded`.
 
 ## How the ledger works
 
@@ -63,7 +90,7 @@ On the public port, without a token:
 
 | Path | Answers 200 when | Otherwise |
 |---|---|---|
-| `GET /health/startup` | the service listens | |
+| `GET /health/startup` | the service listens on both ports | |
 | `GET /health/ready` | the service is not shutting down and the store answers | 503 `shutting_down`, or 503 `not_ready` when the readiness check fails |
 | `GET /health/live` | the process runs | |
 
@@ -84,8 +111,9 @@ The delay is limited to 15 seconds so that delay plus close ends inside the 30 s
 
 ## Run locally
 
-Node.js 24 is required. The service keeps all of its data in memory and registers a tenant on its first use, so it
-needs nothing else:
+Node.js 24 is required. The service keeps all of its data in memory and registers a tenant on its first use. Tokens are
+verified in every environment, so a local run needs an identity provider on port 8081 (see "What it needs"); the
+internal API listens on 8091:
 
 ```bash
 npm ci
@@ -94,6 +122,16 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 ```
 
 `SEED_CREDITS` grants test credits when the process starts; the data is gone when it stops.
+
+## What it needs
+
+- An **identity provider** (Keycloak) whose realm issues the service tokens: one client for each of `markets`,
+  `payments` and `market-maker`, with the audience `INTERNAL_AUTH_AUDIENCE`.
+- **Payments**, which calls the debit endpoint of the internal port.
+
+Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
+`TRADING_BASE_URL` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod (the chart leaves it empty so
+that a deploy without it stops at start).
 
 ## Tests
 
@@ -110,7 +148,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, and the in-memory store | the domain and the ports |
-| `src/web` | The Fastify application, problem details, the health routes | use cases |
+| `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
@@ -124,10 +162,10 @@ Pull requests run the organization's shared pipeline: workflow lint, lint, type 
 and an image build. A merge to `main` also pushes the image to Docker Hub; the deploy is switched off in the workflow (`deploy: false`). The workflow is
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
 
-The image holds `dist/` and the production dependencies, exposes port 8080, and runs as a non-root user on a read-only
+The image holds `dist/` and the production dependencies, exposes ports 8080 and 8081, and runs as a non-root user on a read-only
 file system. `docker build -t trading .` builds it.
 
-The chart (`helm`) creates a Deployment, a Service (`http` 8080), a ConfigMap with the startup settings and a
+The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081), a ConfigMap with the startup settings and a
 `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
 schema bounds `SHUTDOWN_DELAY_MS`, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
 `helm lint` and not the rollout. The chart takes `image.digest`; with it the

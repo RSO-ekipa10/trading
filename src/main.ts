@@ -1,10 +1,13 @@
+import { createRemoteJWKSet } from "jose";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { requestHash } from "./usecases/support.js";
+import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
 
 // Composition root: configuration, then the web application, then the shutdown.
@@ -36,6 +39,19 @@ async function main(): Promise<void> {
     health: { ping: () => store.ping(), isDraining: () => shuttingDown },
   });
 
+  const { auth, internalAuth } = config;
+  const internalApp = buildInternalApp({
+    logger,
+    useCases: { debitWithdrawal: new DebitWithdrawal({ store, clock: systemClock, ids: randomIds, logger }) },
+    auth: {
+      jwks: createRemoteJWKSet(new URL(auth.jwksUrl), { timeoutDuration: 3000 }),
+      issuer: auth.issuer,
+      audience: internalAuth.audience,
+      clientClaim: internalAuth.clientClaim,
+      clients: { markets: internalAuth.marketsClientId, payments: internalAuth.paymentsClientId, "market-maker": internalAuth.marketMakerClientId },
+    },
+  });
+
   // Test credits are seed data of a local run. Each entry is granted once: its grant id comes from its content.
   const grantCredits = new GrantCredits({ store, clock: systemClock, ids: randomIds, logger });
   for (const entry of config.seedCredits) {
@@ -46,14 +62,17 @@ async function main(): Promise<void> {
   }
 
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
-  logger.info({ port: config.port }, "Listening");
+  await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
+  logger.info({ port: config.port, internalPort: config.internalPort }, "Listening");
 
   const shutdown = createShutdown(
     {
       drain: () => {
         shuttingDown = true;
       },
-      closeServer: () => publicApp.close(),
+      closeServer: async () => {
+        await Promise.all([publicApp.close(), internalApp.close()]);
+      },
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

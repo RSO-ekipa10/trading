@@ -1,3 +1,4 @@
+{{- include "trading.checkClientIds" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,6 +7,7 @@ metadata:
     {{- include "trading.labels" . | nindent 4 }}
 data:
   PORT: {{ .Values.service.port | quote }}
+  INTERNAL_PORT: {{ .Values.service.internalPort | quote }}
   {{- range $key, $value := .Values.env }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}

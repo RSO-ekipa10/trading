@@ -36,6 +36,9 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+            - name: internal
+              containerPort: {{ .Values.service.internalPort }}
+              protocol: TCP
           envFrom:
             - configMapRef:
                 name: {{ include "trading.fullname" . }}

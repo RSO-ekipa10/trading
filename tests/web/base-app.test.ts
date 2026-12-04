@@ -83,7 +83,8 @@ describe("createBaseApp", () => {
     expect((await post("/v1/amount", '{"amount": 25}')).body).toEqual({ amount: 25 });
     const refused = await post("/v1/amount", '{"amount": "25"}');
     expect(refused.status).toBe(400);
-    expect(refused.body).toMatchObject({ code: "bad_request" });
+    expect(refused.body).toMatchObject({ code: "validation_failed" });
+    expect(refused.body?.["errors"]).toEqual([{ field: "amount", message: "must be integer" }]);
   });
 
   it("takes an empty body with a JSON content type as no body, and still refuses it where a body is required", async () => {

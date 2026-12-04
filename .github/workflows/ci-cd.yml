@@ -38,6 +38,10 @@ jobs:
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
       azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
       sha: ${{ inputs.sha }}
+      # The identity provider's issuer is its public address, so the prod values get it from the host (empty on pull requests).
+      public-host: ${{ vars.PUBLIC_HOST }}
+      host-values: |
+        env.AUTH_ISSUER=https://{host}/realms/chance
     secrets:
       # Named secrets only, no "inherit": the shared workflow gets nothing else.
       dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}

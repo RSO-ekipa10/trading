@@ -5,6 +5,26 @@ import { CREDIT_AMOUNT_MAX } from "./domain/units.js";
 
 export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
 
+/** Where the identity provider's tokens are fetched from and what they must say. */
+export interface AuthConfig {
+  jwksUrl: string;
+  issuer: string;
+  audience: string;
+}
+
+/**
+ * The internal port takes tokens of the same issuer and keys, for an audience of its own. The client id claim names the
+ * calling service, and each endpoint admits one of them.
+ */
+export interface InternalAuthConfig {
+  audience: string;
+  /** The claim with the client id of a client-credentials token; Keycloak calls it "azp". */
+  clientClaim: string;
+  marketsClientId: string;
+  paymentsClientId: string;
+  marketMakerClientId: string;
+}
+
 /** One entry of SEED_CREDITS: test credits that a local run grants to a user at startup. */
 export interface SeedGrant {
   tenantId: string;
@@ -19,6 +39,10 @@ export interface Config {
   isLocal: boolean;
   /** The public API and the health probes. */
   port: number;
+  /** The internal API for services, which the NetworkPolicy admits to a few callers only. */
+  internalPort: number;
+  auth: AuthConfig;
+  internalAuth: InternalAuthConfig;
   logLevel: string;
   /** Drain time after SIGTERM, see src/shutdown.ts. */
   shutdownDelayMs: number;
@@ -28,6 +52,17 @@ export interface Config {
 
 /** With the 10 seconds a close may take, the longest delay still ends inside the chart's 30 second grace period. */
 export const MAX_SHUTDOWN_DELAY_MS = 15_000;
+
+/** The internal port of a local run, next to a local identity provider that listens on 8081. */
+export const LOCAL_INTERNAL_PORT = 8091;
+
+// What a local run assumes about the identity provider on port 8081 of the developer's machine. Tokens are verified
+// in every environment.
+const LOCAL_AUTH: AuthConfig = {
+  jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
+  issuer: "http://localhost:8081/realms/chance",
+  audience: "chance",
+};
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -61,7 +96,18 @@ function readerOf(source: Source, problems: string[]) {
     problems.push(`${name} must be one of: ${allowed.join(", ")}`);
     return fallback;
   };
-  return { text, integer, choice };
+  const httpUrl = (name: string, value: string | undefined): string | null => {
+    if (value === undefined) return null;
+    try {
+      const parsed = new URL(value);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.username === "" && parsed.password === "") return value;
+    } catch {
+      // Reported below.
+    }
+    problems.push(`${name} must be a URL starting with http:// or https:// and without a user name or password`);
+    return null;
+  };
+  return { text, integer, choice, httpUrl };
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -100,10 +146,39 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const seedCredits = parseSeedCredits(read.text("SEED_CREDITS"), problems);
   if (!isLocal && seedCredits.length > 0) problems.push("SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data");
 
+  // Outside a local run every token setting must be given; a local run falls back to the identity provider next door.
+  const required = (name: string, hint: string, local: string): string => {
+    const value = read.text(name);
+    if (value === undefined && !isLocal) problems.push(`${name} is required (${hint}); only APP_ENV=local may leave it out`);
+    return value ?? local;
+  };
+  const auth: AuthConfig = {
+    jwksUrl: read.httpUrl("AUTH_JWKS_URL", required("AUTH_JWKS_URL", "the JWKS URL of the identity provider", LOCAL_AUTH.jwksUrl)) ?? LOCAL_AUTH.jwksUrl,
+    issuer: required("AUTH_ISSUER", "the issuer of the tokens", LOCAL_AUTH.issuer),
+    audience: required("AUTH_AUDIENCE", "the audience of the tokens", LOCAL_AUTH.audience),
+  };
+  const internalAuth: InternalAuthConfig = {
+    audience: read.text("INTERNAL_AUTH_AUDIENCE") ?? auth.audience,
+    clientClaim: read.text("INTERNAL_CLIENT_CLAIM") ?? "azp",
+    marketsClientId: read.text("MARKETS_CLIENT_ID") ?? "markets",
+    paymentsClientId: read.text("PAYMENTS_CLIENT_ID") ?? "payments",
+    marketMakerClientId: read.text("MARKET_MAKER_CLIENT_ID") ?? "market-maker",
+  };
+  const clientIds = [internalAuth.marketsClientId, internalAuth.paymentsClientId, internalAuth.marketMakerClientId];
+  if (new Set(clientIds).size < clientIds.length) problems.push("MARKETS_CLIENT_ID, PAYMENTS_CLIENT_ID and MARKET_MAKER_CLIENT_ID must differ");
+
+  const port = read.integer("PORT", 8080, 1, 65535);
+  // 8081 in the cluster. A local run uses 8091, because the identity provider there has 8081.
+  const internalPort = read.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
+  if (port === internalPort) problems.push("PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each");
+
   const config: Config = {
     appEnv,
     isLocal,
-    port: read.integer("PORT", 8080, 1, 65535),
+    port,
+    internalPort,
+    auth,
+    internalAuth,
     logLevel: read.choice("LOG_LEVEL", LOG_LEVELS, "info"),
     // Nobody routes traffic to a local run, so it does not wait.
     shutdownDelayMs: read.integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),

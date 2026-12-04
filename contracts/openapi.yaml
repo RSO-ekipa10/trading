@@ -182,7 +182,7 @@ paths:
       tags: [Health]
       operationId: healthStartup
       summary: Startup probe
-      description: Answers once the service listens.
+      description: Answers once the service listens on both ports.
       security: []
       responses:
         '200':

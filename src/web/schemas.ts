@@ -1,8 +1,17 @@
 // JSON schemas of the routes: they validate input and shape output. A response schema also lists what may leave; a
 // field that is not named here is dropped by the serializer.
 const integer = { type: "integer" } as const;
+const uuid = { type: "string", format: "uuid" } as const;
+/** Whole credits, as payments and markets carry them. */
+const amount = { type: "integer", minimum: 1, maximum: 1_000_000 } as const;
+const userIdText = { type: "string", minLength: 1, maxLength: 255 } as const;
 
-// RFC 9457 allows extension members next to the fixed ones.
+const fieldError = {
+  type: "object",
+  properties: { field: { type: "string" }, message: { type: "string" } },
+} as const;
+
+// RFC 9457 allows extension members next to the fixed ones; a problem may also list the fields that are wrong.
 export const problemSchema = {
   type: "object",
   additionalProperties: true,
@@ -13,6 +22,7 @@ export const problemSchema = {
     detail: { type: "string" },
     instance: { type: "string" },
     code: { type: "string" },
+    errors: { type: "array", items: fieldError },
   },
 } as const;
 
@@ -22,6 +32,20 @@ export const schemas = {
   health: {
     response: {
       200: { type: "object", properties: { status: { type: "string" } } },
+      ...errorResponses,
+    },
+  },
+
+  // The internal API.
+  debitCredits: {
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["withdrawalId", "tenantId", "userId", "amount"],
+      properties: { withdrawalId: uuid, tenantId: uuid, userId: userIdText, amount },
+    },
+    response: {
+      200: { type: "object", properties: { withdrawalId: uuid, status: { type: "string" } } },
       ...errorResponses,
     },
   },

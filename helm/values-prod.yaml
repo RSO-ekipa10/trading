@@ -3,6 +3,9 @@ replicaCount: 1
 
 env:
   APP_ENV: production
+  # The issuer is the public address of the identity provider, which is only known to the pipeline: it passes
+  # env.AUTH_ISSUER with the host. Left empty here, so that a deploy without it stops at the start of the service.
+  AUTH_ISSUER: ""
 
 resources:
   requests:

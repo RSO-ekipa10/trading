@@ -11,7 +11,10 @@ image:
 replicaCount: 1
 
 service:
+  # The public API and the health probes, which the gateway routes to.
   port: 8080
+  # The internal API for markets and payments. The gateway never routes to it.
+  internalPort: 8081
 
 # Annotations added to the Pods.
 podAnnotations: {}
@@ -23,6 +26,18 @@ env:
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving for this long before it closes. With the 10
   # seconds a close may take it has to fit into terminationGracePeriodSeconds (30 in the Deployment).
   SHUTDOWN_DELAY_MS: "5000"
+  # Tokens of the identity provider. The internal port takes the same issuer and keys with the audience of
+  # INTERNAL_AUTH_AUDIENCE, and the client id in the INTERNAL_CLIENT_CLAIM claim says which service is calling. The
+  # three client ids must differ. The keys are fetched inside the cluster; the issuer below is that of a local
+  # cluster, and prod sets AUTH_ISSUER from the public host.
+  AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
+  AUTH_ISSUER: http://localhost:8081/realms/chance
+  AUTH_AUDIENCE: chance
+  INTERNAL_AUTH_AUDIENCE: chance
+  INTERNAL_CLIENT_CLAIM: azp
+  MARKETS_CLIENT_ID: markets
+  PAYMENTS_CLIENT_ID: payments
+  MARKET_MAKER_CLIENT_ID: market-maker
 
 resources:
   requests:

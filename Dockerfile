@@ -26,6 +26,7 @@ COPY --from=build /app/dist ./dist
 
 # The base image's unprivileged user; the chart also enforces non-root and a read-only file system.
 USER node
-# 8080: the public API and the health probes (the gateway routes /v1/trading).
-EXPOSE 8080
+# 8080: the public API and the health probes (the gateway routes /v1/trading). 8081: the internal API of markets and
+# payments, which the gateway never routes.
+EXPOSE 8080 8081
 CMD ["node", "dist/main.js"]

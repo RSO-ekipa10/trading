@@ -17,6 +17,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 
+{{/* The three client ids of the internal port must differ, as the service insists at start (a schema cannot compare keys). */}}
+{{- define "trading.checkClientIds" -}}
+{{- $env := .Values.env -}}
+{{- $ids := list (default "markets" (trim (default "" $env.MARKETS_CLIENT_ID))) (default "payments" (trim (default "" $env.PAYMENTS_CLIENT_ID))) (default "market-maker" (trim (default "" $env.MARKET_MAKER_CLIENT_ID))) -}}
+{{- if ne (len $ids) (len (uniq $ids)) -}}
+{{- fail "env.MARKETS_CLIENT_ID, env.PAYMENTS_CLIENT_ID and env.MARKET_MAKER_CLIENT_ID must differ: each internal endpoint admits one client" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Restricted security context of every container. */}}
 {{- define "trading.containerSecurityContext" -}}
 allowPrivilegeEscalation: false

@@ -19,11 +19,12 @@
     "replicaCount": { "type": "integer", "minimum": 1, "maximum": 5 },
     "service": {
       "type": "object",
-      "description": "port: the public API and the health probes.",
+      "description": "port: the public API and the health probes. internalPort: the internal API of markets and payments.",
       "additionalProperties": false,
-      "required": ["port"],
+      "required": ["port", "internalPort"],
       "properties": {
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "internalPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     },
     "podAnnotations": {
@@ -32,10 +33,10 @@
     },
     "env": {
       "type": "object",
-      "description": "Non-secret startup settings only. PORT is rendered by the chart from service.port. APP_ENV=local and SEED_CREDITS are for development machines and are refused here.",
+      "description": "Non-secret startup settings only. PORT and INTERNAL_PORT are rendered by the chart from service.port and service.internalPort. APP_ENV=local and SEED_CREDITS are for development machines and are refused here.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["PORT", "SEED_CREDITS"] }
+        "not": { "enum": ["PORT", "INTERNAL_PORT", "SEED_CREDITS"] }
       },
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "const": "local" } },
