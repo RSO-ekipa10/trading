@@ -1,47 +1,53 @@
 import { MICROS_PER_UNIT, subMicro } from "./units.js";
 import type { Outcome, Side } from "./units.js";
 
-// Public integration events of trading as CloudEvents 1.0 (structured JSON), as markets and tenants publish theirs
-// (ADR-053, DM-15). The shape is the contract in contracts/asyncapi.yaml. The ledger's own event types never leave
-// trading (DM-08); a public event is written in the same transaction as the ledger events it describes (REL-01).
-// Events carry ids and numbers, never names or e-mails (DM-14). Money and shares are micro-units (units.ts), except
-// `amount` fields, which are whole credits exactly as payments and markets carry them.
-export const EVENT_SOURCE = "/chance/trading";
-export const SUBJECT_PREFIX = "chance.trading";
+// Public integration events of trading, as CloudEvents 1.0 in structured JSON like the ones markets and tenants
+// publish (ADR-053, DM-15). contracts/asyncapi.yaml holds the shapes. The ledger's own event types never leave trading
+// (DM-08); a public event is stored in the same transaction as the ledger events it describes (REL-01). Payloads carry
+// ids and numbers, never names or e-mails (DM-14). Money and shares are micro-units (units.ts); only `amount` fields
+// are whole credits, as payments and markets send them.
 
-export type EventName = "TradeExecuted" | "MarketFunded" | "MarketSettled" | "WithdrawalRefunded";
+// Payloads
 
-export interface CloudEvent<TData> {
-  specversion: "1.0";
-  id: string;
-  source: string;
-  type: string;
-  subject: string;
-  time: string;
-  datacontenttype: "application/json";
-  tenantid: string;
-  correlationid: string;
-  causationid: string;
-  data: TData;
-}
-
-/** What the caller knows about the event it is writing. */
-export interface EventContext {
-  eventId: string;
-  tenantId: string;
-  now: Date;
-  correlationId: string;
-  causationId: string;
-}
-
-/**
- * A trade against the bot's offers (FL-A).
- */
-export interface TradeExecutedData {
-  tradeId: string;
+/** Every winning share of the market is paid and the creator got back what the bot account held (FL-A). */
+export interface MarketSettledData {
+  outcome: Outcome;
   marketId: string;
+  creatorId: string;
+  settledAt: string;
+  /** Paid to users for winning shares. */
+  payoutTotalMicro: number;
+  payoutCount: number;
+  returnedToCreatorMicro: number;
+}
+
+/** The credits of a failed withdrawal are back in the balance (FL-C; payments' proposal, its asyncapi.yaml). */
+export interface WithdrawalRefundedData {
+  userId: string;
+  withdrawalId: string;
+  refundedAt: string;
+  /** Whole credits, the amount the debit took. */
+  amount: number;
+}
+
+/** The creator's funding became pairs in the market's bot account (FL-A). */
+export interface MarketFundedData {
+  marketId: string;
+  creatorId: string;
+  fundedAt: string;
+  /** Whole credits, as in the funding call and markets' fundingAmount. */
+  amount: number;
+}
+
+/** A trade against the bot's offers (FL-A). */
+export interface TradeExecutedData {
+  marketId: string;
+  tradeId: string;
   /** The trader's subject id. */
   userId: string;
+  executedAt: string;
+  /** The market's trade sequence after this trade (1, 2, ...); the bot sends it back as basedOnSequence. */
+  tradeSequence: number;
   /** The side bought from the bot's offers. */
   side: Side;
   /** Microshares of `side` bought (the trade's share volume). */
@@ -53,79 +59,71 @@ export interface TradeExecutedData {
   /** The price of the most expensive level the trade used, of the side bought. */
   lastPriceMicro: number;
   /**
-   * lastPriceMicro as the price of YES (market-data's price_yes): equal for a YES buy, 1 000 000 minus it for a NO buy,
-   * because a YES share and a NO share together are worth exactly one credit.
+   * lastPriceMicro as the price of YES (market-data's price_yes). A YES buy keeps it; a NO buy gets 1 000 000 minus
+   * it, since one YES share plus one NO share is worth exactly one credit.
    */
   yesPriceMicro: number;
-  /** The market's trade sequence after this trade (1, 2, ...); the bot sends it back as basedOnSequence. */
-  tradeSequence: number;
-  executedAt: string;
 }
 
-/** What the caller supplies; tradeExecutedEvent derives yesPriceMicro so no caller can get the conversion wrong. */
+/** What callers pass in: yesPriceMicro is derived here so that no caller can get the conversion wrong. */
 export type TradeExecutedInput = Omit<TradeExecutedData, "yesPriceMicro">;
 
-/** A price of `side` expressed as the price of YES. */
-export function yesPriceOf(side: Side, priceMicro: number): number {
-  return side === "YES" ? priceMicro : subMicro(MICROS_PER_UNIT, priceMicro);
-}
+// Names, types and subjects
 
-/** The creator's funding became pairs in the market's bot account (FL-A). */
-export interface MarketFundedData {
-  marketId: string;
-  creatorId: string;
-  /** Whole credits, as in the funding call and markets' fundingAmount. */
-  amount: number;
-  fundedAt: string;
-}
+export type EventName = "TradeExecuted" | "MarketFunded" | "MarketSettled" | "WithdrawalRefunded";
 
-/** Every winning share of the market is paid and the creator got back what the bot account held (FL-A). */
-export interface MarketSettledData {
-  marketId: string;
-  outcome: Outcome;
-  creatorId: string;
-  /** Paid to users for winning shares. */
-  payoutTotalMicro: number;
-  payoutCount: number;
-  returnedToCreatorMicro: number;
-  settledAt: string;
-}
+export const EVENT_SOURCE = "/chance/trading";
+export const SUBJECT_PREFIX = "chance.trading";
 
-/** The credits of a failed withdrawal are back in the balance (FL-C; payments' proposal, its asyncapi.yaml). */
-export interface WithdrawalRefundedData {
-  withdrawalId: string;
-  userId: string;
-  /** Whole credits, the amount the debit took. */
-  amount: number;
-  refundedAt: string;
-}
-
-export function eventType(name: EventName): string {
-  return `si.chance.trading.${name}.v1`;
-}
+export const eventType = (name: EventName): string => `si.chance.trading.${name}.v1`;
 
 /** NATS subject of an event: chance.trading.<Event>.<tenantId> (stream TRADING). */
-export function natsSubject(name: EventName, tenantId: string): string {
-  return `${SUBJECT_PREFIX}.${name}.${tenantId}`;
+export const natsSubject = (name: EventName, tenantId: string): string => [SUBJECT_PREFIX, name, tenantId].join(".");
+
+export const marketSubject = (marketId: string): string => "market/" + marketId;
+
+export const withdrawalSubject = (withdrawalId: string): string => "withdrawal/" + withdrawalId;
+
+/** The price of YES that corresponds to `priceMicro` of `side`. */
+export function yesPriceOf(side: Side, priceMicro: number): number {
+  return side === "NO" ? subMicro(MICROS_PER_UNIT, priceMicro) : priceMicro;
 }
 
-export function marketSubject(marketId: string): string {
-  return `market/${marketId}`;
+// Envelope
+
+/** What the caller knows about the event it is writing. */
+export interface EventContext {
+  eventId: string;
+  tenantId: string;
+  now: Date;
+  correlationId: string;
+  causationId: string;
 }
 
-export function withdrawalSubject(withdrawalId: string): string {
-  return `withdrawal/${withdrawalId}`;
+export interface CloudEvent<TData> {
+  specversion: "1.0";
+  id: string;
+  type: string;
+  source: string;
+  subject: string;
+  datacontenttype: "application/json";
+  time: string;
+  /** Extension attributes: the tenant and the ids that tie the event to a request. */
+  tenantid: string;
+  correlationid: string;
+  causationid: string;
+  data: TData;
 }
 
-function envelope<TData>(name: EventName, subject: string, ctx: EventContext, data: TData): CloudEvent<TData> {
+function wrap<TData>(name: EventName, subject: string, data: TData, ctx: EventContext): CloudEvent<TData> {
   return {
     specversion: "1.0",
     id: ctx.eventId,
-    source: EVENT_SOURCE,
     type: eventType(name),
+    source: EVENT_SOURCE,
     subject,
-    time: ctx.now.toISOString(),
     datacontenttype: "application/json",
+    time: ctx.now.toISOString(),
     tenantid: ctx.tenantId,
     correlationid: ctx.correlationId,
     causationid: ctx.causationId,
@@ -134,18 +132,15 @@ function envelope<TData>(name: EventName, subject: string, ctx: EventContext, da
 }
 
 export function tradeExecutedEvent(input: TradeExecutedInput, ctx: EventContext): CloudEvent<TradeExecutedData> {
-  const data: TradeExecutedData = { ...input, yesPriceMicro: yesPriceOf(input.side, input.lastPriceMicro) };
-  return envelope("TradeExecuted", marketSubject(data.marketId), ctx, data);
+  const yesPriceMicro = yesPriceOf(input.side, input.lastPriceMicro);
+  return wrap("TradeExecuted", marketSubject(input.marketId), { ...input, yesPriceMicro }, ctx);
 }
 
-export function marketFundedEvent(data: MarketFundedData, ctx: EventContext): CloudEvent<MarketFundedData> {
-  return envelope("MarketFunded", marketSubject(data.marketId), ctx, data);
-}
+export const marketFundedEvent = (data: MarketFundedData, ctx: EventContext): CloudEvent<MarketFundedData> =>
+  wrap("MarketFunded", marketSubject(data.marketId), data, ctx);
 
-export function marketSettledEvent(data: MarketSettledData, ctx: EventContext): CloudEvent<MarketSettledData> {
-  return envelope("MarketSettled", marketSubject(data.marketId), ctx, data);
-}
+export const marketSettledEvent = (data: MarketSettledData, ctx: EventContext): CloudEvent<MarketSettledData> =>
+  wrap("MarketSettled", marketSubject(data.marketId), data, ctx);
 
-export function withdrawalRefundedEvent(data: WithdrawalRefundedData, ctx: EventContext): CloudEvent<WithdrawalRefundedData> {
-  return envelope("WithdrawalRefunded", withdrawalSubject(data.withdrawalId), ctx, data);
-}
+export const withdrawalRefundedEvent = (data: WithdrawalRefundedData, ctx: EventContext): CloudEvent<WithdrawalRefundedData> =>
+  wrap("WithdrawalRefunded", withdrawalSubject(data.withdrawalId), data, ctx);
