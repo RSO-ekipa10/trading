@@ -208,6 +208,12 @@ describe("decideBuy", () => {
     expect(error.code).toBe("invariant_violated");
   });
 
+  it("reports an invariant violation when the bot account belongs to another market", () => {
+    const elsewhere = emptyBotAccount("018f3c1e-7a00-7000-8000-000000000999", CREATOR);
+    const error = thrown(() => decideBuy({ ...common, trader: userWithBalance(100), bot: elsewhere, side: "YES", credits: 1 }));
+    expect(error.code).toBe("invariant_violated");
+  });
+
   it("stays backed on both sides through four buys in a row", () => {
     let trader = userWithBalance(1000);
     let bot = botWithPairs(20);
