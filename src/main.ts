@@ -2,67 +2,82 @@ import { createRemoteJWKSet } from "jose";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
+import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { FundMarket } from "./usecases/fund-market.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
+import type { Logger } from "./usecases/ports.js";
 import { requestHash } from "./usecases/support.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
+import type { ServiceAuthOptions } from "./web/service-auth.js";
 
-// Composition root: configuration, then the web application, then the shutdown.
+// Composition root: the only place that knows the concrete store, clock and web applications.
 
-async function main(): Promise<void> {
-  let config;
+const JWKS_TIMEOUT_MS = 3000;
+
+/** The configuration, or the process ends with the list of problems. */
+function readConfigOrExit(): Config {
   try {
-    config = loadConfig();
+    return loadConfig();
   } catch (error) {
-    if (error instanceof ConfigError) {
-      console.error(error.message);
-      process.exit(1);
-    }
-    throw error;
+    if (!(error instanceof ConfigError)) throw error;
+    console.error(error.message);
+    return process.exit(1);
   }
-  const logger = createLogger(config.logLevel);
-  logger.info({ appEnv: config.appEnv }, "Starting trading");
+}
 
-  // True from the first SIGTERM on; the readiness probe reads it.
-  let shuttingDown = false;
-
-  // Everything is kept in memory until a database exists. A tenant is registered on first use, because no TenantCreated
-  // event arrives to do it.
-  logger.warn({}, "Keeping all data in memory");
-  const store = new MemoryStore({ autoProvision: true, logger });
-
-  const deps = { store, clock: systemClock, ids: randomIds, logger };
-
-  const publicApp = buildPublicApp({
-    logger,
-    health: { ping: () => store.ping(), isDraining: () => shuttingDown },
-  });
-
-  const { auth, internalAuth } = config;
-  const internalApp = buildInternalApp({
-    logger,
-    useCases: { fundMarket: new FundMarket(deps), debitWithdrawal: new DebitWithdrawal(deps) },
-    auth: {
-      jwks: createRemoteJWKSet(new URL(auth.jwksUrl), { timeoutDuration: 3000 }),
-      issuer: auth.issuer,
-      audience: internalAuth.audience,
-      clientClaim: internalAuth.clientClaim,
-      clients: { markets: internalAuth.marketsClientId, payments: internalAuth.paymentsClientId, "market-maker": internalAuth.marketMakerClientId },
+function internalAuthOptions({ auth, internalAuth }: Config): ServiceAuthOptions {
+  return {
+    jwks: createRemoteJWKSet(new URL(auth.jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS }),
+    issuer: auth.issuer,
+    audience: internalAuth.audience,
+    clientClaim: internalAuth.clientClaim,
+    clients: {
+      markets: internalAuth.marketsClientId,
+      payments: internalAuth.paymentsClientId,
+      "market-maker": internalAuth.marketMakerClientId,
     },
-  });
+  };
+}
 
-  // Test credits are seed data of a local run. Each entry is granted once: its grant id comes from its content.
-  const grantCredits = new GrantCredits(deps);
+/** Test credits are seed data of a local run. Each entry is granted once, because its grant id comes from its content. */
+async function grantSeedCredits(config: Config, store: MemoryStore, grantCredits: GrantCredits, logger: Logger): Promise<void> {
   for (const entry of config.seedCredits) {
     await store.ensureTenant(entry.tenantId, systemClock.now());
     const grantId = `seed-${requestHash(entry).slice(0, 32)}`;
     const outcome = await grantCredits.execute({ ...entry, grantId, reason: "SEED_CREDITS" });
     logger.info({ tenantId: entry.tenantId, userId: entry.userId, amount: entry.amount, outcome }, "Seed credits");
   }
+}
+
+async function main(): Promise<void> {
+  const config = readConfigOrExit();
+  const logger = createLogger(config.logLevel);
+  logger.info({ appEnv: config.appEnv }, "Starting trading");
+
+  // Until a database exists everything lives in memory. No TenantCreated event arrives to register a tenant, so the
+  // store registers it on first use.
+  logger.warn({}, "Keeping all data in memory");
+  const store = new MemoryStore({ autoProvision: true, logger });
+  const deps = { store, clock: systemClock, ids: randomIds, logger };
+
+  // Set by the first SIGTERM; the readiness probe reports it.
+  let draining = false;
+
+  const publicApp = buildPublicApp({
+    logger,
+    health: { ping: () => store.ping(), isDraining: () => draining },
+  });
+  const internalApp = buildInternalApp({
+    logger,
+    useCases: { fundMarket: new FundMarket(deps), debitWithdrawal: new DebitWithdrawal(deps) },
+    auth: internalAuthOptions(config),
+  });
+
+  await grantSeedCredits(config, store, new GrantCredits(deps), logger);
 
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
@@ -71,7 +86,7 @@ async function main(): Promise<void> {
   const shutdown = createShutdown(
     {
       drain: () => {
-        shuttingDown = true;
+        draining = true;
       },
       closeServer: async () => {
         await Promise.all([publicApp.close(), internalApp.close()]);

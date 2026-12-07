@@ -1,70 +1,81 @@
 import type { Logger } from "./usecases/ports.js";
 
-/** The longest the close may take, counted after the drain delay. */
+/** Longest the steps may take once the drain delay has passed. */
 export const SHUTDOWN_TIMEOUT_MS = 10_000;
 
-/** What a shutdown does, step by step; the composition root passes the real ones, the tests pass fakes. */
-export interface ShutdownSteps {
-  /** Readiness answers 503 from now on. The service keeps serving requests. */
-  drain(): void;
-  /** Stops accepting requests and finishes the ones in flight. */
-  closeServer(): Promise<void>;
-}
+/** What a shutdown does; main.ts supplies the real steps and the tests supply fakes. */
+export type ShutdownSteps = {
+  /** From now on readiness answers 503; requests are still served. */
+  drain: () => void;
+  /** Stops accepting connections and lets the requests in flight finish. */
+  closeServer: () => Promise<void>;
+};
 
-export interface ShutdownOptions {
+/** Takes the name of the signal that asked for the shutdown. */
+export type ShutdownHandler = (signal: string) => Promise<void>;
+
+export type ShutdownOptions = {
   logger: Logger;
-  /** How long the service keeps working after readiness turned 503, so the load balancer can stop sending requests. */
+  /** How long to keep serving after readiness turned 503, so the load balancer has time to stop sending requests. */
   delayMs: number;
-  /** The hard limit for the steps after the delay; when it passes the process exits with 1. Default SHUTDOWN_TIMEOUT_MS. */
+  /** Hard limit for the steps after the delay, then the process exits with 1. Default SHUTDOWN_TIMEOUT_MS. */
   timeoutMs?: number;
-  /** Ends the process; process.exit in the real one. */
+  /** Ends the process; process.exit when it runs for real. */
   exit: (code: number) => void;
-}
+};
+
+const SIGNALS = ["SIGTERM", "SIGINT"] as const;
 
 /**
- * Calls `shutdown` on SIGTERM and SIGINT. The listeners stay registered (`on`, not `once`): with none left, a second
- * signal would end the process at once through Node's default action, in the middle of the close.
+ * Runs `shutdown` on SIGTERM and SIGINT. The listeners are permanent (`on`, not `once`): once none is left, Node's
+ * default action ends the process on the next signal, in the middle of the close.
  */
 export function registerShutdownSignals(
-  shutdown: (signal: string) => Promise<void>,
-  target: { on(signal: "SIGTERM" | "SIGINT", listener: () => void): unknown } = process,
+  shutdown: ShutdownHandler,
+  target: { on(signal: (typeof SIGNALS)[number], listener: () => void): unknown } = process,
 ): void {
-  target.on("SIGTERM", () => void shutdown("SIGTERM"));
-  target.on("SIGINT", () => void shutdown("SIGINT"));
+  for (const signal of SIGNALS) {
+    target.on(signal, () => void shutdown(signal));
+  }
 }
 
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * The graceful shutdown. Drain first: readiness answers 503 and the service keeps working for `delayMs`, because
- * requests that arrive while the server closes would fail with 502 if the load balancer still sent them. Then the
- * steps run in order. A timer started with the drain ends the process with 1 when everything takes longer than
- * `delayMs` plus `timeoutMs`; it does not keep the process alive. A failing step ends the process with 1 and the
- * steps after it do not run. A second signal changes nothing.
+ * Builds the graceful shutdown. It drains first: requests that reach the server while it closes would fail with 502 if
+ * the load balancer still sent them, so readiness turns 503 and the service keeps working for `delayMs`. Then the
+ * server closes. A watchdog started with the drain ends the process with 1 once `delayMs` plus `timeoutMs` have passed;
+ * it never keeps the process alive. A failing close also ends with 1. Only the first signal does anything.
  */
-export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): (signal: string) => Promise<void> {
-  const { logger, delayMs, exit } = options;
-  const timeoutMs = options.timeoutMs ?? SHUTDOWN_TIMEOUT_MS;
-  let started = false;
+export function createShutdown(
+  steps: ShutdownSteps,
+  { logger, delayMs, timeoutMs = SHUTDOWN_TIMEOUT_MS, exit }: ShutdownOptions,
+): ShutdownHandler {
+  let begun = false;
 
   return async (signal) => {
-    if (started) return;
-    started = true;
+    if (begun) return;
+    begun = true;
+
     steps.drain();
     logger.info({ signal, delayMs }, "Shutting down: the readiness probe now answers 503");
-    const hardExit = setTimeout(() => {
-      logger.error({}, "Shutdown took too long; exiting");
+    const watchdog = setTimeout(() => {
+      logger.error({ limitMs: delayMs + timeoutMs }, "Shutdown exceeded its time limit; exiting");
       exit(1);
     }, delayMs + timeoutMs);
-    hardExit.unref();
+    watchdog.unref();
+
+    let exitCode = 0;
     try {
-      if (delayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      if (delayMs > 0) await pause(delayMs);
       await steps.closeServer();
-      logger.info({}, "Stopped");
-      clearTimeout(hardExit);
-      exit(0);
+      logger.info({}, "Server closed");
     } catch (error) {
       logger.error({ err: error }, "Shutdown failed");
-      clearTimeout(hardExit);
-      exit(1);
+      exitCode = 1;
+    } finally {
+      clearTimeout(watchdog);
     }
+    exit(exitCode);
   };
 }

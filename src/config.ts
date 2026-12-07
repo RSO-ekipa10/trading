@@ -73,117 +73,130 @@ export class ConfigError extends Error {
 
 type Source = Readonly<Record<string, string | undefined>>;
 
-/** Readers of one source of settings; each records its problem and returns the fallback, so all problems are reported. */
-function readerOf(source: Source, problems: string[]) {
-  const text = (name: string): string | undefined => {
-    const value = source[name]?.trim();
-    return value ? value : undefined;
-  };
-  const integer = (name: string, fallback: number, min: number, max: number): number => {
-    const raw = text(name);
+/**
+ * Reads settings from one source. A bad value is recorded in `problems` and replaced by the fallback, so that a single
+ * start reports every problem at once.
+ */
+class Settings {
+  constructor(
+    private readonly source: Source,
+    readonly problems: string[],
+  ) {}
+
+  /** The trimmed value, or undefined when it is missing or blank. */
+  string(name: string): string | undefined {
+    return this.source[name]?.trim() || undefined;
+  }
+
+  integer(name: string, fallback: number, min: number, max: number): number {
+    const raw = this.string(name);
     if (raw === undefined) return fallback;
     const value = Number(raw);
-    if (!Number.isInteger(value) || value < min || value > max) {
-      problems.push(`${name} must be an integer from ${min} to ${max}`);
-      return fallback;
-    }
-    return value;
-  };
-  const choice = <T extends string>(name: string, allowed: readonly T[], fallback: T): T => {
-    const raw = text(name);
-    if (raw === undefined) return fallback;
-    if ((allowed as readonly string[]).includes(raw)) return raw as T;
-    problems.push(`${name} must be one of: ${allowed.join(", ")}`);
+    if (Number.isInteger(value) && value >= min && value <= max) return value;
+    this.problems.push(`${name} must be an integer from ${min} to ${max}`);
     return fallback;
-  };
-  const httpUrl = (name: string, value: string | undefined): string | null => {
+  }
+
+  oneOf<T extends string>(name: string, allowed: readonly T[], fallback: T): T {
+    const raw = this.string(name);
+    if (raw === undefined) return fallback;
+    const match = allowed.find((candidate) => candidate === raw);
+    if (match !== undefined) return match;
+    this.problems.push(`${name} must be one of: ${allowed.join(", ")}`);
+    return fallback;
+  }
+
+  /** `value` when it is an http(s) URL without credentials; null, with a problem, otherwise. Undefined passes as null. */
+  httpUrl(name: string, value: string | undefined): string | null {
     if (value === undefined) return null;
-    try {
-      const parsed = new URL(value);
-      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.username === "" && parsed.password === "") return value;
-    } catch {
-      // Reported below.
+    if (URL.canParse(value)) {
+      const { protocol, username, password } = new URL(value);
+      if ((protocol === "http:" || protocol === "https:") && !username && !password) return value;
     }
-    problems.push(`${name} must be a URL starting with http:// or https:// and without a user name or password`);
+    this.problems.push(`${name} must be a URL starting with http:// or https:// and without a user name or password`);
     return null;
-  };
-  return { text, integer, choice, httpUrl };
+  }
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SEED_ENTRY = /^([^/]*)\/(.+)=(.*)$/s;
+
+function parseSeedEntry(entry: string): SeedGrant | undefined {
+  const [, tenantId = "", rawUser = "", rawCredits = ""] = SEED_ENTRY.exec(entry) ?? [];
+  const userId = rawUser.trim();
+  const credits = rawCredits.trim();
+  if (!UUID_PATTERN.test(tenantId) || userId === "" || !/^\d+$/.test(credits)) return undefined;
+  const amount = Number(credits);
+  if (amount < 1 || amount > CREDIT_AMOUNT_MAX) return undefined;
+  return { tenantId: tenantId.toLowerCase(), userId, amount };
+}
 
 /**
  * Reads SEED_CREDITS, a comma-separated list of `<tenantId>/<userId>=<credits>`, for example
  * `018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000`. Every bad entry is reported by its position.
  */
 export function parseSeedCredits(raw: string | undefined, problems: string[]): SeedGrant[] {
-  const grants: SeedGrant[] = [];
-  const entries = (raw ?? "").split(",");
-  for (const [position, entry] of entries.entries()) {
-    const text = entry.trim();
-    if (text === "") continue;
-    const slash = text.indexOf("/");
-    const equals = text.lastIndexOf("=");
-    const tenantId = text.slice(0, Math.max(slash, 0));
-    const userId = text.slice(slash + 1, Math.max(equals, 0)).trim();
-    const credits = text.slice(equals + 1).trim();
-    const amount = /^\d+$/.test(credits) ? Number(credits) : Number.NaN;
-    const valid = slash > 0 && equals > slash + 1 && userId !== "" && UUID_PATTERN.test(tenantId) && amount >= 1 && amount <= CREDIT_AMOUNT_MAX;
-    if (valid) grants.push({ tenantId: tenantId.toLowerCase(), userId, amount });
-    else problems.push(`SEED_CREDITS entry ${position + 1} must be <tenantId>/<userId>=<credits> with a UUID tenant and 1 to ${CREDIT_AMOUNT_MAX} credits`);
-  }
-  return grants;
+  return (raw ?? "").split(",").flatMap((chunk, index) => {
+    const entry = chunk.trim();
+    if (entry === "") return [];
+    const grant = parseSeedEntry(entry);
+    if (grant) return [grant];
+    problems.push(`SEED_CREDITS entry ${index + 1} must be <tenantId>/<userId>=<credits> with a UUID tenant and 1 to ${CREDIT_AMOUNT_MAX} credits`);
+    return [];
+  });
+}
+
+/** Outside a local run every token setting must be given; a local run falls back to the identity provider next door. */
+function readAuth(settings: Settings, isLocal: boolean): AuthConfig {
+  const need = (name: string, what: string, fallback: string): string => {
+    const value = settings.string(name);
+    if (value === undefined && !isLocal) settings.problems.push(`${name} is required (${what}); only APP_ENV=local may leave it out`);
+    return value ?? fallback;
+  };
+  const jwksUrl = need("AUTH_JWKS_URL", "the JWKS URL of the identity provider", LOCAL_AUTH.jwksUrl);
+  return {
+    jwksUrl: settings.httpUrl("AUTH_JWKS_URL", jwksUrl) ?? LOCAL_AUTH.jwksUrl,
+    issuer: need("AUTH_ISSUER", "the issuer of the tokens", LOCAL_AUTH.issuer),
+    audience: need("AUTH_AUDIENCE", "the audience of the tokens", LOCAL_AUTH.audience),
+  };
+}
+
+function readInternalAuth(settings: Settings, publicAudience: string): InternalAuthConfig {
+  const internal: InternalAuthConfig = {
+    audience: settings.string("INTERNAL_AUTH_AUDIENCE") ?? publicAudience,
+    clientClaim: settings.string("INTERNAL_CLIENT_CLAIM") ?? "azp",
+    marketsClientId: settings.string("MARKETS_CLIENT_ID") ?? "markets",
+    paymentsClientId: settings.string("PAYMENTS_CLIENT_ID") ?? "payments",
+    marketMakerClientId: settings.string("MARKET_MAKER_CLIENT_ID") ?? "market-maker",
+  };
+  const ids = new Set([internal.marketsClientId, internal.paymentsClientId, internal.marketMakerClientId]);
+  if (ids.size < 3) settings.problems.push("MARKETS_CLIENT_ID, PAYMENTS_CLIENT_ID and MARKET_MAKER_CLIENT_ID must differ");
+  return internal;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const problems: string[] = [];
-  const read = readerOf(env, problems);
+  const settings = new Settings(env, problems);
 
-  const appEnv = read.text("APP_ENV") ?? "production";
+  const appEnv = settings.string("APP_ENV") ?? "production";
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(appEnv)) problems.push("APP_ENV must be lowercase letters, digits and dashes");
   const isLocal = appEnv === "local";
 
-  const seedCredits = parseSeedCredits(read.text("SEED_CREDITS"), problems);
-  if (!isLocal && seedCredits.length > 0) problems.push("SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data");
+  const seedCredits = parseSeedCredits(settings.string("SEED_CREDITS"), problems);
+  if (seedCredits.length > 0 && !isLocal) problems.push("SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data");
 
-  // Outside a local run every token setting must be given; a local run falls back to the identity provider next door.
-  const required = (name: string, hint: string, local: string): string => {
-    const value = read.text(name);
-    if (value === undefined && !isLocal) problems.push(`${name} is required (${hint}); only APP_ENV=local may leave it out`);
-    return value ?? local;
-  };
-  const auth: AuthConfig = {
-    jwksUrl: read.httpUrl("AUTH_JWKS_URL", required("AUTH_JWKS_URL", "the JWKS URL of the identity provider", LOCAL_AUTH.jwksUrl)) ?? LOCAL_AUTH.jwksUrl,
-    issuer: required("AUTH_ISSUER", "the issuer of the tokens", LOCAL_AUTH.issuer),
-    audience: required("AUTH_AUDIENCE", "the audience of the tokens", LOCAL_AUTH.audience),
-  };
-  const internalAuth: InternalAuthConfig = {
-    audience: read.text("INTERNAL_AUTH_AUDIENCE") ?? auth.audience,
-    clientClaim: read.text("INTERNAL_CLIENT_CLAIM") ?? "azp",
-    marketsClientId: read.text("MARKETS_CLIENT_ID") ?? "markets",
-    paymentsClientId: read.text("PAYMENTS_CLIENT_ID") ?? "payments",
-    marketMakerClientId: read.text("MARKET_MAKER_CLIENT_ID") ?? "market-maker",
-  };
-  const clientIds = [internalAuth.marketsClientId, internalAuth.paymentsClientId, internalAuth.marketMakerClientId];
-  if (new Set(clientIds).size < clientIds.length) problems.push("MARKETS_CLIENT_ID, PAYMENTS_CLIENT_ID and MARKET_MAKER_CLIENT_ID must differ");
+  const auth = readAuth(settings, isLocal);
+  const internalAuth = readInternalAuth(settings, auth.audience);
 
-  const port = read.integer("PORT", 8080, 1, 65535);
-  // 8081 in the cluster. A local run uses 8091, because the identity provider there has 8081.
-  const internalPort = read.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
+  const port = settings.integer("PORT", 8080, 1, 65535);
+  // The cluster uses 8081; a local run takes 8091 because its identity provider already listens on 8081.
+  const internalPort = settings.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
   if (port === internalPort) problems.push("PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each");
 
-  const config: Config = {
-    appEnv,
-    isLocal,
-    port,
-    internalPort,
-    auth,
-    internalAuth,
-    logLevel: read.choice("LOG_LEVEL", LOG_LEVELS, "info"),
-    // Nobody routes traffic to a local run, so it does not wait.
-    shutdownDelayMs: read.integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
-    seedCredits: isLocal ? seedCredits : [],
-  };
+  const logLevel = settings.oneOf("LOG_LEVEL", LOG_LEVELS, "info");
+  // Nobody routes traffic to a local run, so it has nothing to drain.
+  const shutdownDelayMs = settings.integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS);
+
   if (problems.length > 0) throw new ConfigError(problems);
-  return config;
+  return { appEnv, isLocal, port, internalPort, auth, internalAuth, logLevel, shutdownDelayMs, seedCredits: isLocal ? seedCredits : [] };
 }
