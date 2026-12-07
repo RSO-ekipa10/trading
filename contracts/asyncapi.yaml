@@ -3,88 +3,102 @@ info:
   title: Chance trading events
   version: 0.1.0
   description: |
-    Integration events published by the trading service to NATS JetStream, and the events it consumes.
+    The integration events the trading service publishes to NATS JetStream, and the events it consumes from other
+    services.
 
-    - Format: CloudEvents 1.0, structured JSON mode. The message body is the whole CloudEvent.
-    - Stream `TRADING`: subjects `chance.trading.>`, file storage, limits retention, 30 days by default, duplicate window
-      2 minutes. The NATS message header `Nats-Msg-Id` carries the event `id`.
-    - Subject of a message: `chance.trading.<Event>.<tenantId>`; CloudEvents subject `market/<marketId>` or
+    Publishing
+    - Each message is a CloudEvents 1.0 envelope in structured JSON mode; the message body is the whole envelope.
+    - They go to the JetStream stream `TRADING`, which holds subjects `chance.trading.>` on file storage with limits
+      retention (30 days unless configured otherwise) and a 2 minute duplicate window. The NATS header `Nats-Msg-Id`
+      repeats the event `id`.
+    - The NATS subject is `chance.trading.<Event>.<tenantId>`. The CloudEvents subject is `market/<marketId>` or
       `withdrawal/<withdrawalId>`.
-    - Delivery is at least once; the outbox relay publishes in the order of writing, so the events of one market keep
-      their order. Consumers deduplicate by the event `id`, take the tenant from `tenantid` and ignore unknown fields.
-    - **Units.** `amount` is whole credits (payments' unit). Every `...Micro` field is an exact integer in micro-units:
-      microcredits (1 credit = 1 000 000), microshares (1 share = 1 000 000), prices in microcredits per share.
-    - The ledger's own event types never leave trading (DM-08); these are written into the outbox in the same
-      transaction as the ledger events (REL-01). Events carry ids, never names or e-mails (DM-14).
-    - Consumed, each through a durable pull consumer named `trading` and the inbox in the same transaction as the
-      change (REL-02): TenantCreated (stream `TENANTS`), MarketOpened, MarketClosed, MarketResolved (stream `MARKETS`),
-      DepositSucceeded and WithdrawalFailed (stream `PAYMENTS`).
+    - Events are written to the outbox in the same transaction as the ledger events (REL-01). Ledger event types stay
+      inside trading (DM-08), and published events carry ids only, never names or e-mail addresses (DM-14).
+    - Delivery is at least once. The outbox relay publishes in the order of writing, so events of one market stay in
+      order. Consumers should deduplicate on the event `id`, read the tenant from `tenantid` and skip fields they do
+      not know.
+
+    Units
+    - `amount` is a whole number of credits (payments' unit).
+    - Fields ending in `Micro` are exact integers in micro-units: microcredits (1 credit = 1 000 000), microshares
+      (1 share = 1 000 000), and prices in microcredits per share.
+
+    Consuming
+    - A durable pull consumer named `trading` reads the events below. Each is applied in the same transaction as its
+      inbox record (REL-02).
+    - Stream `TENANTS`: TenantCreated. Stream `MARKETS`: MarketOpened, MarketClosed, MarketResolved. Stream `PAYMENTS`:
+      DepositSucceeded, WithdrawalFailed.
 defaultContentType: application/json
 servers:
   nats:
     host: nats:4222
     protocol: nats
-    description: NATS server with JetStream, reached by its Kubernetes service name (localhost:4222 in local runs)
+    description: A NATS server with JetStream, addressed by its Kubernetes service name. Local runs use localhost:4222.
 
 channels:
   tradeExecuted:
     address: chance.trading.TradeExecuted.{tenantId}
-    description: A trader bought from the market maker's offers; market-data adds a price point, the bot re-prices (EP-1)
+    description: A trader bought from the market maker's offers. Market-data records a price point and the bot re-prices (EP-1).
     parameters:
       tenantId:
-        description: Id of the tenant (UUID)
+        description: The tenant id (a UUID).
     messages:
       TradeExecuted:
         $ref: '#/components/messages/TradeExecuted'
   marketFunded:
     address: chance.trading.MarketFunded.{tenantId}
-    description: The creator's funding became pairs in the market's bot account (audit, M3)
+    description: The creator's funding has been turned into share pairs in the market's bot account. Audit reads it (M3).
     parameters:
       tenantId:
-        description: Id of the tenant (UUID)
+        description: The tenant id (a UUID).
     messages:
       MarketFunded:
         $ref: '#/components/messages/MarketFunded'
   marketSettled:
     address: chance.trading.MarketSettled.{tenantId}
-    description: Every winning share of a resolved market is paid and the creator got back what the bot account held
+    description: A resolved market has paid every winning share and returned the bot account's remaining holdings to its creator.
     parameters:
       tenantId:
-        description: Id of the tenant (UUID)
+        description: The tenant id (a UUID).
     messages:
       MarketSettled:
         $ref: '#/components/messages/MarketSettled'
   withdrawalRefunded:
     address: chance.trading.WithdrawalRefunded.{tenantId}
-    description: The credits of a failed withdrawal are back (payments' proposal, FL-C); payments marks it refunded
+    description: The credits of a failed withdrawal were returned (payments' proposal, FL-C). Payments then marks the withdrawal refunded.
     parameters:
       tenantId:
-        description: Id of the tenant (UUID)
+        description: The tenant id (a UUID).
     messages:
       WithdrawalRefunded:
         $ref: '#/components/messages/WithdrawalRefunded'
   tenantCreated:
     address: chance.tenants.TenantCreated.{tenantId}
-    description: Consumed from the stream TENANTS; trading creates and migrates the tenant's schema
+    description: Read from the stream TENANTS. Trading creates and migrates the new tenant's schema.
     parameters:
       tenantId:
-        description: Id of the tenant (UUID)
+        description: The tenant id (a UUID).
     messages:
       TenantCreated:
         $ref: '#/components/messages/TenantCreated'
   marketLifecycle:
     address: chance.markets.{event}.{tenantId}
     description: |
-      Consumed from the stream MARKETS with one consumer, so the events of a market are handled in order: MarketOpened
-      (copy the market, EP-2), MarketClosed (stop orders, cancel the bot's offers), MarketResolved (cancel the offers,
-      settle once, publish MarketSettled). Each changes the copy only when its `version` is higher (DM-04).
-      MarketResolved's `outcome` is `YES` or `NO`: the winning shares are paid. Any other value is a contract violation
-      (the event is ignored).
+      Read from the stream MARKETS through a single consumer, which keeps the events of one market in order.
+      - MarketOpened: store a copy of the market (EP-2).
+      - MarketClosed: stop accepting orders and cancel the bot's offers.
+      - MarketResolved: cancel the offers, settle the market once and publish MarketSettled.
+      An event changes the stored copy only if its `version` is newer (DM-04). The `outcome` of MarketResolved must be
+      `YES` or `NO`, which decides which shares win. Any other value breaks the contract and the event is skipped.
     parameters:
       event:
-        enum: [MarketOpened, MarketClosed, MarketResolved]
+        enum:
+          - MarketOpened
+          - MarketClosed
+          - MarketResolved
       tenantId:
-        description: Id of the tenant (UUID)
+        description: The tenant id (a UUID).
     messages:
       MarketOpened:
         $ref: '#/components/messages/MarketOpened'
@@ -94,12 +108,14 @@ channels:
         $ref: '#/components/messages/MarketResolved'
   payments:
     address: chance.payments.{event}.{tenantId}
-    description: Consumed from the stream PAYMENTS; DepositSucceeded credits once per deposit, WithdrawalFailed refunds once per withdrawal
+    description: Read from the stream PAYMENTS. DepositSucceeded credits the account once per deposit, and WithdrawalFailed refunds once per withdrawal.
     parameters:
       event:
-        enum: [DepositSucceeded, WithdrawalFailed]
+        enum:
+          - DepositSucceeded
+          - WithdrawalFailed
       tenantId:
-        description: Id of the tenant (UUID)
+        description: The tenant id (a UUID).
     messages:
       DepositSucceeded:
         $ref: '#/components/messages/DepositSucceeded'
@@ -111,22 +127,22 @@ operations:
     action: send
     channel:
       $ref: '#/channels/tradeExecuted'
-    summary: Written in the transaction of the trade
+    summary: Stored in the outbox by the transaction that records the trade.
   publishMarketFunded:
     action: send
     channel:
       $ref: '#/channels/marketFunded'
-    summary: Written in the transaction of the funding call
+    summary: Stored in the outbox by the transaction of the funding call.
   publishMarketSettled:
     action: send
     channel:
       $ref: '#/channels/marketSettled'
-    summary: Written in the transaction that settles the market on MarketResolved
+    summary: Stored in the outbox by the transaction that settles the market after MarketResolved.
   publishWithdrawalRefunded:
     action: send
     channel:
       $ref: '#/channels/withdrawalRefunded'
-    summary: Written in the transaction that refunds a failed withdrawal, once per withdrawal id
+    summary: Stored in the outbox by the transaction that refunds a failed withdrawal, once for each withdrawal id.
   receiveTenantCreated:
     action: receive
     channel:
@@ -178,7 +194,7 @@ components:
         $ref: '#/components/schemas/ConsumedEvent'
     MarketOpened:
       name: MarketOpened
-      title: Market opened (consumed; markets' contract has the full schema)
+      title: Market opened (consumed; the full schema is in the markets contract)
       contentType: application/json
       payload:
         $ref: '#/components/schemas/ConsumedEvent'
@@ -196,7 +212,7 @@ components:
         $ref: '#/components/schemas/ConsumedEvent'
     DepositSucceeded:
       name: DepositSucceeded
-      title: Deposit succeeded (consumed; payments' contract has the full schema)
+      title: Deposit succeeded (consumed; the full schema is in the payments contract)
       contentType: application/json
       payload:
         $ref: '#/components/schemas/ConsumedEvent'
@@ -210,19 +226,24 @@ components:
   schemas:
     NatsHeaders:
       type: object
-      required: [Nats-Msg-Id]
+      required:
+        - Nats-Msg-Id
       properties:
         Nats-Msg-Id:
           type: string
           format: uuid
-          description: Equals the CloudEvent id; JetStream drops a repeated id inside the duplicate window
+          description: The CloudEvent id. JetStream discards a repeat of the same id within the duplicate window.
     Side:
       type: string
-      enum: ['YES', 'NO']
+      enum:
+        - 'YES'
+        - 'NO'
     Outcome:
       type: string
-      enum: ['YES', 'NO']
-      description: The outcome of a resolved market; each winning share pays 1 credit
+      enum:
+        - 'YES'
+        - 'NO'
+      description: How a resolved market ended. Each winning share pays 1 credit.
     Micro:
       type: integer
       minimum: 0
@@ -231,10 +252,21 @@ components:
       type: integer
       minimum: 1
       maximum: 1000000
-      description: Whole credits (payments' unit)
+      description: A whole number of credits (payments' unit).
     CloudEventEnvelope:
       type: object
-      required: [specversion, id, source, type, subject, time, datacontenttype, tenantid, correlationid, causationid, data]
+      required:
+        - specversion
+        - id
+        - source
+        - type
+        - subject
+        - time
+        - datacontenttype
+        - tenantid
+        - correlationid
+        - causationid
+        - data
       properties:
         specversion:
           type: string
@@ -242,7 +274,7 @@ components:
         id:
           type: string
           format: uuid
-          description: UUIDv7, the deduplication key
+          description: A UUIDv7 that consumers use to deduplicate.
         source:
           type: string
           const: /chance/trading
@@ -267,17 +299,28 @@ components:
         causationid:
           type: string
           minLength: 1
-          description: The request or the consumed event that caused this event
+          description: Identifies what led to this event, either a request or a consumed event.
         data:
           type: object
     TradeExecutedData:
       type: object
       additionalProperties: false
-      required: [tradeId, marketId, userId, side, sharesMicro, costMicro, averagePriceMicro, lastPriceMicro, yesPriceMicro, tradeSequence, executedAt]
+      required:
+        - tradeId
+        - marketId
+        - userId
+        - side
+        - sharesMicro
+        - costMicro
+        - averagePriceMicro
+        - lastPriceMicro
+        - yesPriceMicro
+        - tradeSequence
+        - executedAt
       description: |
-        Prices are of the side bought, except `yesPriceMicro`. For market-data: `price_yes` is `yesPriceMicro` /
-        1 000 000; the trade's volume in credits is `costMicro` (microcredits) and in shares `sharesMicro`
-        (microshares).
+        Every price refers to the side that was bought, except `yesPriceMicro`. Market-data derives `price_yes` as
+        `yesPriceMicro` / 1 000 000, takes the volume in credits from `costMicro` (microcredits) and the volume in
+        shares from `sharesMicro` (microshares).
       properties:
         tradeId:
           type: string
@@ -287,7 +330,7 @@ components:
           format: uuid
         userId:
           type: string
-          description: Subject of the trader (the buyer)
+          description: The subject of the buyer.
         side:
           $ref: '#/components/schemas/Side'
         sharesMicro:
@@ -302,25 +345,30 @@ components:
           type: integer
           minimum: 10000
           maximum: 990000
-          description: The price of the most expensive level the trade used, of the side bought
+          description: The price of the highest price level the trade reached, for the side that was bought.
         yesPriceMicro:
           type: integer
           minimum: 10000
           maximum: 990000
           description: |
-            `lastPriceMicro` as the price of YES: equal for a YES buy, 1000000 minus it for a NO buy (a YES and a NO
-            share together are worth exactly one credit). A NO buy at 300000 is a YES price of 700000.
+            `lastPriceMicro` expressed as a YES price. A YES buy keeps it unchanged. A NO buy converts it to 1000000
+            minus the value, since one YES share and one NO share together are worth exactly 1 credit. For example, a NO
+            buy at 300000 gives a YES price of 700000.
         tradeSequence:
           type: integer
           minimum: 1
-          description: The market's trade sequence after this trade (the bot's next basedOnSequence, market-data's order)
+          description: The market's trade sequence after this trade. The bot uses it as its next basedOnSequence and market-data uses it for ordering.
         executedAt:
           type: string
           format: date-time
     MarketFundedData:
       type: object
       additionalProperties: false
-      required: [marketId, creatorId, amount, fundedAt]
+      required:
+        - marketId
+        - creatorId
+        - amount
+        - fundedAt
       properties:
         marketId:
           type: string
@@ -335,7 +383,14 @@ components:
     MarketSettledData:
       type: object
       additionalProperties: false
-      required: [marketId, outcome, creatorId, payoutTotalMicro, payoutCount, returnedToCreatorMicro, settledAt]
+      required:
+        - marketId
+        - outcome
+        - creatorId
+        - payoutTotalMicro
+        - payoutCount
+        - returnedToCreatorMicro
+        - settledAt
       properties:
         marketId:
           type: string
@@ -346,23 +401,27 @@ components:
           type: string
         payoutTotalMicro:
           $ref: '#/components/schemas/Micro'
-          description: Paid to users for winning shares
+          description: The total paid to users for their winning shares.
         payoutCount:
           type: integer
           minimum: 0
-          description: Users who received a payout above zero
+          description: How many users received a payout greater than zero.
         returnedToCreatorMicro:
           $ref: '#/components/schemas/Micro'
           description: |
-            What went back to the creator from the market's bot account. payoutTotalMicro plus this is what entered the
-            market: the funding plus what the traders paid.
+            The amount sent back to the creator from the market's bot account. Together with payoutTotalMicro it adds up
+            to everything that went into the market, which is the funding plus what traders paid.
         settledAt:
           type: string
           format: date-time
     WithdrawalRefundedData:
       type: object
       additionalProperties: false
-      required: [withdrawalId, userId, amount, refundedAt]
+      required:
+        - withdrawalId
+        - userId
+        - amount
+        - refundedAt
       properties:
         withdrawalId:
           type: string
@@ -421,10 +480,14 @@ components:
     ConsumedEvent:
       type: object
       description: |
-        What trading reads of a consumed event (the publisher's contract has the full schema): the envelope below and the
-        data fields src/domain/consumed.ts names. Unknown fields are ignored; a malformed event is logged and
-        acknowledged; `data.tenantId`, when present, must equal `tenantid`.
-      required: [specversion, id, type, tenantid]
+        The part of a consumed event that trading uses. The full schema is in the publisher's contract. It covers the
+        envelope below and the data fields named in src/domain/consumed.ts. Unknown fields are ignored. A malformed
+        event is logged and acknowledged. When `data.tenantId` is present it must equal `tenantid`.
+      required:
+        - specversion
+        - id
+        - type
+        - tenantid
       properties:
         specversion:
           type: string
@@ -432,7 +495,7 @@ components:
         id:
           type: string
           format: uuid
-          description: The inbox deduplication key
+          description: The key the inbox deduplicates on.
         type:
           type: string
           enum:

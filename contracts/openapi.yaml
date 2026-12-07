@@ -1,51 +1,61 @@
 openapi: 3.1.0
 info:
-  title: Chance trading API
+  title: Chance trading public API
   version: 0.1.0
   description: |
-    Credits, positions and trades of one tenant: quotes and buy orders against the market maker's offers, and the
-    portfolio (balance, positions, recent trades and payouts; tenant admins also see the markets they funded).
+    The public HTTP interface of the trading service. A caller can ask for a quote, place a buy order against the
+    market maker's resting offers, and read the portfolio (balance, positions, recent trades, payouts). Tenant admins
+    also see the markets they funded.
 
-    - Every endpoint except the health probes needs a bearer JWT issued by the identity provider.
-    - The tenant of the caller comes only from the token (claim `organization`), never from the request. A market of
-      another tenant answers `404`, exactly like a market that does not exist.
-    - Roles (token contract v2): `trader` and `tenant-admin` are the caller's group in the token's organization,
-      `organization.<alias>.groups`, which must hold exactly one entry, `/trader` or `/tenant-admin`. A `platform-admin`
-      (a realm role) sees no tenant's data and gets `403` on every trading endpoint, and so does a token without a
-      tenant or without exactly one valid group (none, both, an unknown one); a realm role `trader` or `tenant-admin`
-      counts for nothing. Orders are for traders only: tenant admins resolve the markets, so they do not trade (`403`).
-    - **Units.** `amount` is whole credits (1 credit = 1 EUR cent, payments' unit). Every other quantity is an exact
-      integer in micro-units: `...Micro` money fields are microcredits (1 credit = 1 000 000), share fields are
-      microshares (1 share = 1 000 000; a winning share pays 1 credit), prices are microcredits per share
-      (`550000` = 0.55). A buy spends exactly its `amount`; the cheapest offers fill first; any rounding favours the
-      market's bot account by less than one microunit per fill.
-    - Errors are RFC 9457 `application/problem+json` with a stable `code`; the problem `type` is
-      `urn:chance:problem:<code with dashes>`. Some problems carry extension members (`maxAmount`, `quote`, ...).
-    - A token that is wrong is answered `401`. Every authenticated endpoint may answer `503` with `Retry-After`
-      (`identity_provider_unavailable`, `tenant_not_ready`, and for orders `orders_paused` and `concurrent_update`).
-    - Every API answer carries `Cache-Control: private, no-store` (INF-02) and `X-Correlation-Id`.
-    - The gateway routes the prefix `/v1/trading`; `/v1/internal` (the internal port, `internal.openapi.yaml`) and the
-      health paths are not routed by the gateway.
+    Authentication and tenancy
+    - All endpoints except the health probes need a bearer JWT from the identity provider. A missing or invalid token
+      gets `401`.
+    - The tenant is read from the token (claim `organization`) and never from the request. A market that belongs to
+      another tenant looks the same as a missing one: `404`.
+    - The role is the single group listed under `organization.<alias>.groups` in the token: `/trader` or
+      `/tenant-admin`. Anything else gets `403`: no tenant, no group, both groups, an unknown group, a realm role named
+      `trader` or `tenant-admin`, or the realm role `platform-admin` (which sees no tenant data at all).
+    - Only traders may place orders. Tenant admins settle markets, so their orders get `403`.
+
+    Units
+    - `amount` is a whole number of credits (1 credit = 1 EUR cent, the unit payments uses).
+    - Every other quantity is an exact integer in micro-units. Fields ending in `Micro` hold microcredits
+      (1 credit = 1 000 000) or microshares (1 share = 1 000 000, a winning share pays 1 credit). Prices are
+      microcredits per share, so `550000` means 0.55.
+    - A buy spends exactly its `amount`, filling the cheapest offers first. Rounding favours the market's bot account
+      and stays below one micro-unit per fill.
+
+    Errors and headers
+    - Errors are RFC 9457 `application/problem+json` with a stable `code`. The problem `type` is
+      `urn:chance:problem:<code with dashes>`. Some problems add members such as `maxAmount` or `quote`.
+    - Any authenticated endpoint can answer `503` with `Retry-After`. Orders have two more reasons for it:
+      `orders_paused` and `concurrent_update`.
+    - Every API response has `Cache-Control: private, no-store` (INF-02) and `X-Correlation-Id`.
+
+    Routing: the gateway forwards the prefix `/v1/trading` only. The internal port (`internal.openapi.yaml`, paths under
+    `/v1/internal`) and the health paths are not exposed through it.
 servers:
   - url: http://localhost:8080
-    description: Local run (the public port; the internal API listens on its own port)
+    description: Local run of the public port. The internal API listens on a separate port.
 tags:
   - name: Trading
-    description: Quotes, orders and the portfolio of the caller
+    description: Quotes, orders and the portfolio of the caller.
   - name: Health
-    description: Kubernetes probes
+    description: Kubernetes probes.
 security:
   - bearerAuth: []
 
 paths:
   /v1/trading/quote:
     get:
-      tags: [Trading]
+      tags:
+        - Trading
       operationId: getQuote
-      summary: What a buy of `amount` credits would get now
+      summary: Price a buy of `amount` credits without placing it
       description: |
-        Computed from the market maker's resting offers, cheapest first, without any change. Traders and tenant admins.
-        A quote is not a promise: the next trade changes the book (use `maxAveragePriceMicro` on the order, DM-18).
+        Walks the market maker's resting offers from the cheapest and reports what `amount` credits would buy. Nothing
+        is changed. Open to traders and tenant admins. The result is only a snapshot: the next trade moves the book, so
+        an order that must not pay more sets `maxAveragePriceMicro` (DM-18).
       parameters:
         - name: marketId
           in: query
@@ -57,14 +67,14 @@ paths:
         - name: amount
           in: query
           required: true
-          description: Whole credits to spend
+          description: Credits to spend, as a whole number
           schema:
             type: integer
             minimum: 1
             maximum: 1000000
       responses:
         '200':
-          description: The quote
+          description: The computed quote
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControl'
@@ -86,15 +96,20 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/trading/orders:
     post:
-      tags: [Trading]
+      tags:
+        - Trading
       operationId: placeOrder
-      summary: Buy YES or NO shares for `amount` credits (traders only)
+      summary: Buy YES or NO shares worth `amount` credits (traders only)
       description: |
-        A market order that takes the cheapest offers first and spends exactly `amount`, in one transaction, or nothing
-        (fill or kill). Trading checks its own copy of the market: it must be open and before its close time.
-        `Idempotency-Key` is required (REL-03): the same key with the same body answers the stored result with `200` and
-        buys nothing again; with another body `422`. A refused order (any 4xx) is not stored under the key, so a repeat
-        is decided anew. The answer carries the new balance, the position and the market's trade sequence (DM-17).
+        Places a market order that is filled from the cheapest offers upwards. It either spends exactly `amount` in a
+        single transaction or does nothing (fill or kill). The check uses trading's own copy of the market, which must
+        be open and not past its close time.
+
+        The `Idempotency-Key` header is mandatory (REL-03). Sending the same key and body again returns the stored
+        result with `200` and buys nothing more. The same key with a different body gets `422`. Refused orders (any
+        4xx) are not remembered, so a retry with that key is evaluated from scratch.
+
+        The response holds the new balance, the position and the market's trade sequence (DM-17).
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -105,7 +120,7 @@ paths:
               $ref: '#/components/schemas/OrderRequest'
       responses:
         '201':
-          description: Bought now
+          description: The order was filled
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControl'
@@ -114,7 +129,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Order'
         '200':
-          description: A repeat of a completed Idempotency-Key with the same body; nothing was bought again
+          description: The key was already used with this body. The earlier result is returned and nothing was bought again.
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControl'
@@ -133,7 +148,7 @@ paths:
         '409':
           $ref: '#/components/responses/TradeConflict'
         '422':
-          description: The Idempotency-Key was used before with another body (code `idempotency_key_reused`)
+          description: The Idempotency-Key belongs to an earlier order with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
@@ -142,18 +157,20 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/trading/portfolio:
     get:
-      tags: [Trading]
+      tags:
+        - Trading
       operationId: getPortfolio
-      summary: Balance, positions, recent trades and payouts of the caller
+      summary: Show the caller's balance, positions, recent trades and payouts
       description: |
-        From trading's own projections (DM-12): the market question comes from trading's copy of the market; current
-        prices are not here (the UI asks market-data in one batch call). A user without an account sees zeros.
-        Tenant admins also get `fundedMarkets`: the markets they funded and what came back at resolution (UC-06).
+        Built from trading's own projections (DM-12). Market questions come from trading's copy of the market. Current
+        prices are not included; the UI gets them from market-data in one batch call. A user with no account sees
+        zeros. Tenant admins also receive `fundedMarkets`, listing the markets they funded and what was returned to them
+        when each was settled (UC-06).
       parameters:
         - name: limit
           in: query
           required: false
-          description: Entries of `recentTrades` and of `payouts`, newest first
+          description: Maximum number of entries in each of `recentTrades` and `payouts`, newest first
           schema:
             type: integer
             minimum: 1
@@ -179,49 +196,53 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
     get:
-      tags: [Health]
+      tags:
+        - Health
       operationId: healthStartup
       summary: Startup probe
-      description: Answers once the service listens on both ports.
+      description: Succeeds when the service is listening on both of its ports.
       security: []
       responses:
         '200':
-          description: Started
+          description: The service has started
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
   /health/ready:
     get:
-      tags: [Health]
+      tags:
+        - Health
       operationId: healthReady
       summary: Readiness probe
       description: |
-        Pings the service's own storage only. Answers 503 from the moment the process gets SIGTERM until it exits.
+        Checks the service's own database and nothing else. From the moment the process receives SIGTERM until it
+        exits, it answers 503.
       security: []
       responses:
         '200':
-          description: Ready
+          description: The service can take traffic
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
         '503':
-          description: The storage does not answer (`not_ready`), or the service is shutting down (`shutting_down`)
+          description: The database does not respond (`not_ready`) or the service is shutting down (`shutting_down`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
   /health/live:
     get:
-      tags: [Health]
+      tags:
+        - Health
       operationId: healthLive
       summary: Liveness probe
-      description: Process only. It never touches the storage.
+      description: Tests the process only and never touches the database.
       security: []
       responses:
         '200':
-          description: Alive
+          description: The process is running
           content:
             application/json:
               schema:
@@ -234,15 +255,15 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        JWT from the identity provider, verified against its JWKS (issuer, audience and signature; `exp` required).
-        The tenant is the single organization alias in the `organization` claim (the tenant id, a UUID; several
-        organizations in one token are `401`). The role is that organization's one group in
-        `organization.<alias>.groups`: `/tenant-admin` or `/trader`. `platform-admin` is a realm role in
+        A JWT from the identity provider. The signature is checked against its JWKS, together with the issuer and
+        audience, and `exp` must be present. The `organization` claim must name exactly one organization, whose alias is
+        the tenant id (a UUID); more than one gets `401`. The caller's role is the one group under
+        `organization.<alias>.groups`, either `/tenant-admin` or `/trader`. The realm role `platform-admin` is listed in
         `realm_access.roles`.
 
   headers:
     CacheControl:
-      description: Always `private, no-store`
+      description: Always `private, no-store`.
       schema:
         type: string
         const: private, no-store
@@ -259,24 +280,24 @@ components:
       in: header
       required: true
       description: |
-        Chosen by the client per order (a UUID is a good choice); 8 to 128 visible ASCII characters. One key names one
-        request of the caller.
+        Picked by the client for each order, 8 to 128 printable ASCII characters. A UUID works well. A key identifies
+        one request from one caller.
       schema:
         type: string
         pattern: '^[\x21-\x7e]{8,128}$'
 
   responses:
     BadRequest:
-      description: The request is invalid (code `validation_failed`, also a missing Idempotency-Key); `errors` names the fields
+      description: The request failed validation (code `validation_failed`, which also covers a missing Idempotency-Key). `errors` lists the offending fields.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Unauthorized:
-      description: The bearer token is missing or invalid
+      description: No bearer token was sent, or it is not valid.
       headers:
         WWW-Authenticate:
-          description: Bearer challenge
+          description: The Bearer challenge
           schema:
             type: string
       content:
@@ -285,41 +306,42 @@ components:
             $ref: '#/components/schemas/Problem'
     Forbidden:
       description: |
-        The token lacks the required role, is a platform admin's or has no tenant; or (orders) it is a tenant admin's
-        (code `forbidden`)
+        Code `forbidden`. The token does not carry a permitted role, belongs to a platform admin, or names no tenant. On
+        the order endpoint a tenant admin is refused as well.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     NotFound:
-      description: Trading knows no such market in the caller's tenant (code `not_found`)
+      description: No such market exists for the caller's tenant (code `not_found`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     TradeConflict:
       description: |
-        The order cannot be filled now; nothing changed. The code says why:
-        - `market_not_open`: the market is not open yet, closed, resolved, unfunded or past its close time.
-        - `insufficient_credits` (orders): the balance is lower than `amount`; `withdrawableCredits` is the balance in
-          whole credits.
-        - `insufficient_liquidity`: the offers cannot absorb `amount`; `maxAmount` is the largest whole amount they can.
-        - `price_limit_exceeded` (orders, DM-18): the average price would be above `maxAveragePriceMicro`; `quote` is
-          a fresh quote for the same amount.
+        The buy cannot be filled at the moment and nothing was changed. The `code` gives the reason:
+        - `market_not_open`: the market has not opened yet, or is closed, resolved, unfunded or past its close time.
+        - `insufficient_credits` (orders only): the balance is below `amount`. `withdrawableCredits` shows the balance
+          in whole credits.
+        - `insufficient_liquidity`: the resting offers cannot absorb `amount`. `maxAmount` is the largest whole amount
+          they can take.
+        - `price_limit_exceeded` (orders only, DM-18): the average price would be higher than `maxAveragePriceMicro`.
+          `quote` holds a current quote for the same amount.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     ServiceUnavailable:
       description: |
-        Try again after the time in `Retry-After`. The code says why:
-        - `identity_provider_unavailable`: the signing keys cannot be fetched, so the token cannot be checked.
-        - `tenant_not_ready`: the caller's tenant is still being set up in this service.
-        - `orders_paused` (orders): new orders are paused by the runtime setting `ORDERS_ENABLED`.
-        - `concurrent_update` (orders): the accounts kept changing while the request was decided.
+        Repeat the request once the `Retry-After` time has passed. The `code` gives the reason:
+        - `identity_provider_unavailable`: the signing keys could not be loaded, so the token was not checked.
+        - `tenant_not_ready`: this service has not finished setting up the caller's tenant.
+        - `orders_paused` (orders only): the runtime setting `ORDERS_ENABLED` has switched new orders off.
+        - `concurrent_update` (orders only): the accounts kept changing while the order was being decided.
       headers:
         Retry-After:
-          description: Seconds to wait before the request is repeated
+          description: How many seconds to wait before repeating the request
           schema:
             type: integer
       content:
@@ -330,33 +352,44 @@ components:
   schemas:
     Side:
       type: string
-      enum: ['YES', 'NO']
+      enum:
+        - 'YES'
+        - 'NO'
     Outcome:
       type: string
-      enum: ['YES', 'NO']
+      enum:
+        - 'YES'
+        - 'NO'
     MarketStatus:
       type: string
-      description: "trading's copy of the market (`funded` means funded, MarketOpened not processed yet)"
-      enum: [funded, open, closed, resolved]
+      description: "Status in trading's copy of the market. `funded` means funding arrived but MarketOpened has not been processed."
+      enum:
+        - funded
+        - open
+        - closed
+        - resolved
     Microcredits:
       type: integer
       minimum: 0
       maximum: 9007199254740991
-      description: Microcredits (1 credit = 1 000 000)
+      description: An amount in microcredits, where 1 credit is 1 000 000.
     Microshares:
       type: integer
       minimum: 0
       maximum: 9007199254740991
-      description: Microshares (1 share = 1 000 000)
+      description: A quantity in microshares, where 1 share is 1 000 000.
     PriceMicro:
       type: integer
       minimum: 10000
       maximum: 990000
       multipleOf: 10000
-      description: Microcredits per share on the 0.01 grid (0.01 .. 0.99)
+      description: Microcredits per share, on a grid of 0.01 from 0.01 to 0.99.
     Fill:
       type: object
-      required: [priceMicro, sharesMicro, costMicro]
+      required:
+        - priceMicro
+        - sharesMicro
+        - costMicro
       properties:
         priceMicro:
           $ref: '#/components/schemas/PriceMicro'
@@ -366,7 +399,17 @@ components:
           $ref: '#/components/schemas/Microcredits'
     Quote:
       type: object
-      required: [marketId, side, amount, sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills, tradeSequence, quotedAt]
+      required:
+        - marketId
+        - side
+        - amount
+        - sharesMicro
+        - costMicro
+        - averagePriceMicro
+        - worstPriceMicro
+        - fills
+        - tradeSequence
+        - quotedAt
       properties:
         marketId:
           type: string
@@ -376,7 +419,7 @@ components:
         amount:
           type: integer
           minimum: 1
-          description: Whole credits
+          description: The credits the quote is for
         sharesMicro:
           $ref: '#/components/schemas/Microshares'
         costMicro:
@@ -384,7 +427,7 @@ components:
         averagePriceMicro:
           type: integer
           minimum: 1
-          description: ceil(cost x 10^6 / shares), microcredits per share
+          description: Cost per share in microcredits, rounded up (ceil(cost x 10^6 / shares)).
         worstPriceMicro:
           $ref: '#/components/schemas/PriceMicro'
         fills:
@@ -394,14 +437,17 @@ components:
         tradeSequence:
           type: integer
           minimum: 0
-          description: The market's trade sequence the quote was computed on
+          description: The market's trade sequence at the time the quote was computed.
         quotedAt:
           type: string
           format: date-time
     OrderRequest:
       type: object
       additionalProperties: false
-      required: [marketId, side, amount]
+      required:
+        - marketId
+        - side
+        - amount
       properties:
         marketId:
           type: string
@@ -412,15 +458,18 @@ components:
           type: integer
           minimum: 1
           maximum: 1000000
-          description: Whole credits to spend; the runtime setting ORDER_AMOUNT_MAX may set a lower bound (400 above it)
+          description: Credits to spend. The runtime setting ORDER_AMOUNT_MAX can lower the upper limit; a larger amount is a 400.
         maxAveragePriceMicro:
           type: integer
           minimum: 1
           maximum: 999999
-          description: DM-18 price protection; fill only if the average price stays at or below it
+          description: Price protection (DM-18). The order is filled only if its average price is at most this value.
     Position:
       type: object
-      required: [marketId, yesMicro, noMicro]
+      required:
+        - marketId
+        - yesMicro
+        - noMicro
       properties:
         marketId:
           type: string
@@ -431,7 +480,20 @@ components:
           $ref: '#/components/schemas/Microshares'
     Order:
       type: object
-      required: [tradeId, marketId, side, amount, sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills, tradeSequence, executedAt, balanceMicro, position]
+      required:
+        - tradeId
+        - marketId
+        - side
+        - amount
+        - sharesMicro
+        - costMicro
+        - averagePriceMicro
+        - worstPriceMicro
+        - fills
+        - tradeSequence
+        - executedAt
+        - balanceMicro
+        - position
       properties:
         tradeId:
           type: string
@@ -460,7 +522,7 @@ components:
         tradeSequence:
           type: integer
           minimum: 1
-          description: DM-17, the market's trade sequence after this trade
+          description: The market's trade sequence once this trade is counted (DM-17).
         executedAt:
           type: string
           format: date-time
@@ -472,20 +534,35 @@ components:
       allOf:
         - $ref: '#/components/schemas/Position'
         - type: object
-          required: [question, status, closeTime]
+          required:
+            - question
+            - status
+            - closeTime
           properties:
             question:
-              type: ['string', 'null']
+              type:
+                - string
+                - 'null'
             status:
               oneOf:
                 - $ref: '#/components/schemas/MarketStatus'
                 - type: 'null'
             closeTime:
-              type: ['string', 'null']
+              type:
+                - string
+                - 'null'
               format: date-time
     TradeEntry:
       type: object
-      required: [tradeId, marketId, side, sharesMicro, costMicro, averagePriceMicro, tradeSequence, executedAt]
+      required:
+        - tradeId
+        - marketId
+        - side
+        - sharesMicro
+        - costMicro
+        - averagePriceMicro
+        - tradeSequence
+        - executedAt
       properties:
         tradeId:
           type: string
@@ -501,7 +578,7 @@ components:
         averagePriceMicro:
           type: integer
           minimum: 1
-          description: ceil(cost x 10^6 / shares), paid per share
+          description: Cost per share in microcredits, rounded up (ceil(cost x 10^6 / shares)).
         tradeSequence:
           type: integer
           minimum: 1
@@ -510,20 +587,28 @@ components:
           format: date-time
     PayoutEntry:
       type: object
-      required: [marketId, kind, amountMicro, outcome, paidAt]
+      required:
+        - marketId
+        - kind
+        - amountMicro
+        - outcome
+        - paidAt
       properties:
         marketId:
           type: string
           format: uuid
         kind:
           type: string
-          enum: [winnings, returned]
+          enum:
+            - winnings
+            - returned
           description: |
-            `winnings`: winning shares paid; `returned`: what the bot account of a market you funded held
+            `winnings` is the pay-out for winning shares. `returned` is what the bot account of a market the caller
+            funded still held at settlement.
         amountMicro:
           $ref: '#/components/schemas/Microcredits'
         outcome:
-          description: The market's outcome for `winnings`, null for `returned`
+          description: The market's outcome when `kind` is `winnings`. Null when `kind` is `returned`.
           oneOf:
             - $ref: '#/components/schemas/Outcome'
             - type: 'null'
@@ -532,13 +617,21 @@ components:
           format: date-time
     FundedMarket:
       type: object
-      required: [marketId, question, status, fundingMicro, returnedMicro, settledAt]
+      required:
+        - marketId
+        - question
+        - status
+        - fundingMicro
+        - returnedMicro
+        - settledAt
       properties:
         marketId:
           type: string
           format: uuid
         question:
-          type: ['string', 'null']
+          type:
+            - string
+            - 'null'
         status:
           oneOf:
             - $ref: '#/components/schemas/MarketStatus'
@@ -552,18 +645,26 @@ components:
             - $ref: '#/components/schemas/Microcredits'
             - type: 'null'
         settledAt:
-          type: ['string', 'null']
+          type:
+            - string
+            - 'null'
           format: date-time
     Portfolio:
       type: object
-      required: [balanceMicro, withdrawableCredits, positions, recentTrades, payouts, fundedMarkets]
+      required:
+        - balanceMicro
+        - withdrawableCredits
+        - positions
+        - recentTrades
+        - payouts
+        - fundedMarkets
       properties:
         balanceMicro:
           $ref: '#/components/schemas/Microcredits'
         withdrawableCredits:
           type: integer
           minimum: 0
-          description: Whole credits a withdrawal may take now
+          description: The whole credits that a withdrawal could take right now.
         positions:
           type: array
           items:
@@ -577,7 +678,7 @@ components:
           items:
             $ref: '#/components/schemas/PayoutEntry'
         fundedMarkets:
-          description: Tenant admins only; null for traders
+          description: Filled in for tenant admins and null for traders.
           oneOf:
             - type: array
               items:
@@ -585,12 +686,16 @@ components:
             - type: 'null'
     Problem:
       type: object
-      description: RFC 9457 problem details; extension members as the codes describe
-      required: [type, title, status]
+      description: RFC 9457 problem details. Extension members depend on the `code`.
+      required:
+        - type
+        - title
+        - status
       properties:
         type:
           type: string
-          examples: ['urn:chance:problem:insufficient-liquidity']
+          examples:
+            - 'urn:chance:problem:insufficient-liquidity'
         title:
           type: string
         status:
@@ -601,12 +706,19 @@ components:
           type: string
         code:
           type: string
-          examples: [insufficient_credits, insufficient_liquidity, market_not_open, price_limit_exceeded, tenant_not_ready]
+          examples:
+            - insufficient_credits
+            - insufficient_liquidity
+            - market_not_open
+            - price_limit_exceeded
+            - tenant_not_ready
         errors:
           type: array
           items:
             type: object
-            required: [field, message]
+            required:
+              - field
+              - message
             properties:
               field:
                 type: string
@@ -619,12 +731,14 @@ components:
           type: integer
           minimum: 0
         quote:
-          description: A fresh quote for price_limit_exceeded
+          description: A current quote, sent with `price_limit_exceeded`.
           $ref: '#/components/schemas/Quote'
     Health:
       type: object
-      required: [status]
+      required:
+        - status
       properties:
         status:
           type: string
-          examples: [up]
+          examples:
+            - up
