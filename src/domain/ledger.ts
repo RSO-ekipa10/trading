@@ -3,46 +3,48 @@ import { addMicro, isMicroQuantity, subMicro } from "./units.js";
 import type { Side } from "./units.js";
 
 // The ledger as an event store (DM-07, ADR-005, ADR-056). Every movement of credits and shares is an event appended to
-// one stream: one stream per user account ("account:<userId>") and one per market's bot account ("bot:<marketId>",
-// which belongs to the market's creator). Balances and positions are projections: the fold of `evolve` over a stream's
-// events, rebuilt by replay. These event types are internal (DM-08): they never leave trading; the public events
-// (TradeExecuted, ...) are separate types, written in the same transaction as the ledger events they describe.
-// All quantities are micro-units (src/domain/units.ts).
+// one stream: a stream per user account ("account:<userId>") and a stream per market's bot account ("bot:<marketId>",
+// owned by the market's creator). Balances and positions are projections: the fold of `evolve` over a stream, rebuilt
+// by replay. These event types are internal (DM-08) and never leave trading; the public events (TradeExecuted, ...)
+// are separate types written in the same transaction as the ledger events they describe.
+// Quantities are micro-units (src/domain/units.ts).
 
 export type AccountKind = "user" | "bot";
 
-/** A user id is the identity provider's subject: 1 to 255 characters, no control characters, no ":" prefix games. */
+// Identities and stream ids ---------------------------------------------------------------------------------------
+
+/** A user id is the identity provider's subject: 1 to 255 characters without control characters. */
 const USER_ID_PATTERN = /^[^\p{Cc}]{1,255}$/u;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MARKET_ID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function isUserId(value: unknown): value is string {
-  return typeof value === "string" && value.trim() === value && USER_ID_PATTERN.test(value);
+  return typeof value === "string" && value === value.trim() && USER_ID_PATTERN.test(value);
 }
 
 export function parseUserId(value: unknown, field = "userId"): string {
-  if (!isUserId(value)) throw new DomainError("invalid_user_id", `${field} must be 1 to 255 characters without control characters or surrounding spaces`, field);
-  return value;
+  if (isUserId(value)) return value;
+  throw new DomainError("invalid_user_id", `${field} must be 1 to 255 characters without control characters or surrounding spaces`, field);
 }
 
 export function isMarketId(value: unknown): value is string {
-  return typeof value === "string" && UUID_PATTERN.test(value.toLowerCase());
+  return typeof value === "string" && MARKET_ID_PATTERN.test(value);
 }
 
 /** A market id is markets' UUID; returned in lower case. */
 export function parseMarketId(value: unknown, field = "marketId"): string {
-  if (!isMarketId(value)) throw new DomainError("invalid_market_id", `${field} must be a UUID`, field);
-  return value.toLowerCase();
+  if (isMarketId(value)) return value.toLowerCase();
+  throw new DomainError("invalid_market_id", `${field} must be a UUID`, field);
 }
 
 export const USER_STREAM_PREFIX = "account:";
 export const BOT_STREAM_PREFIX = "bot:";
 
 export function userStreamId(userId: string): string {
-  return `${USER_STREAM_PREFIX}${parseUserId(userId)}`;
+  return USER_STREAM_PREFIX + parseUserId(userId);
 }
 
 export function botStreamId(marketId: string): string {
-  return `${BOT_STREAM_PREFIX}${parseMarketId(marketId)}`;
+  return BOT_STREAM_PREFIX + parseMarketId(marketId);
 }
 
 /** The kind and owner key of a stream id, or null when it is not one of ours. */
@@ -51,23 +53,23 @@ export function parseStreamId(streamId: string): { kind: "user"; userId: string 
     const userId = streamId.slice(USER_STREAM_PREFIX.length);
     return isUserId(userId) ? { kind: "user", userId } : null;
   }
-  if (streamId.startsWith(BOT_STREAM_PREFIX)) {
-    const marketId = streamId.slice(BOT_STREAM_PREFIX.length);
-    return isMarketId(marketId) && marketId === marketId.toLowerCase() ? { kind: "bot", marketId } : null;
-  }
-  return null;
+  if (!streamId.startsWith(BOT_STREAM_PREFIX)) return null;
+  const marketId = streamId.slice(BOT_STREAM_PREFIX.length);
+  // Stream ids are written in lower case only; a differently cased id is another string for the same market.
+  return isMarketId(marketId) && marketId === marketId.toLowerCase() ? { kind: "bot", marketId } : null;
 }
+
+// Events ----------------------------------------------------------------------------------------------------------
 
 /** One price level of a buy: `sharesMicro` bought at `priceMicro` for `costMicro`. */
 export interface Fill {
-  priceMicro: number;
   sharesMicro: number;
+  priceMicro: number;
   costMicro: number;
 }
 
-// The event types. "User" types go only to user streams, "bot" types only to bot streams. A buy is SharesBought on the
-// trader's stream and BotSharesSold on the bot's: one event per stream. PairsRedeemed turns pairs back into credits and
-// is valid on both kinds of stream; no decision writes it yet.
+// A buy is SharesBought on the trader's stream and BotSharesSold on the bot's: one event per stream. PairsRedeemed turns
+// pairs back into credits and is valid on both kinds of stream; no decision writes it yet.
 export type LedgerEvent =
   /** Test credits: seed data only, never a starting bonus. Key: grantId. */
   | { type: "CreditsGranted"; data: { grantId: string; amountMicro: number; reason: string } }
@@ -79,44 +81,28 @@ export type LedgerEvent =
   | { type: "WithdrawalRefunded"; data: { withdrawalId: string; amountMicro: number } }
   /** The creator's credits that fund a market (FL-A). Key: marketId. */
   | { type: "MarketFundingPaid"; data: { marketId: string; amountMicro: number } }
-  /** A trader's buy from the bot's offers. Key: tradeId. */
-  | { type: "SharesBought"; data: { tradeId: string; marketId: string; side: Side; sharesMicro: number; costMicro: number; tradeSequence: number; fills: Fill[] } }
-  /** Resolution of a user's position: winning microshares pay 1 microcredit each, losing ones vanish. Key: marketId. */
-  | { type: "PositionSettled"; data: { marketId: string; outcome: Side; yesMicro: number; noMicro: number; payoutMicro: number } }
-  /** What the bot account still held after its own payout, returned to the creator's account. Key: marketId. */
-  | { type: "HoldingsReturned"; data: { marketId: string; amountMicro: number } }
   /** The funding became pairs in the bot account: amountMicro YES and amountMicro NO microshares. Key: marketId. */
   | { type: "BotFunded"; data: { marketId: string; creatorId: string; amountMicro: number } }
+  /** A trader's buy from the bot's offers. Key: tradeId. */
+  | { type: "SharesBought"; data: { tradeId: string; marketId: string; side: Side; sharesMicro: number; costMicro: number; tradeSequence: number; fills: Fill[] } }
   /**
    * The bot's side of a trade. When the bot holds fewer shares of `side` than it sells, it first turns credits into
    * `pairsCreatedMicro` new pairs (the trader's payment of this trade included); one event keeps every recorded state
    * non-negative. Key: tradeId.
    */
   | { type: "BotSharesSold"; data: { tradeId: string; side: Side; sharesMicro: number; costMicro: number; pairsCreatedMicro: number; tradeSequence: number } }
+  /** Pairs turned back into credits, 1 microcredit per pair. Key: `<redemptionId>/<streamId>`. */
+  | { type: "PairsRedeemed"; data: { redemptionId: string; marketId: string; pairsMicro: number } }
+  /** Resolution of a user's position: winning microshares pay 1 microcredit each, losing ones vanish. Key: marketId. */
+  | { type: "PositionSettled"; data: { marketId: string; outcome: Side; yesMicro: number; noMicro: number; payoutMicro: number } }
   /** The bot account's own winning shares paid out at resolution. Key: marketId. */
   | { type: "BotSettled"; data: { marketId: string; outcome: Side; yesMicro: number; noMicro: number; payoutMicro: number } }
+  /** What the bot account still held after its own payout, returned to the creator's account. Key: marketId. */
+  | { type: "HoldingsReturned"; data: { marketId: string; amountMicro: number } }
   /** The bot account's credits leave for the creator (the other half of HoldingsReturned). Key: marketId. */
-  | { type: "BotHoldingsReturned"; data: { marketId: string; creatorId: string; amountMicro: number } }
-  /** Pairs turned back into credits, 1 microcredit per pair. Key: `<redemptionId>/<streamId>`. */
-  | { type: "PairsRedeemed"; data: { redemptionId: string; marketId: string; pairsMicro: number } };
+  | { type: "BotHoldingsReturned"; data: { marketId: string; creatorId: string; amountMicro: number } };
 
 export type LedgerEventType = LedgerEvent["type"];
-
-export const USER_EVENT_TYPES = [
-  "CreditsGranted",
-  "DepositCredited",
-  "WithdrawalDebited",
-  "WithdrawalRefunded",
-  "MarketFundingPaid",
-  "SharesBought",
-  "PositionSettled",
-  "HoldingsReturned",
-  "PairsRedeemed",
-] as const satisfies readonly LedgerEventType[];
-
-export const BOT_EVENT_TYPES = ["BotFunded", "BotSharesSold", "BotSettled", "BotHoldingsReturned", "PairsRedeemed"] as const satisfies readonly LedgerEventType[];
-
-export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = [...new Set<LedgerEventType>([...USER_EVENT_TYPES, ...BOT_EVENT_TYPES])];
 
 /** Who and what caused an event: ids only, never personal data (DM-14). */
 export interface LedgerMeta {
@@ -126,37 +112,7 @@ export interface LedgerMeta {
   actor: string;
 }
 
-/**
- * The business key of an event: the ledger table holds UNIQUE (type, business_key), the last guard against crediting a
- * deposit, debiting or refunding a withdrawal, funding or settling a market twice (DM-10). PositionSettled is unique
- * per market and owner, so its key carries the stream.
- */
-export function businessKeyOf(streamId: string, event: LedgerEvent): string {
-  switch (event.type) {
-    case "CreditsGranted":
-      return event.data.grantId;
-    case "DepositCredited":
-      return event.data.depositId;
-    case "WithdrawalDebited":
-    case "WithdrawalRefunded":
-      return event.data.withdrawalId;
-    case "SharesBought":
-    case "BotSharesSold":
-      return event.data.tradeId;
-    case "PositionSettled":
-      return `${event.data.marketId}/${streamId}`;
-    case "MarketFundingPaid":
-    case "HoldingsReturned":
-    case "BotFunded":
-    case "BotSettled":
-    case "BotHoldingsReturned":
-      return event.data.marketId;
-    case "PairsRedeemed":
-      // One redemption may write this event on the user's and the bot's stream in one transaction, so the key names the
-      // stream as PositionSettled's does; a redemption id alone would collide on UNIQUE (type, business_key).
-      return `${event.data.redemptionId}/${streamId}`;
-  }
-}
+// Account state ---------------------------------------------------------------------------------------------------
 
 export interface Holding {
   yesMicro: number;
@@ -167,33 +123,37 @@ export const EMPTY_HOLDING: Holding = Object.freeze({ yesMicro: 0, noMicro: 0 })
 
 /**
  * The state of one account: the projection of its stream. `positions` holds only the markets that were loaded or that
- * the events touched; the caller loads every market its decision touches, because the projection is saved with the
+ * the events touched; a caller loads every market its decision touches, because the projection is saved with the
  * absolute values of exactly these positions.
  */
 export interface AccountState {
   streamId: string;
   kind: AccountKind;
+  /** The version of the last event folded in; 0 before the first event (the expected version of the next append). */
+  version: number;
+  balanceMicro: number;
+  positions: Readonly<Record<string, Holding>>;
   /** The user subject; for a bot account the market's creator, who gets its holdings back. Null only before BotFunded. */
   ownerId: string | null;
   /** The market of a bot account; null for a user account. */
   marketId: string | null;
-  balanceMicro: number;
-  positions: Readonly<Record<string, Holding>>;
-  /** The version of the last event folded in; 0 before the first event (the expected version of the next append). */
-  version: number;
+}
+
+function blankAccount(streamId: string, kind: AccountKind, ownerId: string | null, marketId: string | null): AccountState {
+  return { streamId, kind, version: 0, balanceMicro: 0, positions: {}, ownerId, marketId };
 }
 
 export function emptyUserAccount(userId: string): AccountState {
-  return { streamId: userStreamId(userId), kind: "user", ownerId: userId, marketId: null, balanceMicro: 0, positions: {}, version: 0 };
+  return blankAccount(userStreamId(userId), "user", userId, null);
 }
 
 /** A bot account before its BotFunded event; `creatorId` is known from the funding call or the market's copy. */
 export function emptyBotAccount(marketId: string, creatorId: string | null = null): AccountState {
   const id = parseMarketId(marketId);
-  return { streamId: botStreamId(id), kind: "bot", ownerId: creatorId, marketId: id, balanceMicro: 0, positions: {}, version: 0 };
+  return blankAccount(botStreamId(id), "bot", creatorId, id);
 }
 
-/** The empty state a stream starts from, from its id alone (replay). */
+/** The empty state a stream starts from, given its id alone (replay). */
 export function initialStateOf(streamId: string): AccountState {
   const parsed = parseStreamId(streamId);
   if (parsed === null) throw new DomainError("invariant_violated", `Unknown stream id ${streamId}`);
@@ -204,47 +164,153 @@ export function holdingOf(state: AccountState, marketId: string): Holding {
   return state.positions[marketId] ?? EMPTY_HOLDING;
 }
 
-/** The balance and holding a test or projection compares; positions with zero shares are left out. */
+/** The positions a projection compares or saves: markets where the account holds no shares are left out. */
 export function nonEmptyPositions(state: AccountState): Record<string, Holding> {
-  const result: Record<string, Holding> = {};
-  for (const [marketId, holding] of Object.entries(state.positions)) {
-    if (holding.yesMicro !== 0 || holding.noMicro !== 0) result[marketId] = { ...holding };
-  }
-  return result;
+  const entries = Object.entries(state.positions).filter(([, holding]) => holding.yesMicro !== 0 || holding.noMicro !== 0);
+  return Object.fromEntries(entries.map(([marketId, holding]) => [marketId, { ...holding }]));
 }
+
+// Applying events -------------------------------------------------------------------------------------------------
 
 function invariant(condition: boolean, message: string): void {
   if (!condition) throw new DomainError("invariant_violated", message);
 }
 
+/** A balance or a holding after a change; below zero it means a bug or corrupt data. */
 function nonNegative(value: number, what: string, state: AccountState): number {
   invariant(isMicroQuantity(value), `${what} of ${state.streamId} would be ${value}: balances and holdings never go below zero`);
   return value;
 }
 
-function withBalance(state: AccountState, delta: number): AccountState {
+function changeBalance(state: AccountState, delta: number): AccountState {
   return { ...state, balanceMicro: nonNegative(addMicro(state.balanceMicro, delta), "The balance", state) };
 }
 
-function withHolding(state: AccountState, marketId: string, yesDelta: number, noDelta: number): AccountState {
-  const current = holdingOf(state, marketId);
-  const next: Holding = {
-    yesMicro: nonNegative(addMicro(current.yesMicro, yesDelta), "The YES holding", state),
-    noMicro: nonNegative(addMicro(current.noMicro, noDelta), "The NO holding", state),
+function changeHolding(state: AccountState, marketId: string, yesDelta: number, noDelta: number): AccountState {
+  const { yesMicro, noMicro } = holdingOf(state, marketId);
+  const holding: Holding = {
+    yesMicro: nonNegative(addMicro(yesMicro, yesDelta), "The YES holding", state),
+    noMicro: nonNegative(addMicro(noMicro, noDelta), "The NO holding", state),
   };
-  return { ...state, positions: { ...state.positions, [marketId]: next } };
+  return { ...state, positions: { ...state.positions, [marketId]: holding } };
 }
 
-function sideDelta(side: Side, amount: number): [number, number] {
+/** The YES and NO share of an amount that belongs to one side. */
+function onSide(side: Side, amount: number): [yes: number, no: number] {
   return side === "YES" ? [amount, 0] : [0, amount];
 }
 
-function expectKind(state: AccountState, kind: AccountKind, type: LedgerEventType): void {
-  invariant(state.kind === kind, `${type} belongs to a ${kind} stream, not to ${state.streamId}`);
+function belongsToMarket(state: AccountState, marketId: string, type: LedgerEventType): void {
+  invariant(state.marketId === marketId, `${type} of market ${marketId} cannot be applied to ${state.streamId}`);
 }
 
-function expectOwnMarket(state: AccountState, marketId: string, type: LedgerEventType): void {
-  invariant(state.marketId === marketId, `${type} of market ${marketId} cannot be applied to ${state.streamId}`);
+/**
+ * A settlement pays out the whole recorded position, so the event must carry exactly what the account holds; the
+ * payout is credited and the position emptied.
+ */
+function settle(state: AccountState, data: { marketId: string; yesMicro: number; noMicro: number; payoutMicro: number }, label: string): AccountState {
+  const held = holdingOf(state, data.marketId);
+  invariant(held.yesMicro === data.yesMicro && held.noMicro === data.noMicro, `${label} of ${data.marketId} does not match the position of ${state.streamId}`);
+  return changeHolding(changeBalance(state, data.payoutMicro), data.marketId, -data.yesMicro, -data.noMicro);
+}
+
+type DataOf<T extends LedgerEventType> = Extract<LedgerEvent, { type: T }>["data"];
+
+/** What the ledger knows about one event type. */
+interface EventRule<T extends LedgerEventType> {
+  /** The kinds of stream that may hold the event. */
+  on: readonly AccountKind[];
+  /** The business key: the ledger table holds UNIQUE (type, business_key), the last guard against doing a thing twice. */
+  key(data: DataOf<T>, streamId: string): string;
+  /** The state after the event, before the version moves. */
+  apply(state: AccountState, data: DataOf<T>): AccountState;
+}
+
+const credit = (state: AccountState, data: { amountMicro: number }) => changeBalance(state, data.amountMicro);
+const debit = (state: AccountState, data: { amountMicro: number }) => changeBalance(state, -data.amountMicro);
+
+const RULES: { [T in LedgerEventType]: EventRule<T> } = {
+  CreditsGranted: { on: ["user"], key: (d) => d.grantId, apply: credit },
+  DepositCredited: { on: ["user"], key: (d) => d.depositId, apply: credit },
+  // A debit and its refund are different types, so one withdrawal id may key both.
+  WithdrawalDebited: { on: ["user"], key: (d) => d.withdrawalId, apply: debit },
+  WithdrawalRefunded: { on: ["user"], key: (d) => d.withdrawalId, apply: credit },
+  MarketFundingPaid: { on: ["user"], key: (d) => d.marketId, apply: debit },
+  SharesBought: {
+    on: ["user"],
+    key: (d) => d.tradeId,
+    apply: (state, d) => {
+      const [yes, no] = onSide(d.side, d.sharesMicro);
+      return changeHolding(changeBalance(state, -d.costMicro), d.marketId, yes, no);
+    },
+  },
+  // Unique per market and owner, so the key carries the stream.
+  PositionSettled: { on: ["user"], key: (d, streamId) => `${d.marketId}/${streamId}`, apply: (state, d) => settle(state, d, "PositionSettled") },
+  HoldingsReturned: { on: ["user"], key: (d) => d.marketId, apply: credit },
+  BotFunded: {
+    on: ["bot"],
+    key: (d) => d.marketId,
+    apply: (state, d) => {
+      belongsToMarket(state, d.marketId, "BotFunded");
+      return changeHolding({ ...state, ownerId: d.creatorId }, d.marketId, d.amountMicro, d.amountMicro);
+    },
+  },
+  BotSharesSold: {
+    on: ["bot"],
+    key: (d) => d.tradeId,
+    apply: (state, d) => {
+      // The trader's payment comes in and the missing pairs are created first, then the shares leave: one atomic step.
+      const pairs = d.pairsCreatedMicro;
+      const [yes, no] = onSide(d.side, d.sharesMicro);
+      return changeHolding(changeBalance(state, subMicro(d.costMicro, pairs)), state.marketId ?? "", pairs - yes, pairs - no);
+    },
+  },
+  BotSettled: {
+    on: ["bot"],
+    key: (d) => d.marketId,
+    apply: (state, d) => {
+      belongsToMarket(state, d.marketId, "BotSettled");
+      return settle(state, d, "BotSettled");
+    },
+  },
+  BotHoldingsReturned: {
+    on: ["bot"],
+    key: (d) => d.marketId,
+    apply: (state, d) => {
+      belongsToMarket(state, d.marketId, "BotHoldingsReturned");
+      return debit(state, d);
+    },
+  },
+  PairsRedeemed: {
+    on: ["user", "bot"],
+    // One redemption may write this event on the user's and on the bot's stream in one transaction, so the key names the
+    // stream; a redemption id alone would collide on UNIQUE (type, business_key).
+    key: (d, streamId) => `${d.redemptionId}/${streamId}`,
+    apply: (state, d) => {
+      if (state.kind === "bot") belongsToMarket(state, d.marketId, "PairsRedeemed");
+      return changeHolding(changeBalance(state, d.pairsMicro), d.marketId, -d.pairsMicro, -d.pairsMicro);
+    },
+  },
+};
+
+/** The rule of an event's type; the table is keyed by type, so the data it receives is the event's own. */
+function ruleOf(event: LedgerEvent): EventRule<LedgerEventType> {
+  return RULES[event.type] as unknown as EventRule<LedgerEventType>;
+}
+
+const typesOn = (kind: AccountKind): LedgerEventType[] => (Object.keys(RULES) as LedgerEventType[]).filter((type) => RULES[type].on.includes(kind));
+
+/** The event types a user stream may hold, and those a bot stream may hold (PairsRedeemed is on both lists). */
+export const USER_EVENT_TYPES: readonly LedgerEventType[] = typesOn("user");
+export const BOT_EVENT_TYPES: readonly LedgerEventType[] = typesOn("bot");
+export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = Object.keys(RULES) as LedgerEventType[];
+
+/**
+ * The business key of an event: the ledger table holds UNIQUE (type, business_key), the last guard against crediting a
+ * deposit, debiting or refunding a withdrawal, funding or settling a market twice (DM-10).
+ */
+export function businessKeyOf(streamId: string, event: LedgerEvent): string {
+  return ruleOf(event).key(event.data, streamId);
 }
 
 /**
@@ -252,75 +318,9 @@ function expectOwnMarket(state: AccountState, marketId: string, type: LedgerEven
  * belong to the stream or would take a balance or a holding below zero; `version` grows by one.
  */
 export function evolve(state: AccountState, event: LedgerEvent): AccountState {
-  let next: AccountState;
-  switch (event.type) {
-    case "CreditsGranted":
-    case "DepositCredited":
-    case "WithdrawalRefunded":
-      expectKind(state, "user", event.type);
-      next = withBalance(state, event.data.amountMicro);
-      break;
-    case "WithdrawalDebited":
-    case "MarketFundingPaid":
-      expectKind(state, "user", event.type);
-      next = withBalance(state, -event.data.amountMicro);
-      break;
-    case "SharesBought": {
-      expectKind(state, "user", event.type);
-      const [yes, no] = sideDelta(event.data.side, event.data.sharesMicro);
-      next = withHolding(withBalance(state, -event.data.costMicro), event.data.marketId, yes, no);
-      break;
-    }
-    case "PositionSettled": {
-      expectKind(state, "user", event.type);
-      const holding = holdingOf(state, event.data.marketId);
-      invariant(
-        holding.yesMicro === event.data.yesMicro && holding.noMicro === event.data.noMicro,
-        `PositionSettled of ${event.data.marketId} does not match the position of ${state.streamId}`,
-      );
-      next = withHolding(withBalance(state, event.data.payoutMicro), event.data.marketId, -event.data.yesMicro, -event.data.noMicro);
-      break;
-    }
-    case "HoldingsReturned":
-      expectKind(state, "user", event.type);
-      next = withBalance(state, event.data.amountMicro);
-      break;
-    case "BotFunded":
-      expectKind(state, "bot", event.type);
-      expectOwnMarket(state, event.data.marketId, event.type);
-      next = withHolding({ ...state, ownerId: event.data.creatorId }, event.data.marketId, event.data.amountMicro, event.data.amountMicro);
-      break;
-    case "BotSharesSold": {
-      expectKind(state, "bot", event.type);
-      const marketId = state.marketId ?? "";
-      const pairs = event.data.pairsCreatedMicro;
-      const [yes, no] = sideDelta(event.data.side, event.data.sharesMicro);
-      // Credits in (the trader's payment) and pairs created first, then the shares leave: one atomic step.
-      next = withHolding(withBalance(state, subMicro(event.data.costMicro, pairs)), marketId, pairs - yes, pairs - no);
-      break;
-    }
-    case "BotSettled": {
-      expectKind(state, "bot", event.type);
-      expectOwnMarket(state, event.data.marketId, event.type);
-      const holding = holdingOf(state, event.data.marketId);
-      invariant(
-        holding.yesMicro === event.data.yesMicro && holding.noMicro === event.data.noMicro,
-        `BotSettled of ${event.data.marketId} does not match the holdings of ${state.streamId}`,
-      );
-      next = withHolding(withBalance(state, event.data.payoutMicro), event.data.marketId, -event.data.yesMicro, -event.data.noMicro);
-      break;
-    }
-    case "BotHoldingsReturned":
-      expectKind(state, "bot", event.type);
-      expectOwnMarket(state, event.data.marketId, event.type);
-      next = withBalance(state, -event.data.amountMicro);
-      break;
-    case "PairsRedeemed":
-      if (state.kind === "bot") expectOwnMarket(state, event.data.marketId, event.type);
-      next = withHolding(withBalance(state, event.data.pairsMicro), event.data.marketId, -event.data.pairsMicro, -event.data.pairsMicro);
-      break;
-  }
-  return { ...next, version: state.version + 1 };
+  const rule = ruleOf(event);
+  invariant(rule.on.includes(state.kind), `${event.type} belongs to a ${rule.on.join(" or ")} stream, not to ${state.streamId}`);
+  return { ...rule.apply(state, event.data), version: state.version + 1 };
 }
 
 /** Folds events into a state, in order. */
