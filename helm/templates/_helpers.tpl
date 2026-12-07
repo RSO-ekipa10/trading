@@ -50,13 +50,13 @@ failureThreshold: {{ .failureThreshold }}
 
 {{/* Selector labels are immutable once a Deployment exists: do not change them after the first install. */}}
 {{- define "trading.selectorLabels" -}}
-app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "trading.labels" -}}
 {{ include "trading.selectorLabels" . }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/version: {{ trimSuffix "-" (trunc 63 .Values.image.tag) | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end -}}
