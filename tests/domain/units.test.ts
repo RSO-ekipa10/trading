@@ -45,7 +45,7 @@ describe("credits and microcredits", () => {
   it("accepts amounts from 1 to the bound and names the field of anything else", () => {
     expect([1, 1_000_000].map((amount) => parseCreditAmount(amount))).toEqual([1, 1_000_000]);
     for (const bad of [0, -3, 1.5, 1_000_001, "10", null, Number.NaN]) {
-      expect(() => parseCreditAmount(bad, "deposit")).toThrow(expect.objectContaining({ code: "invalid_amount", field: "deposit" }));
+      expect(() => parseCreditAmount(bad, "deposit")).toThrow(expect.objectContaining({ name: "DomainError", code: "invalid_amount", field: "deposit" }));
     }
     expect(isCreditAmount(100, 100)).toBe(true);
     expect(() => parseCreditAmount(200, "amount", 100)).toThrow(refusal("invalid_amount"));
@@ -65,7 +65,7 @@ describe("prices", () => {
 
   it("are parsed or refused with the field named", () => {
     expect(parsePriceMicro(120_000)).toBe(120_000);
-    expect(() => parsePriceMicro(1_000_000, "limit")).toThrow(expect.objectContaining({ code: "invalid_price", field: "limit" }));
+    expect(() => parsePriceMicro(1_000_000, "limit")).toThrow(expect.objectContaining({ name: "DomainError", code: "invalid_price", field: "limit" }));
   });
 
   it.each([
@@ -139,7 +139,7 @@ describe("trade rounding", () => {
 describe("sides and outcomes", () => {
   it("parses YES and NO only, with the field named", () => {
     expect([parseSide("YES"), parseSide("NO")]).toEqual(["YES", "NO"]);
-    for (const bad of ["yes", "", null, 1]) expect(() => parseSide(bad, "side")).toThrow(expect.objectContaining({ code: "invalid_side", field: "side" }));
+    for (const bad of ["yes", "", null, 1]) expect(() => parseSide(bad, "side")).toThrow(expect.objectContaining({ name: "DomainError", code: "invalid_side", field: "side" }));
     expect([isSide("NO"), isSide("MAYBE")]).toEqual([true, false]);
   });
 

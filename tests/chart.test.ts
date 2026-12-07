@@ -9,8 +9,7 @@ function chartFile(relativePath: string): string {
 describe("image digest in the chart", () => {
   it("appends the digest to the image reference when image.digest is set", () => {
     const deployment = chartFile("helm/templates/deployment.yaml");
-    expect(deployment).toContain('{{ with $image.digest }}@{{ . }}{{ end }}');
-    expect(deployment).toContain('image: "{{ $image.repository }}:{{ $image.tag }}');
+    expect(deployment).toContain('image: "{{ $image.repository }}:{{ $image.tag }}{{ with $image.digest }}@{{ . }}{{ end }}"');
   });
 
   it("defaults image.digest to empty, which leaves the image pulled by tag", () => {

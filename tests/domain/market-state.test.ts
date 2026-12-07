@@ -61,7 +61,9 @@ describe("arrival order of funding and MarketOpened", () => {
   it("MarketOpened first leaves an unfunded copy that the funding call then funds", () => {
     const copy = openUnfunded();
     expect(copy).toMatchObject({ status: "open", fundingMicro: null, creatorId: CREATOR });
-    expect(recordFunding(copy, "someone-else", 30 * SHARE, NOW)).toMatchObject({ status: "open", fundingMicro: 30 * SHARE, fundedAt: NOW, creatorId: CREATOR });
+    const funded = recordFunding(copy, "someone-else", 30 * SHARE, NOW);
+    expect(funded).toMatchObject({ status: "open", fundingMicro: 30 * SHARE, fundedAt: NOW, creatorId: CREATOR });
+    expect(tradingRefusal(funded, NOW)).toBeNull();
   });
 
   it("cannot be funded twice", () => {
@@ -185,7 +187,8 @@ describe("orders and offers", () => {
       expect(offerRefusal(copy, NOW)).toBe(`The market is ${copy.status}`);
       expect(tradingRefusal(copy, NOW)).toBe(`The market is ${copy.status}`);
       const refusal = thrown(() => assertOffersAccepted(copy, NOW));
-      expect(refusal).toMatchObject({ code: "market_not_open", details: { status: copy.status } });
+      expect(refusal?.code).toBe("market_not_open");
+      expect(refusal?.details).toEqual({ status: copy.status });
     }
   });
 
