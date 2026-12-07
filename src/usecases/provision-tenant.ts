@@ -3,27 +3,29 @@ import type { Clock, Logger, Store } from "./ports.js";
 import { TENANT_CREATED_CONSUMER } from "./support.js";
 import type { ProvisionTenantResult, ProvisionTenantUseCase } from "./use-cases.js";
 
+type ProvisionDeps = { store: Store; clock: Clock; logger: Logger };
+
 /**
  * Handles one TenantCreated event. The inbox entry and the tenant's registration happen in one transaction, so an
  * event is either fully applied or not at all; a redelivery finds its id in the inbox and changes nothing. Errors
  * propagate, so that the event is delivered again.
  */
 export class ProvisionTenant implements ProvisionTenantUseCase {
-  constructor(private readonly deps: { store: Store; clock: Clock; logger: Logger }) {}
+  constructor(private readonly deps: ProvisionDeps) {}
 
   async execute(notice: TenantCreatedNotice): Promise<ProvisionTenantResult> {
-    const { store, clock, logger } = this.deps;
-    const now = clock.now();
+    const processedAt = this.deps.clock.now();
+    const { tenantId, eventId, eventType, correlationId } = notice;
 
-    const outcome = await store.transaction(async ({ inbox, tenants }): Promise<ProvisionTenantResult> => {
-      const isNew = await inbox.record({ consumer: TENANT_CREATED_CONSUMER, eventId: notice.eventId, eventType: notice.eventType, processedAt: now });
-      if (!isNew) return "duplicate";
-      await tenants.provision(notice.tenantId, now);
+    const outcome = await this.deps.store.transaction(async ({ inbox, tenants }): Promise<ProvisionTenantResult> => {
+      const firstSeen = await inbox.record({ consumer: TENANT_CREATED_CONSUMER, eventId, eventType, processedAt });
+      if (!firstSeen) return "duplicate";
+      await tenants.provision(tenantId, processedAt);
       return "provisioned";
     });
 
-    const context = { tenantId: notice.tenantId, eventId: notice.eventId, correlationId: notice.correlationId };
-    logger.info(context, outcome === "provisioned" ? "Tenant provisioned" : "TenantCreated was handled before; nothing changed");
+    const message = outcome === "provisioned" ? "Tenant provisioned" : "TenantCreated was handled before; nothing changed";
+    this.deps.logger.info({ tenantId, eventId, correlationId }, message);
     return outcome;
   }
 }

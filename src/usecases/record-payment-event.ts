@@ -1,11 +1,11 @@
+import { wholeCredits } from "../domain/units.js";
 import { decideDeposit, decideRefund } from "../domain/accounts.js";
 import type { StreamDecision } from "../domain/accounts.js";
 import type { PaymentEventNotice } from "../domain/consumed.js";
 import { withdrawalRefundedEvent } from "../domain/events.js";
 import { emptyUserAccount, parseStreamId, userStreamId } from "../domain/ledger.js";
-import { wholeCredits } from "../domain/units.js";
 import { guardDomain } from "./errors.js";
-import type { TenantRepositories, UseCaseDeps } from "./ports.js";
+import type { RecordedLedgerEvent, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { PAYMENT_EVENTS_CONSUMER, eventContext, eventMeta, outboxMessage, withConflictRetry } from "./support.js";
 import type { PaymentEventResult, RecordPaymentEventUseCase } from "./use-cases.js";
 
@@ -27,63 +27,73 @@ export class RecordPaymentEvent implements RecordPaymentEventUseCase {
   constructor(private readonly deps: UseCaseDeps) {}
 
   async execute(notice: PaymentEventNotice): Promise<PaymentEventResult> {
-    const { store, clock, logger } = this.deps;
-    const tenant = await store.ensureTenant(notice.tenantId, clock.now());
+    const tenant = await this.deps.store.ensureTenant(notice.tenantId, this.deps.clock.now());
 
-    const result = await withConflictRetry(() =>
-      tenant.transaction(async (repositories): Promise<PaymentEventResult> => {
-        const now = clock.now();
-        const isNew = await repositories.inbox.record({ consumer: PAYMENT_EVENTS_CONSUMER, eventId: notice.eventId, eventType: notice.eventType, processedAt: now });
-        if (!isNew) return "duplicate";
-        return notice.kind === "deposit_succeeded" ? this.credit(repositories, notice, now) : this.refund(repositories, notice, now);
-      }),
-    );
-    logger.info({ tenantId: notice.tenantId, eventId: notice.eventId, kind: notice.kind, result, userId: notice.userId, correlationId: notice.correlationId }, "Payment event processed");
+    const result = await withConflictRetry(() => tenant.transaction((repositories) => this.handle(repositories, notice)));
+
+    const { tenantId, eventId, kind, userId, correlationId } = notice;
+    this.deps.logger.info({ tenantId, eventId, kind, result, userId, correlationId }, "Payment event processed");
     return result;
   }
 
+  /** The inbox entry first, so that a second delivery stops before it reads anything else. */
+  private async handle(repositories: TenantRepositories, notice: PaymentEventNotice): Promise<PaymentEventResult> {
+    const now = this.deps.clock.now();
+    const { eventId, eventType } = notice;
+    const firstSeen = await repositories.inbox.record({ consumer: PAYMENT_EVENTS_CONSUMER, eventId, eventType, processedAt: now });
+    if (!firstSeen) return "duplicate";
+    if (notice.kind === "deposit_succeeded") return this.credit(repositories, notice, now);
+    return this.refund(repositories, notice, now);
+  }
+
   private async credit(repositories: TenantRepositories, notice: DepositNotice, now: Date): Promise<PaymentEventResult> {
-    if ((await repositories.ledger.findByKey("DepositCredited", notice.depositId)) !== null) return "duplicate";
-    const stored = await repositories.accounts.load(userStreamId(notice.userId), { lock: true, marketIds: [] });
-    const decided = guardDomain(() => decideDeposit(stored ?? emptyUserAccount(notice.userId), { depositId: notice.depositId, credits: notice.amount }));
-    await this.persist(repositories, decided, notice, now);
+    const { depositId, userId, amount } = notice;
+    if ((await repositories.ledger.findByKey("DepositCredited", depositId)) !== null) return "duplicate";
+    const current = (await repositories.accounts.load(userStreamId(userId), { lock: true, marketIds: [] })) ?? emptyUserAccount(userId);
+    await this.store(repositories, guardDomain(() => decideDeposit(current, { depositId, credits: amount })), notice, now);
     return "credited";
   }
 
   private async refund(repositories: TenantRepositories, notice: FailureNotice, now: Date): Promise<PaymentEventResult> {
-    const { logger } = this.deps;
     const { withdrawalId } = notice;
     if ((await repositories.ledger.findByKey("WithdrawalRefunded", withdrawalId)) !== null) return "duplicate";
 
     const debit = await repositories.ledger.findByKey("WithdrawalDebited", withdrawalId);
     if (debit === null) {
-      logger.error({ tenantId: notice.tenantId, withdrawalId, userId: notice.userId, eventId: notice.eventId }, "WithdrawalFailed for a withdrawal that was never debited; nothing refunded");
+      this.deps.logger.error({ tenantId: notice.tenantId, withdrawalId, userId: notice.userId, eventId: notice.eventId }, "WithdrawalFailed for a withdrawal that was never debited; nothing refunded");
       return "no_debit";
     }
-    const owner = parseStreamId(debit.streamId);
-    if (debit.type !== "WithdrawalDebited" || owner?.kind !== "user") throw new Error(`The debit of ${withdrawalId} is not on a user stream`);
-    const debitedCredits = wholeCredits(debit.data.amountMicro);
-    if (owner.userId !== notice.userId || debitedCredits !== notice.amount) {
-      logger.error(
-        { tenantId: notice.tenantId, withdrawalId, eventUserId: notice.userId, debitedUserId: owner.userId, eventAmount: notice.amount, debitedMicro: debit.data.amountMicro },
-        "WithdrawalFailed differs from the debit; refunding what the debit took to the account it was taken from",
-      );
-    }
+    const { ownerId, credits, debitedMicro } = this.readDebit(debit, notice);
 
     const account = await repositories.accounts.load(debit.streamId, { lock: true, marketIds: [] });
     if (account === null) throw new Error(`The account ${debit.streamId} of a debit has no projection`);
-    const decided = guardDomain(() => decideRefund(account, { withdrawalId, debitedMicro: debit.data.amountMicro }));
-    await this.persist(repositories, decided, notice, now);
+    await this.store(repositories, guardDomain(() => decideRefund(account, { withdrawalId, debitedMicro })), notice, now);
 
     const trace = { correlationId: notice.correlationId ?? notice.eventId, causationId: notice.eventId };
-    const published = withdrawalRefundedEvent({ withdrawalId, userId: owner.userId, amount: debitedCredits, refundedAt: now.toISOString() }, eventContext(this.deps, notice.tenantId, trace, now));
+    const context = eventContext(this.deps, notice.tenantId, trace, now);
+    const published = withdrawalRefundedEvent({ withdrawalId, userId: ownerId, amount: credits, refundedAt: now.toISOString() }, context);
     await repositories.outbox.add(outboxMessage("WithdrawalRefunded", published, withdrawalId, now));
     return "refunded";
   }
 
-  private async persist(repositories: TenantRepositories, decided: StreamDecision, notice: PaymentEventNotice, now: Date): Promise<void> {
-    const { streamId, expectedVersion, events, next } = decided;
-    await repositories.ledger.append({ streamId, expectedVersion, events, meta: eventMeta(notice), recordedAt: now });
-    await repositories.accounts.save(next, now);
+  /** What the debit took and from whom; a mismatch with the event is logged, and the debit wins. */
+  private readDebit(debit: RecordedLedgerEvent, notice: FailureNotice): { ownerId: string; credits: number; debitedMicro: number } {
+    const owner = parseStreamId(debit.streamId);
+    if (debit.type !== "WithdrawalDebited" || owner?.kind !== "user") throw new Error(`The debit of ${notice.withdrawalId} is not on a user stream`);
+    const { amountMicro } = debit.data;
+    const credits = wholeCredits(amountMicro);
+    if (owner.userId !== notice.userId || credits !== notice.amount) {
+      this.deps.logger.error(
+        { tenantId: notice.tenantId, withdrawalId: notice.withdrawalId, eventUserId: notice.userId, debitedUserId: owner.userId, eventAmount: notice.amount, debitedMicro: amountMicro },
+        "WithdrawalFailed differs from the debit; refunding what the debit took to the account it was taken from",
+      );
+    }
+    return { ownerId: owner.userId, credits, debitedMicro: amountMicro };
+  }
+
+  private async store(repositories: TenantRepositories, decision: StreamDecision, notice: PaymentEventNotice, recordedAt: Date): Promise<void> {
+    const { streamId, expectedVersion, events, next } = decision;
+    await repositories.ledger.append({ streamId, expectedVersion, events, meta: eventMeta(notice), recordedAt });
+    await repositories.accounts.save(next, recordedAt);
   }
 }
