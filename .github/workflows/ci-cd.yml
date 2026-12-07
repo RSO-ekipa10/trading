@@ -1,45 +1,49 @@
-# Caller of the organization's shared pipeline (RSO-ekipa10/.github, service-ci-cd.yml); the steps live there.
-#   pull request   tests and checks (required check "pipeline / test")
-#   push to main   tests, then the image is built once and pushed to Docker Hub; the deploy is off (deploy: false)
-#   manual run     redeploy or roll back by commit SHA (input "sha"); no effect while deploy is false
+# Calls the organization's shared pipeline (RSO-ekipa10/.github, service-ci-cd.yml), which holds the actual steps.
+#   pull request  runs tests and checks (required check "pipeline / test")
+#   push to main  runs tests, builds the image once and pushes it to Docker Hub; deploying is off (deploy: false)
+#   manual run    redeploys or rolls back to the image of a commit SHA (input "sha"); no effect while deploy is false
 name: ci-cd
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      sha:
-        description: Redeploy or roll back to the image of this full commit SHA from main (empty = newest commit)
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
 
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        type: string
+        required: false
+        default: ""
+        description: Redeploy or roll back to the image of this full commit SHA from main (empty = newest commit)
+  push:
+    branches: [main]
+  pull_request:
+
 concurrency:
-  # A newer push to a pull request cancels the older run. Runs on main share one group and never cancel a running
-  # one: a killed "helm upgrade" leaves the release stuck.
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && github.ref || 'main' }}
+  # Pull requests and other branches get one group per ref, and a newer push cancels the run before it. Runs on main
+  # share one group and are never cancelled, because killing "helm upgrade" half way leaves the release stuck.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'main' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pipeline:
-    # The called workflow gets at most these permissions; only its deploy job uses id-token.
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
+    # Upper bound for the called workflow; only its deploy job asks for id-token.
     permissions:
       contents: read
       id-token: write
-    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
     with:
       service: trading
       deploy: false
+      sha: ${{ inputs.sha }}
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
       azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
-      sha: ${{ inputs.sha }}
+      # The identity provider's issuer is its public address, taken from the host for the prod values (empty on pull requests).
+      public-host: ${{ vars.PUBLIC_HOST }}
+      host-values: |
+        env.AUTH_ISSUER=https://{host}/realms/chance
+    # Named secrets rather than "inherit", so the shared workflow receives nothing else.
     secrets:
-      # Named secrets only, no "inherit": the shared workflow gets nothing else.
-      dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
-      azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
       azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}

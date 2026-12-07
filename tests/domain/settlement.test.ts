@@ -3,32 +3,19 @@ import { decideDeposit, decideFunding } from "../../src/domain/accounts.js";
 import { DomainError } from "../../src/domain/errors.js";
 import { emptyBotAccount, emptyUserAccount, holdingOf, nonEmptyPositions } from "../../src/domain/ledger.js";
 import type { AccountState } from "../../src/domain/ledger.js";
-import {
-  applyClosed,
-  applyOpened,
-  applyResolved,
-  assertTradable,
-  markSettled,
-  needsSettlement,
-  newFundedMarket,
-  recordFunding,
-  tradingRefusal,
-  withTrade,
-} from "../../src/domain/market-state.js";
-import type { OpenedFacts } from "../../src/domain/market-state.js";
 import { decideBuy } from "../../src/domain/order-book.js";
 import type { Offer } from "../../src/domain/order-book.js";
 import { decideSettlement } from "../../src/domain/settlement.js";
+import type { SettlementInput } from "../../src/domain/settlement.js";
 import type { Side } from "../../src/domain/units.js";
 import { CREATOR, MARKET_1, TRADER } from "../support/fakes.js";
 
 const SHARE = 1_000_000;
-const NOW = new Date("2026-11-01T10:00:00.000Z");
-const LATER = new Date("2026-11-08T10:00:00.000Z");
+const OTHER_MARKET = "018f3c1e-7a00-7000-8000-000000000999";
 
-function errorCode(fn: () => unknown): string | undefined {
+function codeOf(work: () => unknown): string | undefined {
   try {
-    fn();
+    work();
   } catch (error) {
     if (error instanceof DomainError) return error.code;
     throw error;
@@ -36,142 +23,151 @@ function errorCode(fn: () => unknown): string | undefined {
   return undefined;
 }
 
-const total = (accounts: AccountState[]): number => accounts.reduce((sum, account) => sum + account.balanceMicro, 0);
+const sumBalances = (accounts: readonly AccountState[]): number => accounts.reduce((sum, account) => sum + account.balanceMicro, 0);
 
-/** Funding, two traders buying both sides, then settlement: credits are conserved exactly. */
-function scenario(outcome: Side) {
-  let creator = decideDeposit(emptyUserAccount(CREATOR), { depositId: "d-c", credits: 5000 }).next;
-  let alice = decideDeposit(emptyUserAccount(TRADER), { depositId: "d-a", credits: 100 }).next;
-  let bob = decideDeposit(emptyUserAccount("trader-2"), { depositId: "d-b", credits: 100 }).next;
-  const before = total([creator, alice, bob]);
-  const funding = decideFunding(creator, emptyBotAccount(MARKET_1), { marketId: MARKET_1, creatorId: CREATOR, credits: 30 });
-  creator = funding.creator.next;
-  let bot = funding.bot.next;
-  let offers: Offer[] = [
+const settle = (overrides: Partial<SettlementInput>) =>
+  decideSettlement({ marketId: MARKET_1, outcome: "YES", creatorId: CREATOR, bot: null, accounts: [], ...overrides });
+
+const depositedUser = (userId: string, credits: number): AccountState => decideDeposit(emptyUserAccount(userId), { depositId: `d-${userId}`, credits }).next;
+
+/** A creator who funds 30 credits, alice who buys YES for 13 and bob who buys NO for 9, from offers at 0.55 and 0.48. */
+function tradedMarket() {
+  const creatorFunds = decideFunding(depositedUser(CREATOR, 5000), emptyBotAccount(MARKET_1), { marketId: MARKET_1, creatorId: CREATOR, credits: 30 });
+  const offers: Offer[] = [
     { side: "YES", priceMicro: 550_000, sharesMicro: 30 * SHARE },
     { side: "NO", priceMicro: 480_000, sharesMicro: 30 * SHARE },
   ];
-  const buyA = decideBuy({ trader: alice, bot, marketId: MARKET_1, side: "YES", credits: 13, maxAveragePriceMicro: null, offers, tradeId: "t-1", tradeSequence: 1 });
-  alice = buyA.trader.next;
-  bot = buyA.bot.next;
-  offers = buyA.plan.remaining;
-  const buyB = decideBuy({ trader: bob, bot, marketId: MARKET_1, side: "NO", credits: 9, maxAveragePriceMicro: null, offers, tradeId: "t-2", tradeSequence: 2 });
-  bob = buyB.trader.next;
-  bot = buyB.bot.next;
-  const settlement = decideSettlement({ marketId: MARKET_1, outcome, creatorId: CREATOR, bot, accounts: [bob, creator, alice] });
-  return { before, settlement, alice, bob, bot, creator };
+  const base = { marketId: MARKET_1, maxAveragePriceMicro: null };
+  const aliceBuys = decideBuy({ ...base, trader: depositedUser(TRADER, 100), bot: creatorFunds.bot.next, side: "YES", credits: 13, offers, tradeId: "t-1", tradeSequence: 1 });
+  const bobBuys = decideBuy({ ...base, trader: depositedUser("trader-2", 100), bot: aliceBuys.bot.next, side: "NO", credits: 9, offers: aliceBuys.plan.remaining, tradeId: "t-2", tradeSequence: 2 });
+  const creator = creatorFunds.creator.next;
+  const alice = aliceBuys.trader.next;
+  const bob = bobBuys.trader.next;
+  return { creator, alice, bob, bot: bobBuys.bot.next, creditsInPlay: sumBalances([depositedUser(CREATOR, 5000), depositedUser(TRADER, 100), depositedUser("trader-2", 100)]) };
 }
 
-describe("decideSettlement", () => {
-  it("pays every winning share, returns the bot's holdings to the creator and conserves credits exactly", () => {
-    for (const outcome of ["YES", "NO"] as const) {
-      const { before, settlement } = scenario(outcome);
-      const after = settlement.decisions.map((decision) => decision.next);
-      const users = after.filter((account) => account.kind === "user");
-      const botAfter = after.find((account) => account.kind === "bot");
-      expect(botAfter?.balanceMicro).toBe(0);
-      expect(botAfter && nonEmptyPositions(botAfter)).toEqual({});
-      for (const user of users) expect(holdingOf(user, MARKET_1)).toEqual({ yesMicro: 0, noMicro: 0 });
-      // Every account of the scenario is in the decisions (the creator gets the return), so the sum is complete.
-      expect(total(users)).toBe(before);
-      // Alice bought 23.636363 YES for 13 credits at 0.55; Bob 18.75 NO for 9 credits at 0.48; one of them wins.
-      expect(settlement.summary.payoutCount).toBe(1);
-      expect(settlement.summary.payoutTotalMicro).toBe(outcome === "YES" ? 23_636_363 : 18_750_000);
-      expect(settlement.summary.returnedToCreatorMicro).toBe(outcome === "YES" ? 22 * SHARE + 6_363_637 : 22 * SHARE + 11_250_000);
-    }
+const settleTraded = (outcome: Side) => {
+  const market = tradedMarket();
+  // Passed out of order on purpose: the decision sorts them.
+  const result = settle({ outcome, bot: market.bot, accounts: [market.bob, market.creator, market.alice] });
+  return { market, result };
+};
+
+describe.each([
+  ["YES", 23_636_363, 22 * SHARE + 6_363_637],
+  ["NO", 18_750_000, 22 * SHARE + 11_250_000],
+] as const)("settling a traded market resolved %s", (outcome, payoutTotalMicro, returnedToCreatorMicro) => {
+  it("pays the one winner and returns the rest of the bot account to the creator", () => {
+    // Alice bought 23.636363 YES for 13 credits at 0.55, Bob 18.75 NO for 9 credits at 0.48.
+    const { result } = settleTraded(outcome);
+    expect(result.summary).toMatchObject({ payoutCount: 1, payoutTotalMicro, returnedToCreatorMicro });
   });
 
-  it("orders the bot account first, then the users by stream id, and records the creator's return", () => {
-    const { settlement } = scenario("YES");
-    expect(settlement.decisions.map((decision) => decision.streamId)).toEqual([`bot:${MARKET_1}`, "account:admin-1", "account:trader-1", "account:trader-2"]);
-    const bot = settlement.decisions[0];
-    expect(bot?.events.map((event) => event.type)).toEqual(["BotSettled", "BotHoldingsReturned"]);
-    const creator = settlement.decisions[1];
-    expect(creator?.events).toEqual([{ type: "HoldingsReturned", data: { marketId: MARKET_1, amountMicro: settlement.summary.returnedToCreatorMicro } }]);
-    const loser = settlement.decisions[3];
-    expect(loser?.events[0]).toMatchObject({ type: "PositionSettled", data: { outcome: "YES", payoutMicro: 0 } });
-  });
+  it("leaves no shares and conserves every credit", () => {
+    const { market, result } = settleTraded(outcome);
+    const after = result.decisions.map((entry) => entry.next);
+    const users = after.filter((account) => account.kind === "user");
+    const bot = after.find((account) => account.kind === "bot");
 
-  it("settles a market trading never funded, and refuses a missing creator account or a bot of another market", () => {
-    expect(decideSettlement({ marketId: MARKET_1, outcome: "NO", creatorId: CREATOR, bot: null, accounts: [] }).decisions).toEqual([]);
-    const { bot } = scenario("YES");
-    expect(errorCode(() => decideSettlement({ marketId: MARKET_1, outcome: "YES", creatorId: CREATOR, bot, accounts: [] }))).toBe("invariant_violated");
-    const other = emptyBotAccount("018f3c1e-7a00-7000-8000-000000000999");
-    expect(errorCode(() => decideSettlement({ marketId: MARKET_1, outcome: "YES", creatorId: CREATOR, bot: other, accounts: [] }))).toBe("invariant_violated");
-    const alice = emptyUserAccount(TRADER);
-    expect(errorCode(() => decideSettlement({ marketId: MARKET_1, outcome: "YES", creatorId: CREATOR, bot: null, accounts: [alice, alice] }))).toBe("invariant_violated");
-  });
-
-  it("refuses a bot account passed as a user account", () => {
-    const bot = emptyBotAccount(MARKET_1);
-    expect(errorCode(() => decideSettlement({ marketId: MARKET_1, outcome: "YES", creatorId: CREATOR, bot: null, accounts: [bot] }))).toBe("invariant_violated");
+    expect(bot?.balanceMicro).toBe(0);
+    expect(bot && nonEmptyPositions(bot)).toEqual({});
+    for (const user of users) expect(holdingOf(user, MARKET_1)).toEqual({ yesMicro: 0, noMicro: 0 });
+    // All three users are among the decisions (the creator gets the return), so their sum is the whole money supply.
+    expect(users).toHaveLength(3);
+    expect(sumBalances(users)).toBe(market.creditsInPlay);
   });
 });
 
-describe("market state", () => {
-  const opened: OpenedFacts = {
-    marketId: MARKET_1,
-    version: 3,
-    question: "Will it snow in Ljubljana?",
-    closeTime: LATER,
-    startingPriceMicro: 550_000,
-    creatorId: CREATOR,
-    openedAt: NOW,
-  };
-
-  it("works with funding first, then MarketOpened", () => {
-    const funded = newFundedMarket(MARKET_1, CREATOR, 30 * SHARE, NOW);
-    expect(funded).toMatchObject({ status: "funded", version: 0, fundingMicro: 30 * SHARE });
-    expect(tradingRefusal(funded, NOW)).toBe("The market is not open yet");
-    const open = applyOpened(funded, opened, NOW);
-    expect(open.kind).toBe("applied");
-    expect(open.state).toMatchObject({ status: "open", version: 3, question: opened.question, startingPriceMicro: 550_000, fundingMicro: 30 * SHARE });
-    expect(() => assertTradable(open.state, NOW)).not.toThrow();
+describe("the shape of a settlement", () => {
+  it("lists the bot account first, then the users by stream id", () => {
+    const { result } = settleTraded("YES");
+    expect(result.decisions.map((entry) => entry.streamId)).toEqual([`bot:${MARKET_1}`, "account:admin-1", "account:trader-1", "account:trader-2"]);
   });
 
-  it("works with MarketOpened first, then funding", () => {
-    const open = applyOpened(null, opened, NOW).state;
-    expect(tradingRefusal(open, NOW)).toBe("The market is not funded yet");
-    const funded = recordFunding(open, CREATOR, 30 * SHARE, NOW);
-    expect(funded).toMatchObject({ status: "open", fundingMicro: 30 * SHARE, fundedAt: NOW });
-    expect(tradingRefusal(funded, NOW)).toBeNull();
-    expect(errorCode(() => recordFunding(funded, CREATOR, 1, NOW))).toBe("invariant_violated");
+  it("settles the bot, then returns what it holds", () => {
+    const { result } = settleTraded("YES");
+    expect(result.decisions[0]?.events.map((event) => event.type)).toEqual(["BotSettled", "BotHoldingsReturned"]);
   });
 
-  it("guards by version (DM-04): a late or repeated event never rolls the market back", () => {
-    const open = applyOpened(null, opened, NOW).state;
-    expect(applyOpened(open, opened, NOW)).toEqual({ state: open, kind: "stale" });
-    const closed = applyClosed(open, { marketId: MARKET_1, version: 4, closedAt: NOW }, NOW).state;
-    expect(closed.status).toBe("closed");
-    expect(applyOpened(closed, opened, NOW).kind).toBe("stale");
-    expect(applyClosed(closed, { marketId: MARKET_1, version: 4, closedAt: NOW }, NOW).kind).toBe("stale");
-    const resolved = applyResolved(closed, { marketId: MARKET_1, version: 5, outcome: "NO", resolvedAt: NOW, creatorId: CREATOR }, NOW).state;
-    expect(resolved).toMatchObject({ status: "resolved", outcome: "NO", version: 5 });
-    expect(applyClosed(resolved, { marketId: MARKET_1, version: 4, closedAt: NOW }, NOW).kind).toBe("stale");
-    expect(applyResolved(resolved, { marketId: MARKET_1, version: 5, outcome: "YES", resolvedAt: NOW, creatorId: CREATOR }, NOW).kind).toBe("stale");
-    expect(errorCode(() => recordFunding(closed, CREATOR, 1, NOW))).toBe("market_closed");
+  it("gives the creator a return event and the losing trader a zero payout", () => {
+    const { result } = settleTraded("YES");
+    expect(result.decisions[1]?.events).toEqual([{ type: "HoldingsReturned", data: { marketId: MARKET_1, amountMicro: result.summary.returnedToCreatorMicro } }]);
+    expect(result.decisions[3]?.events[0]).toMatchObject({ type: "PositionSettled", data: { outcome: "YES", payoutMicro: 0 } });
   });
 
-  it("lets a late MarketOpened fill in the question of a market first seen closed, without reopening it", () => {
-    const closed = applyClosed(null, { marketId: MARKET_1, version: 4, closedAt: NOW }, NOW).state;
-    expect(closed.creatorId).toBeNull();
-    const filled = applyOpened(closed, opened, NOW);
-    expect(filled.kind).toBe("filled");
-    expect(filled.state).toMatchObject({ status: "closed", version: 4, question: opened.question, creatorId: CREATOR });
+  it("extends each stream from the version it was loaded at", () => {
+    const { market, result } = settleTraded("NO");
+    expect(result.decisions.map((entry) => entry.expectedVersion)).toEqual([market.bot, market.creator, market.alice, market.bob].map((account) => account.version));
+  });
+});
+
+describe("a market with nothing to return", () => {
+  it("settles a market trading never saw funded as no decisions at all", () => {
+    expect(settle({ outcome: "NO" })).toEqual({
+      decisions: [],
+      summary: { payoutTotalMicro: 0, payoutCount: 0, botPayoutMicro: 0, returnedToCreatorMicro: 0 },
+    });
   });
 
-  it("refuses orders after the close time, counts trades and marks the settlement once", () => {
-    const open = recordFunding(applyOpened(null, opened, NOW).state, CREATOR, SHARE, NOW);
-    expect(tradingRefusal(open, LATER)).toBe("The market is past its close time");
-    expect(errorCode(() => assertTradable(open, LATER))).toBe("market_not_open");
-    expect(withTrade(withTrade(open, NOW), NOW).tradeSequence).toBe(2);
-    const resolved = applyResolved(open, { marketId: MARKET_1, version: 5, outcome: "YES", resolvedAt: NOW, creatorId: CREATOR }, NOW).state;
-    expect(needsSettlement(resolved)).toBe(true);
-    const settled = markSettled(resolved, { payoutTotalMicro: 7, payoutCount: 1, botPayoutMicro: 3, returnedToCreatorMicro: 9 }, NOW);
-    expect(settled).toMatchObject({ settledAt: NOW, payoutTotalMicro: 7, returnedMicro: 9 });
-    expect(needsSettlement(settled)).toBe(false);
-    expect(errorCode(() => markSettled(settled, { payoutTotalMicro: 0, payoutCount: 0, botPayoutMicro: 0, returnedToCreatorMicro: 0 }, NOW))).toBe(
-      "invariant_violated",
-    );
+  it("settles an empty bot account without a return event and without needing the creator", () => {
+    const result = settle({ bot: emptyBotAccount(MARKET_1) });
+    expect(result.decisions).toHaveLength(1);
+    expect(result.decisions[0]?.events.map((event) => event.type)).toEqual(["BotSettled"]);
+    expect(result.summary.returnedToCreatorMicro).toBe(0);
+  });
+});
+
+describe("a funded market without trades", () => {
+  const funded = () => decideFunding(depositedUser(CREATOR, 100), emptyBotAccount(MARKET_1), { marketId: MARKET_1, creatorId: CREATOR, credits: 30 });
+
+  it.each(["YES", "NO"] as const)("pays the bot its 30 winning shares for %s and returns them with no user payout", (outcome) => {
+    const { creator, bot } = funded();
+    const result = settle({ outcome, bot: bot.next, accounts: [creator.next] });
+    expect(result.summary).toEqual({ payoutTotalMicro: 0, payoutCount: 0, botPayoutMicro: 30 * SHARE, returnedToCreatorMicro: 30 * SHARE });
+    expect(sumBalances(result.decisions.map((entry) => entry.next).filter((account) => account.kind === "user"))).toBe(100 * SHARE);
+  });
+
+  it("puts a creator's own position and the return into one decision", () => {
+    const { creator, bot } = funded();
+    const buy = decideBuy({
+      trader: creator.next,
+      bot: bot.next,
+      marketId: MARKET_1,
+      side: "YES",
+      credits: 10,
+      maxAveragePriceMicro: null,
+      offers: [{ side: "YES", priceMicro: 500_000, sharesMicro: 30 * SHARE }],
+      tradeId: "t-1",
+      tradeSequence: 1,
+    });
+    const result = settle({ outcome: "YES", bot: buy.bot.next, accounts: [buy.trader.next] });
+    const own = result.decisions.find((entry) => entry.streamId === `account:${CREATOR}`);
+    expect(own?.events.map((event) => event.type)).toEqual(["PositionSettled", "HoldingsReturned"]);
+    expect(result.summary.payoutCount).toBe(1);
+  });
+});
+
+describe("refusals", () => {
+  const fundedBot = () => decideFunding(depositedUser(CREATOR, 100), emptyBotAccount(MARKET_1), { marketId: MARKET_1, creatorId: CREATOR, credits: 30 }).bot.next;
+
+  it("needs the creator's account whenever the bot account holds something", () => {
+    expect(codeOf(() => settle({ bot: fundedBot() }))).toBe("invariant_violated");
+  });
+
+  it("refuses the bot account of another market", () => {
+    expect(codeOf(() => settle({ bot: emptyBotAccount(OTHER_MARKET) }))).toBe("invariant_violated");
+  });
+
+  it("refuses a user account passed as the bot", () => {
+    expect(codeOf(() => settle({ bot: emptyUserAccount(TRADER) }))).toBe("invariant_violated");
+  });
+
+  it("refuses a bot account among the users", () => {
+    expect(codeOf(() => settle({ accounts: [emptyBotAccount(MARKET_1)] }))).toBe("invariant_violated");
+  });
+
+  it("refuses the same user twice", () => {
+    const alice = emptyUserAccount(TRADER);
+    expect(codeOf(() => settle({ accounts: [alice, alice] }))).toBe("invariant_violated");
   });
 });

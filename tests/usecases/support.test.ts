@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import { ConcurrentUpdate, LedgerConflict } from "../../src/usecases/errors.js";
+import { CONFLICT_ATTEMPTS, requestHash, stableStringify, withConflictRetry } from "../../src/usecases/support.js";
+
+describe("withConflictRetry", () => {
+  const lost = () => new LedgerConflict("version", "account:a");
+
+  it("returns the result of the first attempt that does not lose its append", async () => {
+    let calls = 0;
+    const result = await withConflictRetry(() => {
+      calls += 1;
+      return calls < 3 ? Promise.reject(lost()) : Promise.resolve("done");
+    });
+    expect([result, calls]).toEqual(["done", 3]);
+  });
+
+  it("answers ConcurrentUpdate once the attempts are used up", async () => {
+    let calls = 0;
+    const run = withConflictRetry(() => {
+      calls += 1;
+      return Promise.reject(lost());
+    });
+    await expect(run).rejects.toBeInstanceOf(ConcurrentUpdate);
+    expect(calls).toBe(CONFLICT_ATTEMPTS);
+    await expect(withConflictRetry(() => Promise.reject(lost()), 1)).rejects.toBeInstanceOf(ConcurrentUpdate);
+  });
+
+  it("does not retry any other error", async () => {
+    let calls = 0;
+    const run = withConflictRetry(() => {
+      calls += 1;
+      return Promise.reject(new Error("disk full"));
+    });
+    await expect(run).rejects.toThrow("disk full");
+    expect(calls).toBe(1);
+  });
+});
+
+describe("request fingerprints", () => {
+  it("writes objects with sorted keys and without undefined members, at every depth", () => {
+    expect(stableStringify({ b: 1, a: [1, { d: 2, c: undefined, a: null }] })).toBe('{"a":[1,{"a":null,"d":2}],"b":1}');
+    expect(stableStringify("x")).toBe('"x"');
+    expect(stableStringify(undefined)).toBe("null");
+  });
+
+  it("is the same for requests that differ only in key order, and different for any other change", () => {
+    expect(requestHash({ marketId: "m", amount: 5 })).toBe(requestHash({ amount: 5, marketId: "m" }));
+    expect(requestHash({ amount: 5 })).not.toBe(requestHash({ amount: 6 }));
+    expect(requestHash({ amount: 5 })).toMatch(/^[0-9a-f]{64}$/);
+  });
+});

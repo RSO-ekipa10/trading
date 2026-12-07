@@ -5,16 +5,16 @@ import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
 
 export interface PublicWebDeps {
-  logger: PinoLogger;
   health: HealthChecks;
+  logger: PinoLogger;
 }
 
-/** Bodies of the public API are small; 16 KiB is generous. */
-const PUBLIC_BODY_LIMIT = 16 * 1024;
+/** Public bodies are small; 16 KiB is plenty. */
+const MAX_BODY_BYTES = 16 * 1024;
 
-/** The public application (port 8080, gateway prefix /v1/trading), not started: tests call it with app.inject. */
-export function buildPublicApp(deps: PublicWebDeps): FastifyInstance {
-  const app = createBaseApp({ logger: deps.logger, bodyLimit: PUBLIC_BODY_LIMIT });
-  registerHealthRoutes(app, deps.health);
+/** The public application (port 8080, gateway prefix /v1/trading). It is not started here: tests use app.inject. */
+export function buildPublicApp({ health, logger }: PublicWebDeps): FastifyInstance {
+  const app = createBaseApp({ logger, bodyLimit: MAX_BODY_BYTES });
+  registerHealthRoutes(app, health);
   return app;
 }

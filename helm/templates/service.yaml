@@ -1,16 +1,18 @@
-# The gateway routes the public port to the service.
+# ClusterIP only: the gateway routes to "http"; "internal" is for markets and payments inside the cluster.
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "trading.fullname" . }}
   labels:
     {{- include "trading.labels" . | nindent 4 }}
+  name: {{ include "trading.fullname" . }}
 spec:
   type: ClusterIP
+  ports:
+    {{- range $name, $port := include "trading.ports" . | fromYaml }}
+    - name: {{ $name }}
+      port: {{ $port }}
+      protocol: TCP
+      targetPort: {{ $name }}
+    {{- end }}
   selector:
     {{- include "trading.selectorLabels" . | nindent 4 }}
-  ports:
-    - name: http
-      port: {{ .Values.service.port }}
-      targetPort: http
-      protocol: TCP

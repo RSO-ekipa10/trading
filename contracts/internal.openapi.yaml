@@ -3,57 +3,72 @@ info:
   title: Chance trading internal API
   version: 0.1.0
   description: |
-    The internal port of trading (8081 in the cluster): the three synchronous calls other services make to trading
-    (ADR-017, ADR-019). Not routed by the gateway (`/v1/internal` is blocked there); the NetworkPolicy admits only the
-    pods of markets, payments and market-maker to this port.
+    The internal port of the trading service (8081 inside the cluster). It serves the synchronous calls that markets,
+    payments and the market maker make to trading (ADR-017, ADR-019). The gateway blocks `/v1/internal`, and the
+    NetworkPolicy lets only pods of those three services reach the port.
 
-    - Every call carries a bearer token of the identity provider's client-credentials grant, verified like user tokens
-      (signature, issuer, `exp` required) with the audience `INTERNAL_AUTH_AUDIENCE` (default `chance`). The client id
-      claim (`azp`) names the caller, and each endpoint admits exactly one client: `markets` for market funding,
-      `payments` for debits, `market-maker` for the bot endpoints. Another client gets `403`.
-    - The tenant never comes from the token: the funding and the debit name it in the body (from markets' market and
-      payments' withdrawal record), and the bot endpoints take it from the market.
-    - **Units.** `amount` is whole credits (payments' unit, 1 to 1 000 000). The bot endpoints use micro-units:
-      microcredits, microshares, and prices as microcredits per share on the 0.01 grid (`10000` .. `990000`).
-    - Errors are RFC 9457 `application/problem+json` with a stable `code` (type `urn:chance:problem:<code with dashes>`).
-    - `market-funding` implements markets' expectation (markets' `contracts/outgoing/trading-market-funding.openapi.yaml`)
-      and `debits` payments' proposal (payments' `contracts/trading-debit.openapi.yaml`), status codes and bodies
-      unchanged; the debit adds one answer payments never provokes: `422 idempotency_key_reused` for a `withdrawalId`
-      that arrives again with another user, tenant or amount.
+    Authentication
+    - Callers send a bearer token from the identity provider's client-credentials grant. It is verified like a user
+      token (signature, issuer, `exp` present) against the audience `INTERNAL_AUTH_AUDIENCE`, which defaults to
+      `chance`.
+    - The `azp` claim is the client id. Each endpoint accepts one client only: `markets` for funding, `payments` for
+      debits and `market-maker` for the bot endpoints. Any other client gets `403`.
+    - The token never says which tenant is meant. Funding and debit requests carry it in the body (taken from the
+      market or the withdrawal record), and the bot endpoints derive it from the market.
+
+    Units
+    - `amount` is a whole number of credits, as payments counts them (1 to 1 000 000).
+    - The bot endpoints use micro-units: microcredits, microshares, and prices in microcredits per share on a 0.01 grid
+      (`10000` to `990000`).
+
+    Errors are RFC 9457 `application/problem+json` with a stable `code`. The problem `type` is
+    `urn:chance:problem:<code with dashes>`.
+
+    Counterpart contracts
+    - `market-funding` is what markets expects, as written in its
+      `contracts/outgoing/trading-market-funding.openapi.yaml`.
+    - `debits` is what payments proposed, in its `contracts/trading-debit.openapi.yaml`.
+    - Status codes and bodies of both match those documents. The debit endpoint adds `422 idempotency_key_reused`,
+      which payments never triggers. It is returned when a `withdrawalId` is sent again with a different user, tenant
+      or amount.
 servers:
   - url: http://trading:8081
-    description: trading's internal Kubernetes service port (a local run listens on 8091)
+    description: The internal Kubernetes service port of trading. A local run listens on 8091.
 tags:
   - name: Funding
-    description: Called by markets when an admin opens a market (DM-19)
+    description: Used by markets when an admin opens a market (DM-19).
   - name: Debits
-    description: Called by payments in the withdrawal saga (FL-C)
+    description: Used by payments during the withdrawal saga (FL-C).
   - name: MarketMaker
-    description: Called by the market maker (ADR-019, ADR-041)
+    description: Used by the market maker (ADR-019, ADR-041).
 security:
   - serviceToken: []
 
 paths:
   /v1/internal/market-funding:
     post:
-      tags: [Funding]
+      tags:
+        - Funding
       operationId: fundMarket
-      summary: Take a market's funding from its creator (client `markets`)
+      summary: Charge a market's creator for its funding (client `markets`)
       description: |
-        Takes `amount` credits from the creator's account and books them as pairs in the market's bot account
-        (ADR-013), creates or completes trading's copy of the market and publishes MarketFunded, in one transaction.
-        `Idempotency-Key` is the market id. Authentication first, then the key: a funded key always answers `200` with
-        the stored funding. Only a completed funding is stored: a refusal (`409`, `422`, any `4xx`) leaves nothing, so
-        the same key and body are decided anew later. A concurrent repeat waits for the first call and then answers
-        `200`; `409` with code `idempotency_in_progress` is therefore never sent. A creator without an account in the
-        tenant has a balance of 0 and gets `409 insufficient_credits` (404 is not used). A tenant whose TenantCreated
-        trading has not seen (for example one created before trading's consumer existed) is provisioned on this first
-        call from markets, so `503 tenant_not_ready` is not sent here.
+        In one transaction this takes `amount` credits from the creator's account, books them as share pairs in the
+        market's bot account (ADR-013), creates or completes trading's copy of the market and publishes MarketFunded.
+
+        The `Idempotency-Key` is the market id. Authentication comes first and the key second: a key that was funded
+        already always returns `200` with the stored funding. Only a completed funding is stored. A refusal (`409`,
+        `422` or any other `4xx`) leaves no trace, so the same key and body are evaluated again on a later call. If two
+        identical calls overlap, the second waits for the first and then gets `200`; `409 idempotency_in_progress` is
+        never returned.
+
+        A creator without an account in the tenant has a balance of 0 and gets `409 insufficient_credits`, not `404`.
+        If trading has not yet seen the tenant's TenantCreated event (for instance a tenant created before the consumer
+        existed), the first call from markets provisions the tenant, so `503 tenant_not_ready` is never returned here.
       parameters:
         - name: Idempotency-Key
           in: header
           required: true
-          description: The market id; must equal `marketId` of the body (else 400)
+          description: The market id. It must match `marketId` in the body, otherwise the answer is 400.
           schema:
             type: string
             format: uuid
@@ -65,13 +80,13 @@ paths:
               $ref: '#/components/schemas/MarketFundingRequest'
       responses:
         '201':
-          description: Funded now
+          description: The market was funded by this call.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/MarketFunding'
         '200':
-          description: Funded before by a call with the same key and body; nothing was taken again
+          description: An earlier call with the same key and body already funded the market. Nothing was charged again.
           content:
             application/json:
               schema:
@@ -84,15 +99,16 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: |
-            Code `insufficient_credits` (type `urn:chance:problem:insufficient-credits`): the creator's balance is lower
-            than `amount`; nothing was taken and nothing is stored. Code `market_closed`: trading already processed
-            MarketClosed or MarketResolved of this market, so it cannot be funded (markets treats it as rejected).
+            One of two codes. `insufficient_credits` (type `urn:chance:problem:insufficient-credits`) means the creator's
+            balance is below `amount`; nothing was charged or stored. `market_closed` means trading has already handled
+            MarketClosed or MarketResolved for this market, so it can no longer be funded; markets treats this as a
+            rejection.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: The market was funded before with another body (code `idempotency_key_reused`)
+          description: The market was already funded with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
@@ -101,17 +117,21 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/internal/debits:
     post:
-      tags: [Debits]
+      tags:
+        - Debits
       operationId: debitCredits
-      summary: Debit credits for a withdrawal, idempotent by withdrawalId (client `payments`)
+      summary: Debit credits for a withdrawal, once per withdrawalId (client `payments`)
       description: |
-        payments' proposal, unchanged. Both answers are definitive and stored under `withdrawalId`: a repeat answers
-        `200` again for a debit that was made, and `409` again for one refused for too few credits. An optional
-        `Idempotency-Key` header must equal `withdrawalId` (REL-03); payments sends it. A user without an account
-        has a balance of 0. Every `409` of this endpoint means too few credits (payments reads any 409 so); anything
-        that is not definitive is `503`. trading records the tenant of every `withdrawalId` across tenants, so the same
-        `withdrawalId` with another `tenantId` is `422`, never a second debit. An unknown tenant is provisioned on the
-        first call from payments (no `tenant_not_ready`).
+        Follows payments' proposal. Both outcomes are final and are stored under `withdrawalId`. Repeating a call
+        returns `200` again for a debit that happened and `409` again for one that was refused for lack of credits.
+
+        The `Idempotency-Key` header is optional; when present it must equal `withdrawalId` (REL-03), and payments
+        always sends it. A user without an account has a balance of 0. Every `409` here means too few credits, which is
+        how payments reads any 409. Whatever is not final is a `503`.
+
+        Trading remembers the tenant of each `withdrawalId` across all tenants. The same `withdrawalId` with another
+        `tenantId` gets `422` and is never debited twice. A tenant trading does not know is provisioned by the first
+        call from payments, so `tenant_not_ready` does not occur.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -127,7 +147,7 @@ paths:
               $ref: '#/components/schemas/DebitRequest'
       responses:
         '200':
-          description: The credits are debited (now, or by an earlier call with the same `withdrawalId`)
+          description: The credits are debited, either by this call or by an earlier one with the same `withdrawalId`.
           content:
             application/json:
               schema:
@@ -139,13 +159,13 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: The user's credits are too few (code `insufficient_credits`); definitive for this `withdrawalId`
+          description: The user has too few credits (code `insufficient_credits`). The refusal is final for this `withdrawalId`.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: The `withdrawalId` was debited or refused before for another body (code `idempotency_key_reused`)
+          description: The `withdrawalId` was already debited or refused with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
@@ -154,17 +174,19 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/internal/markets:
     get:
-      tags: [MarketMaker]
+      tags:
+        - MarketMaker
       operationId: listOpenMarkets
-      summary: Open markets of every tenant (client `market-maker`)
-      description: The bot's start and periodic check (ADR-041). Ordered by tenant id, then market id.
+      summary: List the open markets of all tenants (client `market-maker`)
+      description: Used by the bot at start-up and for its periodic check (ADR-041). Sorted by tenant id, then market id.
       parameters:
         - name: status
           in: query
           required: true
           schema:
             type: string
-            enum: [open]
+            enum:
+              - open
         - name: limit
           in: query
           required: false
@@ -182,7 +204,7 @@ paths:
             maxLength: 512
       responses:
         '200':
-          description: One page
+          description: One page of markets.
           content:
             application/json:
               schema:
@@ -197,14 +219,15 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/internal/markets/{marketId}/bot-book:
     get:
-      tags: [MarketMaker]
+      tags:
+        - MarketMaker
       operationId: getBotBook
-      summary: The bot account's holdings, its resting offers and the market's trade sequence (client `market-maker`)
+      summary: Read the bot account's holdings, resting offers and the market's trade sequence (client `market-maker`)
       parameters:
         - $ref: '#/components/parameters/MarketId'
       responses:
         '200':
-          description: The book
+          description: The bot's current book.
           content:
             application/json:
               schema:
@@ -221,20 +244,28 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/internal/markets/{marketId}/bot-orders:
     put:
-      tags: [MarketMaker]
+      tags:
+        - MarketMaker
       operationId: replaceBotOrders
-      summary: Replace all of the bot's offers of the market in one transaction (client `market-maker`, ADR-041)
+      summary: Swap all of the bot's offers in a market for a new set, atomically (client `market-maker`, ADR-041)
       description: |
-        Acts only on this market's bot account. `basedOnSequence` must equal the market's current trade sequence: send
-        `tradeSequence` of the book you priced on (GET bot-book), never its `offersPricedOnSequence`. Otherwise
-        `409 stale_sequence` (a trade happened since: read the book again). Offers are accepted while trading's copy is
-        `funded` or `open`: markets funds a market before it publishes MarketOpened, so the market maker may place its
-        first offers before trading has processed MarketOpened; orders wait for `open`. `409 market_not_open` means the
-        market is closed, resolved, unfunded or past its close time: stop quoting it (do not retry). Per side the offers may not exceed what the
-        bot account holds plus the pairs its credits can create (`409 insufficient_holdings`). An empty list cancels
-        every offer. Prices outside 0.01 .. 0.99 or off the grid, a repeated price per side, more than
-        `MAX_OFFERS_PER_SIDE` offers per side, or a cheapest YES plus cheapest NO below
-        1 credit (`crossed_offers`) are `400`.
+        Only touches the bot account of the given market.
+
+        `basedOnSequence` has to equal the market's current trade sequence. Send the `tradeSequence` of the book you
+        priced against (from GET bot-book), not its `offersPricedOnSequence`. If a trade has happened since, the answer
+        is `409 stale_sequence`: read the book again.
+
+        Offers are accepted while trading's copy of the market is `funded` or `open`. Markets funds a market before it
+        publishes MarketOpened, so the market maker can place its first offers before trading has handled that event;
+        customer orders wait until the status is `open`. `409 market_not_open` means the market is closed, resolved,
+        unfunded or past its close time, and the caller should stop quoting it rather than retry.
+
+        For each side the offers must not exceed what the bot account holds plus the pairs its credits could create
+        (otherwise `409 insufficient_holdings`). An empty list cancels every offer.
+
+        These cases are `400`: a price outside 0.01 to 0.99 or off the grid, a price repeated on one side, more than
+        `MAX_OFFERS_PER_SIDE` offers on a side, or a cheapest YES plus cheapest NO that costs less than 1 credit
+        (`crossed_offers`).
       parameters:
         - $ref: '#/components/parameters/MarketId'
       requestBody:
@@ -245,7 +276,7 @@ paths:
               $ref: '#/components/schemas/ReplaceBotOrdersRequest'
       responses:
         '200':
-          description: The new book
+          description: The book after the replacement.
           content:
             application/json:
               schema:
@@ -260,9 +291,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: |
-            `stale_sequence` (`tradeSequence` is the current one), `market_not_open` (closed, resolved, unfunded or past
-            its close time, with `status`; MarketClosed cancels every offer), `insufficient_holdings` (`side`, `offeredMicro`,
-            `availableMicro`)
+            The set was not applied. The `code` is one of:
+            `stale_sequence` (`tradeSequence` holds the current value),
+            `market_not_open` (with `status`; MarketClosed has already cancelled every offer), or
+            `insufficient_holdings` (with `side`, `offeredMicro` and `availableMicro`).
           content:
             application/problem+json:
               schema:
@@ -276,7 +308,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Client-credentials access token of `markets`, `payments` or `market-maker` (claim `azp`)
+      description: A client-credentials access token for `markets`, `payments` or `market-maker`, identified by the `azp` claim.
 
   parameters:
     MarketId:
@@ -289,34 +321,34 @@ components:
 
   responses:
     BadRequest:
-      description: The request is invalid (code `validation_failed`, or `crossed_offers`); `errors` names the fields
+      description: The request failed validation (code `validation_failed` or `crossed_offers`). `errors` lists the offending fields.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Unauthorized:
-      description: The service token is missing or invalid
+      description: No service token was sent, or it is not valid.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Forbidden:
-      description: The token belongs to another client than the endpoint admits (code `forbidden`)
+      description: The token's client is not the one this endpoint accepts (code `forbidden`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     NotFound:
-      description: Trading knows no such market (code `not_found`)
+      description: Trading has no market with this id (code `not_found`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     ServiceUnavailable:
       description: |
-        Not definitive; repeat with the same request after `Retry-After`: `identity_provider_unavailable`,
-        `concurrent_update`. An unknown tenant is provisioned on first sight from markets or payments, so
-        `tenant_not_ready` is not sent on this port.
+        The outcome is not final. Repeat the identical request after the `Retry-After` time. Possible codes are
+        `identity_provider_unavailable` and `concurrent_update`. A tenant that trading has not seen is provisioned on
+        its first call from markets or payments, so this port never answers `tenant_not_ready`.
       headers:
         Retry-After:
           schema:
@@ -329,11 +361,17 @@ components:
   schemas:
     Side:
       type: string
-      enum: ['YES', 'NO']
+      enum:
+        - 'YES'
+        - 'NO'
     MarketFundingRequest:
       type: object
       additionalProperties: false
-      required: [marketId, tenantId, creatorId, amount]
+      required:
+        - marketId
+        - tenantId
+        - creatorId
+        - amount
       properties:
         marketId:
           type: string
@@ -351,7 +389,10 @@ components:
           maximum: 1000000
     MarketFunding:
       type: object
-      required: [marketId, amount, fundedAt]
+      required:
+        - marketId
+        - amount
+        - fundedAt
       properties:
         marketId:
           type: string
@@ -365,7 +406,11 @@ components:
     DebitRequest:
       type: object
       additionalProperties: false
-      required: [withdrawalId, tenantId, userId, amount]
+      required:
+        - withdrawalId
+        - tenantId
+        - userId
+        - amount
       properties:
         withdrawalId:
           type: string
@@ -383,17 +428,28 @@ components:
           maximum: 1000000
     DebitResult:
       type: object
-      required: [withdrawalId, status]
+      required:
+        - withdrawalId
+        - status
       properties:
         withdrawalId:
           type: string
           format: uuid
         status:
           type: string
-          enum: [debited]
+          enum:
+            - debited
     BotMarket:
       type: object
-      required: [marketId, tenantId, status, version, closeTime, startingPriceMicro, fundingMicro, tradeSequence]
+      required:
+        - marketId
+        - tenantId
+        - status
+        - version
+        - closeTime
+        - startingPriceMicro
+        - fundingMicro
+        - tradeSequence
       properties:
         marketId:
           type: string
@@ -403,37 +459,54 @@ components:
           format: uuid
         status:
           type: string
-          enum: [funded, open, closed, resolved]
+          enum:
+            - funded
+            - open
+            - closed
+            - resolved
         version:
           type: integer
           minimum: 0
         closeTime:
-          type: ['string', 'null']
+          type:
+            - string
+            - 'null'
           format: date-time
         startingPriceMicro:
-          type: ['integer', 'null']
+          type:
+            - integer
+            - 'null'
           minimum: 10000
           maximum: 990000
         fundingMicro:
-          type: ['integer', 'null']
+          type:
+            - integer
+            - 'null'
           minimum: 1
         tradeSequence:
           type: integer
           minimum: 0
     BotMarketPage:
       type: object
-      required: [items, nextCursor]
+      required:
+        - items
+        - nextCursor
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/BotMarket'
         nextCursor:
-          type: ['string', 'null']
+          type:
+            - string
+            - 'null'
     Offer:
       type: object
       additionalProperties: false
-      required: [side, priceMicro, sharesMicro]
+      required:
+        - side
+        - priceMicro
+        - sharesMicro
       properties:
         side:
           $ref: '#/components/schemas/Side'
@@ -448,13 +521,21 @@ components:
           maximum: 9007199254740991
     BotBook:
       type: object
-      required: [market, holdings, offers, tradeSequence, offersPricedOnSequence]
+      required:
+        - market
+        - holdings
+        - offers
+        - tradeSequence
+        - offersPricedOnSequence
       properties:
         market:
           $ref: '#/components/schemas/BotMarket'
         holdings:
           type: object
-          required: [balanceMicro, yesMicro, noMicro]
+          required:
+            - balanceMicro
+            - yesMicro
+            - noMicro
           properties:
             balanceMicro:
               type: integer
@@ -472,22 +553,27 @@ components:
         tradeSequence:
           type: integer
           minimum: 0
-          description: The market's current trade sequence (equals `market.tradeSequence`); send it as `basedOnSequence` of PUT bot-orders
+          description: The market's trade sequence now, the same as `market.tradeSequence`. Pass it as `basedOnSequence` when calling PUT bot-orders.
         offersPricedOnSequence:
-          type: ['integer', 'null']
+          type:
+            - integer
+            - 'null'
           minimum: 0
           description: |
-            The trade sequence the resting offers were priced on, null when there are none. Information only: a fill
-            keeps it, so after a trade it is lower than `tradeSequence`; a PUT that sends it gets `409 stale_sequence`.
+            The trade sequence at which the resting offers were priced, or null when there are no offers. For
+            information only. A fill leaves it unchanged, so after a trade it falls behind `tradeSequence`, and a PUT
+            that sends it back is answered with `409 stale_sequence`.
     ReplaceBotOrdersRequest:
       type: object
       additionalProperties: false
-      required: [basedOnSequence, offers]
+      required:
+        - basedOnSequence
+        - offers
       properties:
         basedOnSequence:
           type: integer
           minimum: 0
-          description: The `tradeSequence` of the book the offers were priced on (GET bot-book); must equal the market's current one
+          description: The `tradeSequence` of the book the offers were priced against (GET bot-book). It must equal the market's current value.
         offers:
           type: array
           maxItems: 100
@@ -495,8 +581,11 @@ components:
             $ref: '#/components/schemas/Offer'
     Problem:
       type: object
-      description: RFC 9457 problem details
-      required: [type, title, status]
+      description: RFC 9457 problem details.
+      required:
+        - type
+        - title
+        - status
       properties:
         type:
           type: string
@@ -510,12 +599,20 @@ components:
           type: string
         code:
           type: string
-          examples: [insufficient_credits, market_closed, idempotency_key_reused, stale_sequence, insufficient_holdings, market_not_open]
+          examples:
+            - insufficient_credits
+            - market_closed
+            - idempotency_key_reused
+            - stale_sequence
+            - insufficient_holdings
+            - market_not_open
         errors:
           type: array
           items:
             type: object
-            required: [field, message]
+            required:
+              - field
+              - message
             properties:
               field:
                 type: string

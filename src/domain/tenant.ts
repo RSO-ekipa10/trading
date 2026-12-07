@@ -1,16 +1,15 @@
 import { DomainError } from "./errors.js";
+import { isUuid, readEnvelope } from "./envelope.js";
+import type { Envelope, IgnoredEvent } from "./envelope.js";
 
-// Tenants as trading sees them: an id from the token or from the TenantCreated event, and the tenant's schema (DM-01:
-// one schema per tenant).
+// Tenants as trading sees them: an id from the token or from the TenantCreated event, and the database schema that
+// holds the tenant's tables (DM-01: one schema per tenant).
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** What tenantSchemaName produces. */
 export const TENANT_SCHEMA_PATTERN = /^tenant_[0-9a-f]{32}$/;
 
 /** A tenant id is a UUID, as the tenants service issues and validates it. */
-export function isTenantId(value: unknown): value is string {
-  return typeof value === "string" && UUID_PATTERN.test(value);
-}
+export const isTenantId = isUuid;
 
 /** Returns the tenant id in lower case, or throws a DomainError that names the field. */
 export function parseTenantId(value: unknown, field = "tenantId"): string {
@@ -19,11 +18,12 @@ export function parseTenantId(value: unknown, field = "tenantId"): string {
 }
 
 /**
- * The schema of a tenant: "tenant_" and the 32 hex digits of its id, the same rule as the payments service, so every
- * service names a tenant's schema the same way. The only place that turns a tenant id into a schema name.
+ * The schema of a tenant: "tenant_" plus the 32 hex digits of its id, the rule the payments service uses too, so every
+ * service names a tenant's schema alike. Nothing else in trading turns a tenant id into a schema name.
  */
 export function tenantSchemaName(tenantId: string): string {
-  return `tenant_${parseTenantId(tenantId).replaceAll("-", "")}`;
+  const hex = parseTenantId(tenantId).replaceAll("-", "");
+  return `tenant_${hex}`;
 }
 
 /**
@@ -39,41 +39,15 @@ export function tenantSchemaIdentifier(tenantId: string): string {
 export const TENANT_CREATED_TYPE = "si.chance.tenants.TenantCreated.v1";
 
 /** What trading takes from a TenantCreated event; every other field is ignored. */
-export interface TenantCreatedNotice {
-  /** The CloudEvent id, the deduplication key. */
-  eventId: string;
-  eventType: string;
-  /** From the "tenantid" extension attribute, in lower case. */
-  tenantId: string;
-  /** From the "correlationid" extension attribute; null when the event has none. */
-  correlationId: string | null;
-}
+export type TenantCreatedNotice = Envelope;
 
-export type ConsumedEvent =
-  | { kind: "tenant_created"; notice: TenantCreatedNotice }
-  /** Not an event trading acts on, or one that cannot be trusted: it is logged and acknowledged. */
-  | { kind: "ignored"; reason: string; eventId: string | null };
-
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+export type ConsumedEvent = { kind: "tenant_created"; notice: TenantCreatedNotice } | IgnoredEvent;
 
 /**
- * Reads a parsed TenantCreated message. Unknown fields are ignored; a breaking change arrives as a new type and is
- * ignored as well. The tenant comes from "tenantid", never from the data alone; a data.tenantId that disagrees with it
- * makes the event untrustworthy.
+ * Reads a parsed TenantCreated message. A breaking change arrives as a new type and is ignored like any unknown one;
+ * the data object is optional because the envelope already carries everything trading needs.
  */
 export function readTenantCreated(body: unknown): ConsumedEvent {
-  if (!isObject(body)) return { kind: "ignored", reason: "The message is not a JSON object", eventId: null };
-  const eventId = typeof body["id"] === "string" && UUID_PATTERN.test(body["id"]) ? body["id"] : null;
-  if (body["specversion"] !== "1.0") return { kind: "ignored", reason: "The message is not a CloudEvent 1.0", eventId };
-  if (body["type"] !== TENANT_CREATED_TYPE) return { kind: "ignored", reason: `Unknown event type ${String(body["type"])}`, eventId };
-  if (eventId === null) return { kind: "ignored", reason: "The event id is missing or not a UUID", eventId: null };
-  if (!isTenantId(body["tenantid"])) return { kind: "ignored", reason: "The tenantid attribute is missing or not a UUID", eventId };
-  const tenantId = body["tenantid"].toLowerCase();
-  const data = body["data"];
-  const dataTenant = isObject(data) ? data["tenantId"] : undefined;
-  if (dataTenant !== undefined && (typeof dataTenant !== "string" || dataTenant.toLowerCase() !== tenantId)) {
-    return { kind: "ignored", reason: "data.tenantId differs from the tenantid attribute", eventId };
-  }
-  const correlationId = typeof body["correlationid"] === "string" && body["correlationid"] !== "" ? body["correlationid"] : null;
-  return { kind: "tenant_created", notice: { eventId, eventType: TENANT_CREATED_TYPE, tenantId, correlationId } };
+  const read = readEnvelope(body, [TENANT_CREATED_TYPE], false);
+  return "kind" in read ? read : { kind: "tenant_created", notice: read.envelope };
 }

@@ -1,0 +1,217 @@
+import { expect } from "vitest";
+import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import type { MarketEventNotice, PaymentEventNotice } from "../../src/domain/consumed.js";
+import type { Outcome } from "../../src/domain/units.js";
+import { DebitWithdrawal } from "../../src/usecases/debit-withdrawal.js";
+import { FundMarket } from "../../src/usecases/fund-market.js";
+import { GrantCredits } from "../../src/usecases/grant-credits.js";
+import type { Actor, Store, TenantRepositories } from "../../src/usecases/ports.js";
+import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
+import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
+import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
+import { ReplayLedger } from "../../src/usecases/replay-ledger.js";
+import { CREATOR, MARKET_1, MARKET_2, RecordingLogger, SequentialIds, TENANT_A, TENANT_B, TRADER, TestClock, actor, closeTimeIn, serviceCaller } from "../support/fakes.js";
+
+// The use cases wired over a memory store, and the scenario helpers the use-case tests share.
+
+export { CREATOR, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER };
+
+/** One credit in microcredits. */
+export const CREDIT = 1_000_000;
+
+export interface CoreOptions {
+  /** Register tenants A and B up front (default). Without it a use case meets an unknown tenant. */
+  provision?: boolean;
+  /** The store registers an unknown tenant on first use, as a local run does. */
+  autoProvision?: boolean;
+}
+
+export async function createCore({ provision = true, autoProvision = false }: CoreOptions = {}) {
+  const clock = new TestClock();
+  const ids = new SequentialIds();
+  const logger = new RecordingLogger();
+  const store = new MemoryStore({ autoProvision });
+  if (provision) {
+    for (const tenantId of [TENANT_A, TENANT_B]) await store.repositories.tenants.provision(tenantId, clock.now());
+  }
+  const deps = { store, clock, ids, logger };
+  const useCases = {
+    provisionTenant: new ProvisionTenant(deps),
+    recordMarketEvent: new RecordMarketEvent(deps),
+    recordPaymentEvent: new RecordPaymentEvent(deps),
+    fundMarket: new FundMarket(deps),
+    debitWithdrawal: new DebitWithdrawal(deps),
+    grantCredits: new GrantCredits(deps),
+    replayLedger: new ReplayLedger(deps),
+  };
+  return { store, clock, ids, logger, deps, useCases };
+}
+
+export type Core = Awaited<ReturnType<typeof createCore>>;
+
+// --- Callers and credits ---
+
+export const trader = (userId = TRADER, tenantId = TENANT_A): Actor => actor(userId, "trader", tenantId);
+export const tenantAdmin = (userId = CREATOR, tenantId = TENANT_A): Actor => actor(userId, "tenant-admin", tenantId);
+
+/** Gives a user `credits` through GrantCredits, with a grant id of its own. */
+export async function grant(core: Core, userId: string, credits: number, tenantId = TENANT_A): Promise<void> {
+  const outcome = await core.useCases.grantCredits.execute({ tenantId, userId, amount: credits, grantId: `grant-${core.ids.newId()}`, reason: "test" });
+  expect(outcome).toBe("granted");
+}
+
+// --- Events of markets ---
+
+interface MarketEventOverrides {
+  marketId?: string;
+  tenantId?: string;
+  version?: number;
+}
+
+/** The envelope every consumed event of markets or payments shares; `type` is the event name. */
+function envelope(core: Core, source: "markets" | "payments", type: string, tenantId: string | undefined) {
+  return {
+    eventId: core.ids.newId(),
+    eventType: `si.chance.${source}.${type}.v1`,
+    tenantId: tenantId ?? TENANT_A,
+    correlationId: `corr-${source}`,
+  };
+}
+
+/** MarketOpened of markets: version 1, closing in 24 hours, unless told otherwise. */
+export function marketOpened(core: Core, overrides: MarketEventOverrides & { closeTime?: Date; creatorId?: string; question?: string } = {}): MarketEventNotice {
+  return {
+    ...envelope(core, "markets", "MarketOpened", overrides.tenantId),
+    kind: "market_opened",
+    facts: {
+      marketId: overrides.marketId ?? MARKET_1,
+      version: overrides.version ?? 1,
+      question: overrides.question ?? "Will the bridge open before 2027?",
+      closeTime: overrides.closeTime ?? closeTimeIn(core.clock, 24),
+      creatorId: overrides.creatorId ?? CREATOR,
+      startingPriceMicro: 400_000,
+      openedAt: core.clock.now(),
+    },
+    fundingAmount: 1000,
+  };
+}
+
+/** MarketClosed of markets: version 2. */
+export function marketClosed(core: Core, overrides: MarketEventOverrides = {}): MarketEventNotice {
+  const { marketId = MARKET_1, version = 2 } = overrides;
+  return {
+    ...envelope(core, "markets", "MarketClosed", overrides.tenantId),
+    kind: "market_closed",
+    facts: { marketId, version, closedAt: core.clock.now() },
+    closedBy: CREATOR,
+  };
+}
+
+/** MarketResolved of markets: version 3. */
+export function marketResolved(core: Core, outcome: Outcome, overrides: MarketEventOverrides & { creatorId?: string } = {}): MarketEventNotice {
+  const { marketId = MARKET_1, version = 3, creatorId = CREATOR } = overrides;
+  return {
+    ...envelope(core, "markets", "MarketResolved", overrides.tenantId),
+    kind: "market_resolved",
+    facts: { marketId, version, outcome, creatorId, resolvedAt: core.clock.now() },
+    resolvedBy: CREATOR,
+  };
+}
+
+/** The input of FundMarket from markets; the key is the market id unless told otherwise (also to leave it out). */
+export function fundInput(marketId = MARKET_1, amount = 1000, overrides: { tenantId?: string; creatorId?: string; idempotencyKey?: string | undefined } = {}) {
+  const idempotencyKey = "idempotencyKey" in overrides ? overrides.idempotencyKey : marketId;
+  return {
+    caller: serviceCaller("markets"),
+    idempotencyKey,
+    marketId,
+    amount,
+    tenantId: overrides.tenantId ?? TENANT_A,
+    creatorId: overrides.creatorId ?? CREATOR,
+  };
+}
+
+// --- Events of payments ---
+
+/** DepositSucceeded of payments, with fresh event and deposit ids unless given. */
+export function depositSucceeded(core: Core, userId: string, amount: number, overrides: { depositId?: string; tenantId?: string } = {}): PaymentEventNotice {
+  return {
+    ...envelope(core, "payments", "DepositSucceeded", overrides.tenantId),
+    kind: "deposit_succeeded",
+    depositId: overrides.depositId ?? core.ids.newId(),
+    userId,
+    amount,
+  };
+}
+
+/** WithdrawalFailed of payments for a withdrawal. */
+export function withdrawalFailed(core: Core, withdrawalId: string, userId: string, amount: number, overrides: { tenantId?: string } = {}): PaymentEventNotice {
+  return {
+    ...envelope(core, "payments", "WithdrawalFailed", overrides.tenantId),
+    kind: "withdrawal_failed",
+    withdrawalId,
+    userId,
+    amount,
+    reason: "payout_failed",
+  };
+}
+
+// --- Looking at the store ---
+
+/** The accounts a tenant holds, as the store has them right now. */
+export function accountsOf(core: Core, tenantId = TENANT_A) {
+  const tenantData = core.store.snapshot().tenantData[tenantId];
+  return tenantData?.accounts ?? [];
+}
+
+export function balanceOf(core: Core, userId: string, tenantId = TENANT_A): number {
+  const account = accountsOf(core, tenantId).find((candidate) => candidate.streamId === `account:${userId}`);
+  return account?.balanceMicro ?? 0;
+}
+
+/**
+ * Everything a tenant's system is worth in microcredits: all balances, bot accounts included, plus the pairs in
+ * existence. A pair (one YES and one NO microshare) is worth one microcredit, so the YES holdings of a market are the
+ * worth of its shares and must equal its NO holdings. Trades and settlement leave the total as it is; only grants,
+ * deposits and debits change it, by exactly their amount.
+ */
+export function systemValue(core: Core, tenantId = TENANT_A): number {
+  const accounts = accountsOf(core, tenantId);
+  const holdings = accounts.flatMap((account) => Object.entries(account.positions));
+  const sharesBy = (side: "yesMicro" | "noMicro") => {
+    const perMarket: Record<string, number> = {};
+    for (const [marketId, holding] of holdings) perMarket[marketId] = (perMarket[marketId] ?? 0) + holding[side];
+    return perMarket;
+  };
+  const yes = sharesBy("yesMicro");
+  expect(yes).toEqual(sharesBy("noMicro"));
+  const cash = accounts.reduce((sum, account) => sum + account.balanceMicro, 0);
+  return cash + Object.values(yes).reduce((sum, shares) => sum + shares, 0);
+}
+
+/** The stored projections equal the replay of the ledger (DM-07). */
+export async function expectReplayEqual(core: Core, tenantId = TENANT_A): Promise<void> {
+  const { differences } = await core.useCases.replayLedger.execute({ tenantId, rebuild: false });
+  expect(differences).toEqual([]);
+}
+
+// --- A concurrent writer ---
+
+/** A store whose tenant repositories are wrapped on every transaction, to play a concurrent writer between steps. */
+export function wrapRepositories(store: Store, wrap: (repositories: TenantRepositories) => TenantRepositories): Store {
+  const wrapTenant = (tenant: Awaited<ReturnType<Store["ensureTenant"]>>) => ({
+    tenantId: tenant.tenantId,
+    repositories: tenant.repositories,
+    transaction: <T>(body: (repositories: TenantRepositories) => Promise<T>) => tenant.transaction((repositories) => body(wrap(repositories))),
+  });
+  return {
+    repositories: store.repositories,
+    transaction: (body) => store.transaction(body),
+    ping: () => store.ping(),
+    ensureTenant: async (tenantId, when) => wrapTenant(await store.ensureTenant(tenantId, when)),
+    forTenant: async (tenantId) => {
+      const tenant = await store.forTenant(tenantId);
+      return tenant === null ? null : wrapTenant(tenant);
+    },
+  };
+}

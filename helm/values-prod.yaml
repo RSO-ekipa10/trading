@@ -1,12 +1,8 @@
-# Prod overrides. The pipeline sets the image values.
+# Prod overrides on top of values.yaml (same resources); the pipeline sets the image values.
 replicaCount: 1
 
 env:
   APP_ENV: production
-
-resources:
-  requests:
-    cpu: 50m
-    memory: 96Mi
-  limits:
-    memory: 256Mi
+  # The issuer is the identity provider's public address, known only to the pipeline, which passes env.AUTH_ISSUER with
+  # the host. Empty here, so a deploy without it stops at the start of the service.
+  AUTH_ISSUER: ""

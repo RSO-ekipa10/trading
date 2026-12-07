@@ -2,6 +2,7 @@ import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createLogger } from "../../src/logger.js";
+import { Conflict } from "../../src/usecases/errors.js";
 import { createBaseApp } from "../../src/web/context.js";
 import { HttpError } from "../../src/web/problems.js";
 import { answerOf } from "../support/harness.js";
@@ -23,6 +24,14 @@ beforeAll(async () => {
   app.get("/v1/limit", { schema: { querystring: { type: "object", properties: { limit: { type: "integer" } } } } }, (request) => request.query);
   app.get("/v1/refused", () => {
     throw new HttpError(429, "slow_down", "Try later", { "retry-after": "7" });
+  });
+  app.get("/v1/conflict", () => {
+    throw new Conflict("market_busy", "The market is busy", {
+      retryAt: new Date("2026-12-01T10:00:00.000Z"),
+      window: { from: new Date("2026-12-01T09:00:00.000Z"), steps: [1, 2], note: null },
+      status: 418,
+      code: "overwritten",
+    });
   });
   app.get("/v1/broken", () => {
     throw new Error("password is hunter2");
@@ -61,6 +70,18 @@ describe("createBaseApp", () => {
     expect(answer.body).toMatchObject({ status: 429, code: "slow_down", detail: "Try later", type: "urn:chance:problem:slow-down" });
   });
 
+  it("adds the details of a use-case error as extension members, dates as text, and keeps the fixed members", async () => {
+    const answer = await get("/v1/conflict");
+    expect(answer.status).toBe(409);
+    expect(answer.body).toMatchObject({
+      status: 409,
+      code: "market_busy",
+      detail: "The market is busy",
+      retryAt: "2026-12-01T10:00:00.000Z",
+      window: { from: "2026-12-01T09:00:00.000Z", steps: [1, 2], note: null },
+    });
+  });
+
   it("never leaks an unexpected error: 500 with a fixed text, and the cause in the log", async () => {
     const answer = await get("/v1/broken");
     expect(answer.status).toBe(500);
@@ -83,7 +104,8 @@ describe("createBaseApp", () => {
     expect((await post("/v1/amount", '{"amount": 25}')).body).toEqual({ amount: 25 });
     const refused = await post("/v1/amount", '{"amount": "25"}');
     expect(refused.status).toBe(400);
-    expect(refused.body).toMatchObject({ code: "bad_request" });
+    expect(refused.body).toMatchObject({ code: "validation_failed" });
+    expect(refused.body?.["errors"]).toEqual([{ field: "amount", message: "must be integer" }]);
   });
 
   it("takes an empty body with a JSON content type as no body, and still refuses it where a body is required", async () => {

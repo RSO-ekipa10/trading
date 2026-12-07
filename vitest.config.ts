@@ -1,22 +1,22 @@
 import { defineConfig } from "vitest/config";
 
-// Unit tests need no network. One worker, one file at a time, keeps a laptop quiet.
 export default defineConfig({
   test: {
+    // Unit tests only, no network. A single worker running one file at a time keeps a laptop quiet.
     include: ["tests/**/*.test.ts"],
     exclude: ["tests/integration/**", "node_modules/**"],
-    maxWorkers: 1,
     fileParallelism: false,
-    reporters: ["default", "junit"],
+    maxWorkers: 1,
     outputFile: { junit: "reports/junit.xml" },
+    reporters: ["default", "junit"],
     coverage: {
       provider: "v8",
-      include: ["src/**/*.ts"],
-      // The composition root only wires things together; the tests build the applications themselves.
-      exclude: ["src/main.ts"],
-      reporter: ["text", "lcov", "json-summary"],
       reportsDirectory: "coverage",
-      thresholds: { lines: 80, functions: 80, statements: 80 },
+      reporter: ["text", "lcov", "json-summary"],
+      include: ["src/**/*.ts"],
+      // main.ts only wires things together and the tests build the applications themselves; ports.ts holds interfaces.
+      exclude: ["src/main.ts", "src/usecases/ports.ts"],
+      thresholds: { statements: 80, functions: 80, lines: 80 },
     },
   },
 });

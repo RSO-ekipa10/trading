@@ -1,18 +1,18 @@
-// Type check of source, tests and tool configuration; nothing is emitted. The build compiles src/ only (tsconfig.build.json).
+// Type-checks source, tests and tool configuration without emitting anything; tsconfig.build.json compiles src/ only.
 {
   "compilerOptions": {
+    "noEmit": true,
     "target": "ES2023",
     "lib": ["ES2023"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "types": ["node"],
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
-    "noFallthroughCasesInSwitch": true,
-    "verbatimModuleSyntax": true,
-    "skipLibCheck": true,
-    "noEmit": true
+    "noFallthroughCasesInSwitch": true
   },
   "include": ["src", "tests", "vitest.config.ts"]
 }
