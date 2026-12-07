@@ -1,5 +1,5 @@
-import type { JWTVerifyGetKey } from "jose";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { JWTPayload, JWTVerifyGetKey } from "jose";
+import type { FastifyRequest } from "fastify";
 import type { ServiceCaller, ServiceClient } from "../usecases/ports.js";
 import { bearerTokenVerifier, readPath, unauthorized } from "./auth.js";
 import type { RequestHook } from "./auth.js";
@@ -34,38 +34,45 @@ declare module "fastify" {
   }
 }
 
-/** onRequest hook of the internal port: checks the token and records which service is calling. */
-export function authenticateService(options: ServiceAuthOptions): RequestHook {
-  const verify = bearerTokenVerifier({ issuer: options.issuer, audience: options.audience, getKey: options.jwks });
-  const services = Object.entries(options.clients) as Array<[ServiceClient, string]>;
+/** The client id a token carries in the configured claim, or null when the claim is missing or not text. */
+function clientIdOf(claims: JWTPayload, claimPath: string): string | null {
+  const claim = readPath(claims, claimPath);
+  return typeof claim === "string" && claim !== "" ? claim : null;
+}
 
-  return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const claims = await verify(request.headers.authorization, request.log);
-    const claim = readPath(claims, options.clientClaim);
-    const clientId = typeof claim === "string" && claim !== "" ? claim : null;
-    const client = services.find(([, id]) => id === clientId)?.[0] ?? null;
+/** onRequest hook of the internal port: checks the token and notes which service is calling. */
+export function authenticateService(options: ServiceAuthOptions): RequestHook {
+  const verifyToken = bearerTokenVerifier({ issuer: options.issuer, audience: options.audience, getKey: options.jwks });
+  const serviceByClientId = new Map<string, ServiceClient>();
+  for (const [service, clientId] of Object.entries(options.clients) as Array<[ServiceClient, string]>) serviceByClientId.set(clientId, service);
+
+  return async (request, reply) => {
+    const claims = await verifyToken(request.headers.authorization, request.log);
+    const clientId = clientIdOf(claims, options.clientClaim);
+    const client = clientId === null ? null : (serviceByClientId.get(clientId) ?? null);
     request.service = { clientId, client };
-    // A client id is a public name; it tells the callers apart in the log.
+    // A client id is a public name, so it may appear in the log to tell the callers apart.
     request.log = reply.log = request.log.child({ client: clientId });
   };
 }
 
-function identityOf(request: FastifyRequest): CallingService {
-  if (!request.service) throw unauthorized("A bearer token is required", "Bearer");
-  return request.service;
+function callerOf(request: FastifyRequest): CallingService {
+  if (request.service) return request.service;
+  throw unauthorized("A bearer token is required", "Bearer");
 }
 
-/** preValidation hook: only this service may call, so any other client or a user's token gets 403 before validation. */
+/** preValidation hook for the one service an endpoint admits: any other client, or a user's token, is a 403 before validation. */
 export function requireClient(client: ServiceClient): RequestHook {
   return async (request) => {
     await Promise.resolve();
-    if (identityOf(request).client !== client) throw new HttpError(403, "forbidden", "The token belongs to another client than this endpoint admits");
+    if (callerOf(request).client === client) return;
+    throw new HttpError(403, "forbidden", "The token belongs to another client than this endpoint admits");
   };
 }
 
-/** Who is calling a use case, with the ids that tie the events it writes to this request. */
+/** The caller of a use case, with the ids that tie the events it writes to this request. */
 export function serviceCallerOf(request: FastifyRequest): ServiceCaller {
-  const { client } = identityOf(request);
+  const { client } = callerOf(request);
   if (client === null) throw new HttpError(403, "forbidden", "The token does not belong to a known service");
   return { client, correlationId: request.correlationId, causationId: request.id };
 }
