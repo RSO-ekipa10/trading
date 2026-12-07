@@ -2,71 +2,71 @@ import { DomainError } from "./errors.js";
 import type { SettlementSummary } from "./settlement.js";
 import type { Outcome } from "./units.js";
 
-// trading's local copy of a market (EP-2, DM-12): status and close time to accept or refuse orders without calling
-// markets, the question for the portfolio, the starting price and funding for the market maker, and the market's trade
-// sequence. It is written by the funding call and by markets' lifecycle events, guarded by markets' version (DM-04): an
-// event changes the status only when its version is higher than the stored one, so a late or repeated event never rolls
-// the market back. Both orders of arrival work: funding first ("funded", version 0), or MarketOpened first.
-// markets' lifecycle only moves forward and ends at resolved (DM-19), so the copy does too: an event never moves it to an
-// earlier status whatever its version, and a resolved copy is final, its outcome the one the ledger settled. An event
-// that breaks this (a markets defect or a manual republish) is stale.
+// trading's own copy of a market (EP-2, DM-12). It holds what trading needs without calling markets: status and close
+// time to accept or refuse orders, the question for the portfolio, the starting price and funding for the market
+// maker, and the market's trade sequence. The funding call and markets' lifecycle events write it, guarded by markets'
+// version (DM-04): an event changes the status only with a version above the stored one, so a late or repeated event
+// never rolls the market back. Either order of arrival works: funding first ("funded", version 0), or MarketOpened first.
+// markets' lifecycle only moves forward and ends at resolved (DM-19), and so does the copy: an event never moves it to
+// an earlier status whatever its version, and a resolved copy is final, with the outcome the ledger settled. An event
+// that breaks this (a markets defect or a manual republish) counts as stale.
 
+/** In lifecycle order; a status is "later" than the ones before it. */
 export const MARKET_STATUSES = ["funded", "open", "closed", "resolved"] as const;
 export type MarketStatus = (typeof MARKET_STATUSES)[number];
 
-/** The order of the statuses (MARKET_STATUSES lists them in it). */
-const STAGE: Record<MarketStatus, number> = { funded: 0, open: 1, closed: 2, resolved: 3 };
+const stageOf = (status: MarketStatus): number => MARKET_STATUSES.indexOf(status);
 
 export interface MarketState {
-  marketId: string;
+  updatedAt: Date;
+  settledAt: Date | null;
+  resolvedAt: Date | null;
+  closedAt: Date | null;
+  openedAt: Date | null;
+  fundedAt: Date | null;
+  returnedMicro: number | null;
+  payoutTotalMicro: number | null;
+  /** Null until the funding call. */
+  fundingMicro: number | null;
+  /** From the funding call, MarketOpened or MarketResolved; null only for a market trading first saw as closed. */
+  creatorId: string | null;
+  startingPriceMicro: number | null;
+  closeTime: Date | null;
+  /** From MarketOpened; null until it arrives. */
+  question: string | null;
+  /** +1 for every trade; it orders the trades of a market (ADR-041). */
+  tradeSequence: number;
+  /** Set exactly when the market is resolved. */
+  outcome: Outcome | null;
   /** markets' version of the last lifecycle event applied; 0 while only the funding call is known. */
   version: number;
   /** "funded": the funding call arrived, MarketOpened not yet. */
   status: MarketStatus;
-  /** From MarketOpened; null until it arrives. */
-  question: string | null;
-  closeTime: Date | null;
-  startingPriceMicro: number | null;
-  /** From the funding call, MarketOpened or MarketResolved; null only for a market trading first saw as closed. */
-  creatorId: string | null;
-  /** Null until the funding call. */
-  fundingMicro: number | null;
-  /** Set exactly when the market is resolved. */
-  outcome: Outcome | null;
-  /** +1 for every trade; it orders the trades of a market (ADR-041). */
-  tradeSequence: number;
-  fundedAt: Date | null;
-  openedAt: Date | null;
-  closedAt: Date | null;
-  resolvedAt: Date | null;
-  settledAt: Date | null;
-  payoutTotalMicro: number | null;
-  returnedMicro: number | null;
-  updatedAt: Date;
+  marketId: string;
 }
 
 export interface OpenedFacts {
-  marketId: string;
-  version: number;
-  question: string;
-  closeTime: Date;
-  startingPriceMicro: number;
-  creatorId: string;
   openedAt: Date;
+  startingPriceMicro: number;
+  closeTime: Date;
+  creatorId: string;
+  question: string;
+  version: number;
+  marketId: string;
 }
 
 export interface ClosedFacts {
-  marketId: string;
-  version: number;
   closedAt: Date;
+  version: number;
+  marketId: string;
 }
 
 export interface ResolvedFacts {
-  marketId: string;
-  version: number;
-  outcome: Outcome;
   resolvedAt: Date;
   creatorId: string;
+  outcome: Outcome;
+  version: number;
+  marketId: string;
 }
 
 /** "applied": status and version moved; "filled": only missing static fields of a late event; "stale": nothing. */
@@ -77,32 +77,32 @@ export interface Applied {
   kind: ApplyKind;
 }
 
-function blank(marketId: string, now: Date): MarketState {
-  return {
-    marketId,
-    version: 0,
-    status: "funded",
-    question: null,
-    closeTime: null,
-    startingPriceMicro: null,
-    creatorId: null,
-    fundingMicro: null,
-    outcome: null,
-    tradeSequence: 0,
-    fundedAt: null,
-    openedAt: null,
-    closedAt: null,
-    resolvedAt: null,
-    settledAt: null,
-    payoutTotalMicro: null,
-    returnedMicro: null,
-    updatedAt: now,
-  };
-}
+const emptyCopy = (marketId: string, now: Date): MarketState => ({
+  updatedAt: now,
+  settledAt: null,
+  resolvedAt: null,
+  closedAt: null,
+  openedAt: null,
+  fundedAt: null,
+  returnedMicro: null,
+  payoutTotalMicro: null,
+  fundingMicro: null,
+  creatorId: null,
+  startingPriceMicro: null,
+  closeTime: null,
+  question: null,
+  tradeSequence: 0,
+  outcome: null,
+  version: 0,
+  status: "funded",
+  marketId,
+});
+
+// Funding
 
 /** The copy the funding call creates when no lifecycle event has arrived yet. */
 export function newFundedMarket(marketId: string, creatorId: string, fundingMicro: number, now: Date): MarketState {
-  return { ...blank(marketId, now), creatorId, fundingMicro, fundedAt: now };
+  return { ...emptyCopy(marketId, now), creatorId, fundingMicro, fundedAt: now };
 }
 
 /**
@@ -110,114 +110,109 @@ export function newFundedMarket(marketId: string, creatorId: string, fundingMicr
  * funded any more (market_closed); a funded one is a programming error (repeats are answered from the idempotency key).
  */
 export function recordFunding(state: MarketState, creatorId: string, fundingMicro: number, now: Date): MarketState {
-  if (state.status === "closed" || state.status === "resolved") throw new DomainError("market_closed", `The market is ${state.status}`, "marketId");
+  if (stageOf(state.status) >= stageOf("closed")) throw new DomainError("market_closed", `The market is ${state.status}`, "marketId");
   if (state.fundingMicro !== null) throw new DomainError("invariant_violated", `The market ${state.marketId} is funded already`);
   return { ...state, creatorId: state.creatorId ?? creatorId, fundingMicro, fundedAt: now, updatedAt: now };
 }
 
-/** Static fields a late MarketOpened may still fill in; it never changes the status or the version. */
-function fillStatic(state: MarketState, facts: OpenedFacts, now: Date): Applied {
-  const filled: MarketState = {
-    ...state,
-    question: state.question ?? facts.question,
-    closeTime: state.closeTime ?? facts.closeTime,
-    startingPriceMicro: state.startingPriceMicro ?? facts.startingPriceMicro,
-    creatorId: state.creatorId ?? facts.creatorId,
-    openedAt: state.openedAt ?? facts.openedAt,
-  };
-  const changed =
-    filled.question !== state.question ||
-    filled.closeTime !== state.closeTime ||
-    filled.startingPriceMicro !== state.startingPriceMicro ||
-    filled.creatorId !== state.creatorId ||
-    filled.openedAt !== state.openedAt;
-  return changed ? { state: { ...filled, updatedAt: now }, kind: "filled" } : { state, kind: "stale" };
-}
+// Lifecycle events
 
 /**
- * Whether an event that leads to `to` with markets' `version` moves the stored copy: only with a higher version, never
- * to an earlier status, and never once the copy is resolved (a later MarketResolved would change the settled outcome).
+ * Whether an event that leads to `target` with markets' `version` moves the stored copy: only with a higher version,
+ * never to an earlier status, and never once the copy is resolved (a later MarketResolved would change the outcome that
+ * was settled).
  */
-function moves(state: MarketState, version: number, to: MarketStatus): boolean {
-  return version > state.version && state.status !== "resolved" && STAGE[to] >= STAGE[state.status];
+function movesTo(state: MarketState, version: number, target: MarketStatus): boolean {
+  if (state.status === "resolved" || version <= state.version) return false;
+  return stageOf(target) >= stageOf(state.status);
+}
+
+/** Moves the copy (a new one when there is none) to `target`, or reports the event as stale. `fields` adds what the event brings. */
+function advance(
+  current: MarketState | null,
+  event: { marketId: string; version: number },
+  target: MarketStatus,
+  now: Date,
+  fields: (base: MarketState) => Partial<MarketState>,
+): Applied {
+  if (current !== null && !movesTo(current, event.version, target)) return { state: current, kind: "stale" };
+  const base = current ?? emptyCopy(event.marketId, now);
+  return { kind: "applied", state: { ...base, ...fields(base), status: target, version: event.version, updatedAt: now } };
+}
+
+const STATIC_FIELDS = ["question", "closeTime", "startingPriceMicro", "creatorId", "openedAt"] as const;
+
+/** A MarketOpened that does not move the copy may still fill static fields that are empty; status and version stay. */
+function fillGaps(state: MarketState, facts: OpenedFacts, now: Date): Applied {
+  const gaps = STATIC_FIELDS.filter((field) => state[field] === null);
+  if (gaps.length === 0) return { state, kind: "stale" };
+  const fill = Object.fromEntries(gaps.map((field) => [field, facts[field]]));
+  return { state: { ...state, ...fill, updatedAt: now }, kind: "filled" };
 }
 
 export function applyOpened(state: MarketState | null, facts: OpenedFacts, now: Date): Applied {
-  if (state !== null && !moves(state, facts.version, "open")) return fillStatic(state, facts, now);
-  const current = state ?? blank(facts.marketId, now);
-  return {
-    kind: "applied",
-    state: {
-      ...current,
-      version: facts.version,
-      status: "open",
-      question: facts.question,
-      closeTime: facts.closeTime,
-      startingPriceMicro: facts.startingPriceMicro,
-      creatorId: current.creatorId ?? facts.creatorId,
-      openedAt: facts.openedAt,
-      updatedAt: now,
-    },
-  };
+  const result = advance(state, facts, "open", now, (base) => ({
+    question: facts.question,
+    closeTime: facts.closeTime,
+    startingPriceMicro: facts.startingPriceMicro,
+    openedAt: facts.openedAt,
+    creatorId: base.creatorId ?? facts.creatorId,
+  }));
+  return result.kind === "stale" ? fillGaps(result.state, facts, now) : result;
 }
 
 export function applyClosed(state: MarketState | null, facts: ClosedFacts, now: Date): Applied {
-  if (state !== null && !moves(state, facts.version, "closed")) return { state, kind: "stale" };
-  const current = state ?? blank(facts.marketId, now);
-  return { kind: "applied", state: { ...current, version: facts.version, status: "closed", closedAt: facts.closedAt, updatedAt: now } };
+  return advance(state, facts, "closed", now, () => ({ closedAt: facts.closedAt }));
 }
 
 export function applyResolved(state: MarketState | null, facts: ResolvedFacts, now: Date): Applied {
-  if (state !== null && !moves(state, facts.version, "resolved")) return { state, kind: "stale" };
-  const current = state ?? blank(facts.marketId, now);
-  return {
-    kind: "applied",
-    state: {
-      ...current,
-      version: facts.version,
-      status: "resolved",
-      outcome: facts.outcome,
-      creatorId: current.creatorId ?? facts.creatorId,
-      resolvedAt: facts.resolvedAt,
-      updatedAt: now,
-    },
-  };
+  return advance(state, facts, "resolved", now, (base) => ({
+    outcome: facts.outcome,
+    resolvedAt: facts.resolvedAt,
+    creatorId: base.creatorId ?? facts.creatorId,
+  }));
 }
 
-/**
- * Why the market takes no orders and no new offers now, or null when it does: it must be open (MarketOpened processed,
- * MarketClosed not yet), funded, and before its stored close time.
- */
-export function tradingRefusal(state: MarketState, now: Date): string | null {
-  if (state.status !== "open") return `The market is ${state.status === "funded" ? "not open yet" : state.status}`;
+// Orders and offers
+
+/** The refusal shared by orders and offers: no funding yet, or the stored close time has passed. */
+function fundingOrTimeRefusal(state: MarketState, now: Date): string | null {
   if (state.fundingMicro === null) return "The market is not funded yet";
-  if (state.closeTime !== null && now.getTime() >= state.closeTime.getTime()) return "The market is past its close time";
+  if (state.closeTime !== null && now >= state.closeTime) return "The market is past its close time";
   return null;
 }
 
-export function assertTradable(state: MarketState, now: Date): void {
-  const reason = tradingRefusal(state, now);
-  if (reason !== null) throw new DomainError("market_not_open", reason, "marketId", { status: state.status });
+/**
+ * Why the market takes no orders now, or null when it does: it must be open (MarketOpened processed, MarketClosed not
+ * yet), funded, and before its stored close time.
+ */
+export function tradingRefusal(state: MarketState, now: Date): string | null {
+  if (state.status === "funded") return "The market is not open yet";
+  if (state.status !== "open") return `The market is ${state.status}`;
+  return fundingOrTimeRefusal(state, now);
 }
 
 /**
  * Why the bot may not place offers now, or null when it may (PUT bot-orders, ADR-041). Wider than tradingRefusal: a
  * "funded" copy takes offers too. markets funds a market before it publishes MarketOpened (DM-19), so the market maker,
- * reacting to its own copy of MarketOpened, may arrive before trading has processed it; its offers then rest until the
- * market opens, and orders still wait for "open". Never on a closed or resolved market, an unfunded one, or after the
- * stored close time.
+ * reacting to its own copy of MarketOpened, can get here before trading has processed it; its offers then rest until
+ * the market opens, and orders still wait for "open". Never on a closed or resolved market, an unfunded one, or after
+ * the stored close time.
  */
 export function offerRefusal(state: MarketState, now: Date): string | null {
-  if (state.status === "closed" || state.status === "resolved") return `The market is ${state.status}`;
-  if (state.fundingMicro === null) return "The market is not funded yet";
-  if (state.closeTime !== null && now.getTime() >= state.closeTime.getTime()) return "The market is past its close time";
-  return null;
+  if (stageOf(state.status) >= stageOf("closed")) return `The market is ${state.status}`;
+  return fundingOrTimeRefusal(state, now);
 }
 
-export function assertOffersAccepted(state: MarketState, now: Date): void {
-  const reason = offerRefusal(state, now);
+function refuseWith(state: MarketState, reason: string | null): void {
   if (reason !== null) throw new DomainError("market_not_open", reason, "marketId", { status: state.status });
 }
+
+export const assertTradable = (state: MarketState, now: Date): void => refuseWith(state, tradingRefusal(state, now));
+
+export const assertOffersAccepted = (state: MarketState, now: Date): void => refuseWith(state, offerRefusal(state, now));
+
+// Trades and settlement
 
 /** The copy after one more trade. */
 export function withTrade(state: MarketState, now: Date): MarketState {
@@ -225,11 +220,10 @@ export function withTrade(state: MarketState, now: Date): MarketState {
 }
 
 /** A resolved market that has not been settled yet. */
-export function needsSettlement(state: MarketState): boolean {
-  return state.status === "resolved" && state.settledAt === null;
-}
+export const needsSettlement = (state: MarketState): boolean => state.status === "resolved" && state.settledAt === null;
 
 export function markSettled(state: MarketState, summary: SettlementSummary, now: Date): MarketState {
   if (!needsSettlement(state)) throw new DomainError("invariant_violated", `The market ${state.marketId} is not waiting for settlement`);
-  return { ...state, settledAt: now, payoutTotalMicro: summary.payoutTotalMicro, returnedMicro: summary.returnedToCreatorMicro, updatedAt: now };
+  const { payoutTotalMicro, returnedToCreatorMicro } = summary;
+  return { ...state, settledAt: now, payoutTotalMicro, returnedMicro: returnedToCreatorMicro, updatedAt: now };
 }
