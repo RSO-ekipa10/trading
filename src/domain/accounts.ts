@@ -3,11 +3,11 @@ import { evolveAll } from "./ledger.js";
 import type { AccountState, LedgerEvent } from "./ledger.js";
 import { creditsToMicro, wholeCredits } from "./units.js";
 
-// The decide side of the ledger for credit movements (DM-07): each function takes the current state of the streams it
-// touches and returns the events to append, with the expected version of each stream and the state after them. It
-// never writes anything; the caller appends the events and saves the projection in one transaction.
+// The decide side of the ledger for credit movements (DM-07). A decision looks at the streams it touches and says what
+// to append (events, the version they extend) and what the stream looks like afterwards. Nothing is written here: the
+// caller appends the events and saves the projection in one transaction.
 
-/** Events for one stream: append them with `expectedVersion`, then save `next` as the projection. */
+/** Events for one stream: append them after `expectedVersion`, then save `next` as the projection. */
 export interface StreamDecision {
   streamId: string;
   expectedVersion: number;
@@ -16,47 +16,56 @@ export interface StreamDecision {
 }
 
 export function decision(state: AccountState, events: LedgerEvent[]): StreamDecision {
-  return { streamId: state.streamId, expectedVersion: state.version, events, next: evolveAll(state, events) };
+  const next = evolveAll(state, events);
+  return { streamId: state.streamId, expectedVersion: state.version, events, next };
 }
 
-function expectUser(state: AccountState): void {
-  if (state.kind !== "user") throw new DomainError("invariant_violated", `${state.streamId} is not a user account`);
+/** Credit movements belong to user accounts; a bot account only changes through funding and settlement. */
+function assertUserAccount(account: AccountState): void {
+  if (account.kind !== "user") throw new DomainError("invariant_violated", `${account.streamId} is not a user account`);
 }
 
-/** Test credits (seed data only). */
-export function decideGrant(account: AccountState, input: { grantId: string; credits: number; reason: string }): StreamDecision {
-  expectUser(account);
-  return decision(account, [{ type: "CreditsGranted", data: { grantId: input.grantId, amountMicro: creditsToMicro(input.credits), reason: input.reason } }]);
+function userDecision(account: AccountState, event: LedgerEvent): StreamDecision {
+  assertUserAccount(account);
+  return decision(account, [event]);
 }
 
-/** DepositSucceeded: credit the deposit's amount (FL-B). */
-export function decideDeposit(account: AccountState, input: { depositId: string; credits: number }): StreamDecision {
-  expectUser(account);
-  return decision(account, [{ type: "DepositCredited", data: { depositId: input.depositId, amountMicro: creditsToMicro(input.credits) } }]);
-}
-
-/** The whole credits a withdrawal may take now (the fraction of a credit stays in the balance). */
+/** The whole credits a withdrawal may take now; the fraction of a credit stays in the balance. */
 export function withdrawableCredits(account: AccountState): number {
   return wholeCredits(account.balanceMicro);
 }
 
-/** The debit of a withdrawal (FL-C): whole credits only; too few credits is insufficient_credits. */
+/** Throws insufficient_credits, with the withdrawable amount as detail, when the account holds less than `needed`. */
+function requireBalance(account: AccountState, neededMicro: number, message: string): void {
+  if (account.balanceMicro >= neededMicro) return;
+  throw new DomainError("insufficient_credits", message, "amount", { withdrawableCredits: withdrawableCredits(account) });
+}
+
+/** Test credits (seed data only). */
+export function decideGrant(account: AccountState, input: { grantId: string; credits: number; reason: string }): StreamDecision {
+  const { grantId, credits, reason } = input;
+  return userDecision(account, { type: "CreditsGranted", data: { grantId, amountMicro: creditsToMicro(credits), reason } });
+}
+
+/** A successful deposit (FL-B) credits exactly its amount. */
+export function decideDeposit(account: AccountState, input: { depositId: string; credits: number }): StreamDecision {
+  return userDecision(account, { type: "DepositCredited", data: { depositId: input.depositId, amountMicro: creditsToMicro(input.credits) } });
+}
+
+/** A withdrawal (FL-C) debits whole credits; a balance below the amount is insufficient_credits. */
 export function decideDebit(account: AccountState, input: { withdrawalId: string; credits: number }): StreamDecision {
-  expectUser(account);
+  assertUserAccount(account);
   const amountMicro = creditsToMicro(input.credits);
-  if (account.balanceMicro < amountMicro) {
-    throw new DomainError("insufficient_credits", "The balance is lower than the amount", "amount", { withdrawableCredits: withdrawableCredits(account) });
-  }
+  requireBalance(account, amountMicro, "The balance is lower than the amount");
   return decision(account, [{ type: "WithdrawalDebited", data: { withdrawalId: input.withdrawalId, amountMicro } }]);
 }
 
 /**
- * The refund of a failed withdrawal (FL-C): exactly what the debit took, whatever the consumed event says, so a refund
- * can never create credits. `debitedMicro` comes from the WithdrawalDebited event of the same withdrawal.
+ * The refund of a failed withdrawal (FL-C) returns exactly what the debit took, whatever the consumed event says, so a
+ * refund can never create credits. `debitedMicro` is read from the WithdrawalDebited event of the same withdrawal.
  */
 export function decideRefund(account: AccountState, input: { withdrawalId: string; debitedMicro: number }): StreamDecision {
-  expectUser(account);
-  return decision(account, [{ type: "WithdrawalRefunded", data: { withdrawalId: input.withdrawalId, amountMicro: input.debitedMicro } }]);
+  return userDecision(account, { type: "WithdrawalRefunded", data: { withdrawalId: input.withdrawalId, amountMicro: input.debitedMicro } });
 }
 
 export interface FundingDecision {
@@ -66,20 +75,22 @@ export interface FundingDecision {
 }
 
 /**
- * Funding a market (FL-A, ADR-013): the creator's credits become pairs in the market's bot account, 1 microcredit per
- * pair (amountMicro YES plus amountMicro NO microshares). Too few credits is insufficient_credits; nothing changes.
+ * Funding a market (FL-A, ADR-013) turns the creator's credits into pairs held by the market's bot account, one
+ * microcredit per pair (amountMicro YES plus amountMicro NO microshares). A balance below the funding is
+ * insufficient_credits and nothing changes.
  */
 export function decideFunding(creator: AccountState, bot: AccountState, input: { marketId: string; creatorId: string; credits: number }): FundingDecision {
-  expectUser(creator);
-  if (bot.kind !== "bot" || bot.marketId !== input.marketId) throw new DomainError("invariant_violated", `${bot.streamId} is not the bot account of ${input.marketId}`);
-  if (bot.version !== 0) throw new DomainError("invariant_violated", `The bot account of ${input.marketId} is funded already`);
-  const amountMicro = creditsToMicro(input.credits);
-  if (creator.balanceMicro < amountMicro) {
-    throw new DomainError("insufficient_credits", "The creator's balance is lower than the funding", "amount", { withdrawableCredits: withdrawableCredits(creator) });
+  const { marketId, creatorId } = input;
+  assertUserAccount(creator);
+  if (bot.kind !== "bot" || bot.marketId !== marketId) {
+    throw new DomainError("invariant_violated", `${bot.streamId} is not the bot account of ${marketId}`);
   }
+  if (bot.version > 0) throw new DomainError("invariant_violated", `The bot account of ${marketId} is funded already`);
+  const amountMicro = creditsToMicro(input.credits);
+  requireBalance(creator, amountMicro, "The creator's balance is lower than the funding");
   return {
-    creator: decision(creator, [{ type: "MarketFundingPaid", data: { marketId: input.marketId, amountMicro } }]),
-    bot: decision(bot, [{ type: "BotFunded", data: { marketId: input.marketId, creatorId: input.creatorId, amountMicro } }]),
+    creator: decision(creator, [{ type: "MarketFundingPaid", data: { marketId, amountMicro } }]),
+    bot: decision(bot, [{ type: "BotFunded", data: { marketId, creatorId, amountMicro } }]),
     amountMicro,
   };
 }
