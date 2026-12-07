@@ -1,4 +1,6 @@
 {{- include "trading.checkClientIds" . -}}
+{{- /* The ports come from the Service values; the schema keeps them out of env. */ -}}
+{{- $settings := merge (dict "PORT" .Values.service.port "INTERNAL_PORT" .Values.service.internalPort) .Values.env -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,8 +8,6 @@ metadata:
   labels:
     {{- include "trading.labels" . | nindent 4 }}
 data:
-  PORT: {{ .Values.service.port | quote }}
-  INTERNAL_PORT: {{ .Values.service.internalPort | quote }}
-  {{- range $key, $value := .Values.env }}
-  {{ $key }}: {{ $value | quote }}
+  {{- range $name, $value := $settings }}
+  {{ $name }}: {{ $value | quote }}
   {{- end }}

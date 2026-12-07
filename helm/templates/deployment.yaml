@@ -1,76 +1,52 @@
+{{- $fullname := include "trading.fullname" . -}}
+{{- $probes := .Values.probes -}}
+{{- $image := .Values.image -}}
+{{- /* The Pods read the environment only at start, so a changed ConfigMap has to change the Pod template. */ -}}
+{{- $configHash := include (print $.Template.BasePath "/configmap.yaml") . | sha256sum -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "trading.fullname" . }}
   labels:
     {{- include "trading.labels" . | nindent 4 }}
+  name: {{ $fullname }}
 spec:
-  replicas: {{ .Values.replicaCount }}
-  selector:
-    matchLabels:
-      {{- include "trading.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        {{- merge (dict "checksum/config" $configHash) (default dict .Values.podAnnotations) | toYaml | nindent 8 }}
       labels:
         {{- include "trading.selectorLabels" . | nindent 8 }}
-      annotations:
-        # The Pods read the environment only when they start: a changed ConfigMap restarts them.
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
-        {{- with .Values.podAnnotations }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
     spec:
       automountServiceAccountToken: false
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
+        {{- include "trading.podSecurityContext" 1000 | nindent 8 }}
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
       terminationGracePeriodSeconds: 30
       containers:
         - name: trading
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: "{{ $image.repository }}:{{ $image.tag }}{{ with $image.digest }}@{{ . }}{{ end }}"
+          imagePullPolicy: {{ $image.pullPolicy }}
           ports:
-            - name: http
-              containerPort: {{ .Values.service.port }}
-              protocol: TCP
-            - name: internal
-              containerPort: {{ .Values.service.internalPort }}
-              protocol: TCP
+            {{- range $name, $port := include "trading.ports" . | fromYaml }}
+            - protocol: TCP
+              name: {{ $name }}
+              containerPort: {{ $port }}
+            {{- end }}
           envFrom:
-            - configMapRef:
-                name: {{ include "trading.fullname" . }}
-          startupProbe:
-            httpGet:
-              path: {{ .Values.probes.startup.path }}
-              port: http
-            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.startup.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
-          readinessProbe:
-            httpGet:
-              path: {{ .Values.probes.readiness.path }}
-              port: http
-            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
-          livenessProbe:
-            httpGet:
-              path: {{ .Values.probes.liveness.path }}
-              port: http
-            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            - configMapRef: { name: {{ $fullname }} }
+          {{- range $kind := list "startup" "readiness" "liveness" }}
+          {{ $kind }}Probe:
+            {{- include "trading.httpProbe" (get $probes $kind) | nindent 12 }}
+          {{- end }}
           securityContext:
             {{- include "trading.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-      volumes:
-        - name: tmp
-          emptyDir:
-            sizeLimit: 16Mi
+            - { name: tmp, mountPath: /tmp }
+  selector:
+    matchLabels:
+      {{- include "trading.selectorLabels" . | nindent 6 }}
+  replicas: {{ .Values.replicaCount }}

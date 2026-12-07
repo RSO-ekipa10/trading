@@ -2,77 +2,79 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "title": "Values of the trading chart",
   "type": "object",
-  "additionalProperties": false,
+  "definitions": {
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "probe": {
+      "type": "object",
+      "required": ["path", "periodSeconds", "timeoutSeconds", "failureThreshold"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "pattern": "^/" },
+        "failureThreshold": { "type": "integer", "minimum": 1 },
+        "periodSeconds": { "type": "integer", "minimum": 1 },
+        "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Keep it below periodSeconds. The kubelet default is 1." }
+      }
+    }
+  },
   "required": ["image", "replicaCount", "service", "env", "resources", "probes", "smokeTest"],
+  "additionalProperties": false,
   "properties": {
+    "replicaCount": { "type": "integer", "minimum": 1, "maximum": 5 },
     "image": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["repository", "tag"],
+      "additionalProperties": false,
       "properties": {
         "repository": { "type": "string", "minLength": 1 },
         "tag": { "type": "string", "minLength": 1 },
         "digest": { "type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$" },
-        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"], "type": "string" }
       }
     },
-    "replicaCount": { "type": "integer", "minimum": 1, "maximum": 5 },
     "service": {
       "type": "object",
-      "description": "port: the public API and the health probes. internalPort: the internal API of markets and payments.",
-      "additionalProperties": false,
+      "description": "port serves the public API and the health probes; internalPort serves the internal API of markets and payments.",
       "required": ["port", "internalPort"],
+      "additionalProperties": false,
       "properties": {
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "internalPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        "port": { "$ref": "#/definitions/port" },
+        "internalPort": { "$ref": "#/definitions/port" }
       }
-    },
-    "podAnnotations": {
-      "type": "object",
-      "additionalProperties": { "type": "string" }
     },
     "env": {
       "type": "object",
-      "description": "Non-secret startup settings only. PORT and INTERNAL_PORT are rendered by the chart from service.port and service.internalPort. APP_ENV=local and SEED_CREDITS are for development machines and are refused here.",
+      "description": "Startup settings without secrets. The chart renders PORT and INTERNAL_PORT from service.*. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["PORT", "INTERNAL_PORT", "SEED_CREDITS"] }
+        "not": { "enum": ["INTERNAL_PORT", "PORT", "SEED_CREDITS"] }
       },
+      "additionalProperties": { "type": "string" },
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "const": "local" } },
-        "SHUTDOWN_DELAY_MS": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,3}|1[0-4][0-9]{3}|15000)$", "description": "0 to 15000, as src/config.ts accepts" }
-      },
-      "additionalProperties": { "type": "string" }
+        "SHUTDOWN_DELAY_MS": {
+          "type": "string",
+          "description": "0 to 15000, the range src/config.ts accepts",
+          "pattern": "^(0|[1-9][0-9]{0,3}|1[0-4][0-9]{3}|15000)$"
+        }
+      }
     },
-    "resources": { "type": "object" },
     "probes": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["startup", "readiness", "liveness"],
+      "additionalProperties": false,
       "properties": {
-        "startup": { "$ref": "#/definitions/probe" },
+        "liveness": { "$ref": "#/definitions/probe" },
         "readiness": { "$ref": "#/definitions/probe" },
-        "liveness": { "$ref": "#/definitions/probe" }
+        "startup": { "$ref": "#/definitions/probe" }
       }
     },
+    "resources": { "type": "object" },
+    "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
     "smokeTest": {
       "type": "object",
-      "additionalProperties": false,
       "required": ["image"],
-      "properties": { "image": { "type": "string", "minLength": 1 } }
-    }
-  },
-  "definitions": {
-    "probe": {
-      "type": "object",
       "additionalProperties": false,
-      "required": ["path", "periodSeconds", "timeoutSeconds", "failureThreshold"],
-      "properties": {
-        "path": { "type": "string", "pattern": "^/" },
-        "periodSeconds": { "type": "integer", "minimum": 1 },
-        "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Keep it below periodSeconds. The kubelet default is 1." },
-        "failureThreshold": { "type": "integer", "minimum": 1 }
-      }
+      "properties": { "image": { "type": "string", "minLength": 1 } }
     }
   }
 }
