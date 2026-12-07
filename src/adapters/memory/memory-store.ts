@@ -29,22 +29,22 @@ import type {
   TenantStore,
 } from "../../usecases/ports.js";
 
-interface IdempotencyRow {
-  scope: string;
-  key: string;
-  requestHash: string;
-  /** Undefined while the claiming transaction has not completed the key. */
-  result: unknown;
-  createdAt: Date;
-}
-
 /** The tables of one tenant. */
 interface TenantData {
   ledger: RecordedLedgerEvent[];
+  idempotency: IdempotencyRow[];
   accounts: AccountState[];
   marketStates: MarketState[];
   botOrders: BotOrderBook[];
-  idempotency: IdempotencyRow[];
+}
+
+interface IdempotencyRow {
+  scope: string;
+  key: string;
+  createdAt: Date;
+  requestHash: string;
+  /** Undefined while the claiming transaction has not completed the key. */
+  result: unknown;
 }
 
 /** Everything the store holds. A snapshot is a deep copy of it, for tests to look at. */
