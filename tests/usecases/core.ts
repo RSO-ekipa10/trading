@@ -16,6 +16,9 @@ import { CREATOR, MARKET_1, MARKET_2, RecordingLogger, SequentialIds, TENANT_A, 
 
 export { CREATOR, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER };
 
+/** One credit in microcredits. */
+export const CREDIT = 1_000_000;
+
 export interface CoreOptions {
   /** Register tenants A and B up front (default). Without it a use case meets an unknown tenant. */
   provision?: boolean;
@@ -23,22 +26,22 @@ export interface CoreOptions {
   autoProvision?: boolean;
 }
 
-export async function createCore(options: CoreOptions = {}) {
-  const store = new MemoryStore({ autoProvision: options.autoProvision ?? false });
+export async function createCore({ provision = true, autoProvision = false }: CoreOptions = {}) {
   const clock = new TestClock();
   const ids = new SequentialIds();
   const logger = new RecordingLogger();
-  if (options.provision !== false) {
+  const store = new MemoryStore({ autoProvision });
+  if (provision) {
     for (const tenantId of [TENANT_A, TENANT_B]) await store.repositories.tenants.provision(tenantId, clock.now());
   }
   const deps = { store, clock, ids, logger };
   const useCases = {
     provisionTenant: new ProvisionTenant(deps),
-    grantCredits: new GrantCredits(deps),
-    fundMarket: new FundMarket(deps),
     recordMarketEvent: new RecordMarketEvent(deps),
-    debitWithdrawal: new DebitWithdrawal(deps),
     recordPaymentEvent: new RecordPaymentEvent(deps),
+    fundMarket: new FundMarket(deps),
+    debitWithdrawal: new DebitWithdrawal(deps),
+    grantCredits: new GrantCredits(deps),
     replayLedger: new ReplayLedger(deps),
   };
   return { store, clock, ids, logger, deps, useCases };
@@ -46,18 +49,18 @@ export async function createCore(options: CoreOptions = {}) {
 
 export type Core = Awaited<ReturnType<typeof createCore>>;
 
+// --- Callers and credits ---
+
 export const trader = (userId = TRADER, tenantId = TENANT_A): Actor => actor(userId, "trader", tenantId);
 export const tenantAdmin = (userId = CREATOR, tenantId = TENANT_A): Actor => actor(userId, "tenant-admin", tenantId);
 
-/** One credit in microcredits. */
-export const CREDIT = 1_000_000;
-
 /** Gives a user `credits` through GrantCredits, with a grant id of its own. */
 export async function grant(core: Core, userId: string, credits: number, tenantId = TENANT_A): Promise<void> {
-  const grantId = `grant-${core.ids.newId()}`;
-  const result = await core.useCases.grantCredits.execute({ tenantId, userId, amount: credits, grantId, reason: "test" });
-  expect(result).toBe("granted");
+  const outcome = await core.useCases.grantCredits.execute({ tenantId, userId, amount: credits, grantId: `grant-${core.ids.newId()}`, reason: "test" });
+  expect(outcome).toBe("granted");
 }
+
+// --- Events of markets ---
 
 interface MarketEventOverrides {
   marketId?: string;
@@ -65,21 +68,28 @@ interface MarketEventOverrides {
   version?: number;
 }
 
+/** The envelope every consumed event of markets or payments shares; `type` is the event name. */
+function envelope(core: Core, source: "markets" | "payments", type: string, tenantId: string | undefined) {
+  return {
+    eventId: core.ids.newId(),
+    eventType: `si.chance.${source}.${type}.v1`,
+    tenantId: tenantId ?? TENANT_A,
+    correlationId: `corr-${source}`,
+  };
+}
+
 /** MarketOpened of markets: version 1, closing in 24 hours, unless told otherwise. */
 export function marketOpened(core: Core, overrides: MarketEventOverrides & { closeTime?: Date; creatorId?: string; question?: string } = {}): MarketEventNotice {
   return {
+    ...envelope(core, "markets", "MarketOpened", overrides.tenantId),
     kind: "market_opened",
-    eventId: core.ids.newId(),
-    eventType: "si.chance.markets.MarketOpened.v1",
-    tenantId: overrides.tenantId ?? TENANT_A,
-    correlationId: "corr-markets",
     facts: {
       marketId: overrides.marketId ?? MARKET_1,
       version: overrides.version ?? 1,
       question: overrides.question ?? "Will the bridge open before 2027?",
       closeTime: overrides.closeTime ?? closeTimeIn(core.clock, 24),
-      startingPriceMicro: 400_000,
       creatorId: overrides.creatorId ?? CREATOR,
+      startingPriceMicro: 400_000,
       openedAt: core.clock.now(),
     },
     fundingAmount: 1000,
@@ -88,50 +98,46 @@ export function marketOpened(core: Core, overrides: MarketEventOverrides & { clo
 
 /** MarketClosed of markets: version 2. */
 export function marketClosed(core: Core, overrides: MarketEventOverrides = {}): MarketEventNotice {
+  const { marketId = MARKET_1, version = 2 } = overrides;
   return {
+    ...envelope(core, "markets", "MarketClosed", overrides.tenantId),
     kind: "market_closed",
-    eventId: core.ids.newId(),
-    eventType: "si.chance.markets.MarketClosed.v1",
-    tenantId: overrides.tenantId ?? TENANT_A,
-    correlationId: "corr-markets",
-    facts: { marketId: overrides.marketId ?? MARKET_1, version: overrides.version ?? 2, closedAt: core.clock.now() },
+    facts: { marketId, version, closedAt: core.clock.now() },
     closedBy: CREATOR,
   };
 }
 
 /** MarketResolved of markets: version 3. */
 export function marketResolved(core: Core, outcome: Outcome, overrides: MarketEventOverrides & { creatorId?: string } = {}): MarketEventNotice {
+  const { marketId = MARKET_1, version = 3, creatorId = CREATOR } = overrides;
   return {
+    ...envelope(core, "markets", "MarketResolved", overrides.tenantId),
     kind: "market_resolved",
-    eventId: core.ids.newId(),
-    eventType: "si.chance.markets.MarketResolved.v1",
-    tenantId: overrides.tenantId ?? TENANT_A,
-    correlationId: "corr-markets",
-    facts: { marketId: overrides.marketId ?? MARKET_1, version: overrides.version ?? 3, outcome, resolvedAt: core.clock.now(), creatorId: overrides.creatorId ?? CREATOR },
+    facts: { marketId, version, outcome, creatorId, resolvedAt: core.clock.now() },
     resolvedBy: CREATOR,
   };
 }
 
 /** The input of FundMarket from markets; the key is the market id unless told otherwise (also to leave it out). */
 export function fundInput(marketId = MARKET_1, amount = 1000, overrides: { tenantId?: string; creatorId?: string; idempotencyKey?: string | undefined } = {}) {
+  const idempotencyKey = "idempotencyKey" in overrides ? overrides.idempotencyKey : marketId;
   return {
     caller: serviceCaller("markets"),
-    idempotencyKey: "idempotencyKey" in overrides ? overrides.idempotencyKey : marketId,
+    idempotencyKey,
     marketId,
+    amount,
     tenantId: overrides.tenantId ?? TENANT_A,
     creatorId: overrides.creatorId ?? CREATOR,
-    amount,
   };
 }
+
+// --- Events of payments ---
 
 /** DepositSucceeded of payments, with fresh event and deposit ids unless given. */
 export function depositSucceeded(core: Core, userId: string, amount: number, overrides: { depositId?: string; tenantId?: string } = {}): PaymentEventNotice {
   return {
+    ...envelope(core, "payments", "DepositSucceeded", overrides.tenantId),
     kind: "deposit_succeeded",
-    eventId: core.ids.newId(),
-    eventType: "si.chance.payments.DepositSucceeded.v1",
-    tenantId: overrides.tenantId ?? TENANT_A,
-    correlationId: "corr-payments",
     depositId: overrides.depositId ?? core.ids.newId(),
     userId,
     amount,
@@ -141,11 +147,8 @@ export function depositSucceeded(core: Core, userId: string, amount: number, ove
 /** WithdrawalFailed of payments for a withdrawal. */
 export function withdrawalFailed(core: Core, withdrawalId: string, userId: string, amount: number, overrides: { tenantId?: string } = {}): PaymentEventNotice {
   return {
+    ...envelope(core, "payments", "WithdrawalFailed", overrides.tenantId),
     kind: "withdrawal_failed",
-    eventId: core.ids.newId(),
-    eventType: "si.chance.payments.WithdrawalFailed.v1",
-    tenantId: overrides.tenantId ?? TENANT_A,
-    correlationId: "corr-payments",
     withdrawalId,
     userId,
     amount,
@@ -153,13 +156,17 @@ export function withdrawalFailed(core: Core, withdrawalId: string, userId: strin
   };
 }
 
+// --- Looking at the store ---
+
 /** The accounts a tenant holds, as the store has them right now. */
 export function accountsOf(core: Core, tenantId = TENANT_A) {
-  return core.store.snapshot().tenantData[tenantId]?.accounts ?? [];
+  const tenantData = core.store.snapshot().tenantData[tenantId];
+  return tenantData?.accounts ?? [];
 }
 
 export function balanceOf(core: Core, userId: string, tenantId = TENANT_A): number {
-  return accountsOf(core, tenantId).find((account) => account.streamId === `account:${userId}`)?.balanceMicro ?? 0;
+  const account = accountsOf(core, tenantId).find((candidate) => candidate.streamId === `account:${userId}`);
+  return account?.balanceMicro ?? 0;
 }
 
 /**
@@ -169,41 +176,42 @@ export function balanceOf(core: Core, userId: string, tenantId = TENANT_A): numb
  * deposits and debits change it, by exactly their amount.
  */
 export function systemValue(core: Core, tenantId = TENANT_A): number {
-  const yes: Record<string, number> = {};
-  const no: Record<string, number> = {};
-  let balances = 0;
-  for (const account of accountsOf(core, tenantId)) {
-    balances += account.balanceMicro;
-    for (const [marketId, holding] of Object.entries(account.positions)) {
-      yes[marketId] = (yes[marketId] ?? 0) + holding.yesMicro;
-      no[marketId] = (no[marketId] ?? 0) + holding.noMicro;
-    }
-  }
-  expect(yes).toEqual(no);
-  return balances + Object.values(yes).reduce((sum, shares) => sum + shares, 0);
+  const accounts = accountsOf(core, tenantId);
+  const holdings = accounts.flatMap((account) => Object.entries(account.positions));
+  const sharesBy = (side: "yesMicro" | "noMicro") => {
+    const perMarket: Record<string, number> = {};
+    for (const [marketId, holding] of holdings) perMarket[marketId] = (perMarket[marketId] ?? 0) + holding[side];
+    return perMarket;
+  };
+  const yes = sharesBy("yesMicro");
+  expect(yes).toEqual(sharesBy("noMicro"));
+  const cash = accounts.reduce((sum, account) => sum + account.balanceMicro, 0);
+  return cash + Object.values(yes).reduce((sum, shares) => sum + shares, 0);
 }
 
 /** The stored projections equal the replay of the ledger (DM-07). */
 export async function expectReplayEqual(core: Core, tenantId = TENANT_A): Promise<void> {
-  const report = await core.useCases.replayLedger.execute({ tenantId, rebuild: false });
-  expect(report.differences).toEqual([]);
+  const { differences } = await core.useCases.replayLedger.execute({ tenantId, rebuild: false });
+  expect(differences).toEqual([]);
 }
+
+// --- A concurrent writer ---
 
 /** A store whose tenant repositories are wrapped on every transaction, to play a concurrent writer between steps. */
 export function wrapRepositories(store: Store, wrap: (repositories: TenantRepositories) => TenantRepositories): Store {
-  const wrapped = (tenant: Awaited<ReturnType<Store["ensureTenant"]>>) => ({
+  const wrapTenant = (tenant: Awaited<ReturnType<Store["ensureTenant"]>>) => ({
     tenantId: tenant.tenantId,
     repositories: tenant.repositories,
-    transaction: <T>(work: (repositories: TenantRepositories) => Promise<T>) => tenant.transaction((repositories) => work(wrap(repositories))),
+    transaction: <T>(body: (repositories: TenantRepositories) => Promise<T>) => tenant.transaction((repositories) => body(wrap(repositories))),
   });
   return {
     repositories: store.repositories,
-    transaction: (work) => store.transaction(work),
+    transaction: (body) => store.transaction(body),
     ping: () => store.ping(),
-    ensureTenant: async (tenantId, now) => wrapped(await store.ensureTenant(tenantId, now)),
+    ensureTenant: async (tenantId, when) => wrapTenant(await store.ensureTenant(tenantId, when)),
     forTenant: async (tenantId) => {
       const tenant = await store.forTenant(tenantId);
-      return tenant === null ? null : wrapped(tenant);
+      return tenant === null ? null : wrapTenant(tenant);
     },
   };
 }
