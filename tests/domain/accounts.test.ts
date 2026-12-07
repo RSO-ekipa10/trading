@@ -78,6 +78,12 @@ describe("grants, deposits, debits and refunds", () => {
     ];
     for (const attempt of attempts) expect(refusalOf(attempt).code).toBe("invariant_violated");
   });
+
+  it("refuse a bot account before they look at the amount", () => {
+    const bot = emptyBotAccount(MARKET_1);
+    expect(refusalOf(() => decideGrant(bot, { grantId: "g", credits: -1, reason: "seed" })).code).toBe("invariant_violated");
+    expect(refusalOf(() => decideDeposit(bot, { depositId: "d", credits: -1 })).code).toBe("invariant_violated");
+  });
 });
 
 describe("funding a market", () => {

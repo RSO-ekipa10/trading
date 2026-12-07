@@ -208,9 +208,9 @@ function belongsToMarket(state: AccountState, marketId: string, type: LedgerEven
  * A settlement pays out the whole recorded position, so the event must carry exactly what the account holds; the
  * payout is credited and the position emptied.
  */
-function settle(state: AccountState, data: { marketId: string; yesMicro: number; noMicro: number; payoutMicro: number }, label: string): AccountState {
+function settle(state: AccountState, data: { marketId: string; yesMicro: number; noMicro: number; payoutMicro: number }, type: "PositionSettled" | "BotSettled"): AccountState {
   const held = holdingOf(state, data.marketId);
-  invariant(held.yesMicro === data.yesMicro && held.noMicro === data.noMicro, `${label} of ${data.marketId} does not match the position of ${state.streamId}`);
+  invariant(held.yesMicro === data.yesMicro && held.noMicro === data.noMicro, `${type} of ${data.marketId} does not match the ${type === "BotSettled" ? "holdings" : "position"} of ${state.streamId}`);
   return changeHolding(changeBalance(state, data.payoutMicro), data.marketId, -data.yesMicro, -data.noMicro);
 }
 

@@ -25,9 +25,10 @@ function assertUserAccount(account: AccountState): void {
   if (account.kind !== "user") throw new DomainError("invariant_violated", `${account.streamId} is not a user account`);
 }
 
-function userDecision(account: AccountState, event: LedgerEvent): StreamDecision {
+/** The account is checked before the event is built, so a bot account is refused whatever the input. */
+function userDecision(account: AccountState, event: () => LedgerEvent): StreamDecision {
   assertUserAccount(account);
-  return decision(account, [event]);
+  return decision(account, [event()]);
 }
 
 /** The whole credits a withdrawal may take now; the fraction of a credit stays in the balance. */
@@ -44,12 +45,12 @@ function requireBalance(account: AccountState, neededMicro: number, message: str
 /** Test credits (seed data only). */
 export function decideGrant(account: AccountState, input: { grantId: string; credits: number; reason: string }): StreamDecision {
   const { grantId, credits, reason } = input;
-  return userDecision(account, { type: "CreditsGranted", data: { grantId, amountMicro: creditsToMicro(credits), reason } });
+  return userDecision(account, () => ({ type: "CreditsGranted", data: { grantId, amountMicro: creditsToMicro(credits), reason } }));
 }
 
 /** A successful deposit (FL-B) credits exactly its amount. */
 export function decideDeposit(account: AccountState, input: { depositId: string; credits: number }): StreamDecision {
-  return userDecision(account, { type: "DepositCredited", data: { depositId: input.depositId, amountMicro: creditsToMicro(input.credits) } });
+  return userDecision(account, () => ({ type: "DepositCredited", data: { depositId: input.depositId, amountMicro: creditsToMicro(input.credits) } }));
 }
 
 /** A withdrawal (FL-C) debits whole credits; a balance below the amount is insufficient_credits. */
@@ -65,7 +66,7 @@ export function decideDebit(account: AccountState, input: { withdrawalId: string
  * refund can never create credits. `debitedMicro` is read from the WithdrawalDebited event of the same withdrawal.
  */
 export function decideRefund(account: AccountState, input: { withdrawalId: string; debitedMicro: number }): StreamDecision {
-  return userDecision(account, { type: "WithdrawalRefunded", data: { withdrawalId: input.withdrawalId, amountMicro: input.debitedMicro } });
+  return userDecision(account, () => ({ type: "WithdrawalRefunded", data: { withdrawalId: input.withdrawalId, amountMicro: input.debitedMicro } }));
 }
 
 export interface FundingDecision {

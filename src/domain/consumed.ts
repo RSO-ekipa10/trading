@@ -85,28 +85,33 @@ class Fields {
     return isCreditAmount(value) ? value : this.reject("amount", `must be a whole number of credits from 1 to ${CREDIT_AMOUNT_MAX}`);
   }
 
-  startingPriceMicro(): number {
-    const value = this.data["startingPrice"];
-    return typeof value === "number" ? decimalPriceToMicro(value, "data.startingPrice") : this.reject("startingPrice", "must be a number");
+  number(name: string): number {
+    const value = this.data[name];
+    return typeof value === "number" ? value : this.reject(name, "must be a number");
   }
 }
 
 type NoticeReader<Notice> = (envelope: Envelope, fields: Fields) => Notice;
 
-const readMarketOpened: NoticeReader<MarketEventNotice> = (envelope, f) => ({
-  ...envelope,
-  kind: "market_opened",
-  facts: {
-    question: f.question(),
-    marketId: f.marketId(),
-    version: f.positiveInteger("version"),
-    closeTime: f.dateTime("closeTime"),
-    startingPriceMicro: f.startingPriceMicro(),
-    creatorId: f.userId("creatorId"),
-    openedAt: f.dateTime("openedAt"),
-  },
-  fundingAmount: f.positiveInteger("fundingAmount"),
-});
+// The fields are checked in a fixed order, so an event with several bad fields is always ignored for the same one.
+const readMarketOpened: NoticeReader<MarketEventNotice> = (envelope, f) => {
+  const question = f.question();
+  const startingPrice = f.number("startingPrice");
+  return {
+    ...envelope,
+    kind: "market_opened",
+    facts: {
+      marketId: f.marketId(),
+      version: f.positiveInteger("version"),
+      question,
+      closeTime: f.dateTime("closeTime"),
+      startingPriceMicro: decimalPriceToMicro(startingPrice, "data.startingPrice"),
+      creatorId: f.userId("creatorId"),
+      openedAt: f.dateTime("openedAt"),
+    },
+    fundingAmount: f.positiveInteger("fundingAmount"),
+  };
+};
 
 const readMarketClosed: NoticeReader<MarketEventNotice> = (envelope, f) => ({
   ...envelope,

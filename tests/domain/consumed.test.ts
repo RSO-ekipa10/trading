@@ -99,6 +99,11 @@ describe("market events", () => {
       expect(readMarketEvent(message(MARKET_RESOLVED_TYPE, resolved(outcome)))).toMatchObject({ kind: "ignored", eventId: EVENT_ID });
     });
 
+    it("names the price that is no number before a bad market id", () => {
+      const body = message(MARKET_OPENED_TYPE, { ...opened, startingPrice: "0.55", marketId: "m-1" });
+      expect(readMarketEvent(body)).toMatchObject({ reason: "data.startingPrice must be a number" });
+    });
+
     it("says why an outcome is refused", () => {
       expect(readMarketEvent(message(MARKET_RESOLVED_TYPE, resolved("MAYBE")))).toMatchObject({ reason: "data.outcome must be YES or NO" });
     });
