@@ -9,18 +9,20 @@ export interface HealthChecks {
   isDraining(): boolean;
 }
 
-/** Kubernetes probes (REL-05), on the public port only. No token; the gateway does not route them. */
+const UP = { status: "up" } as const;
+
+/** Kubernetes probes (REL-05) of the public port. They need no token, and the gateway does not route them. */
 export function registerHealthRoutes(app: FastifyInstance, checks: HealthChecks): void {
-  // Probes run every few seconds: log only their problems.
-  const options = { schema: schemas.health, logLevel: "warn" } as const;
+  // The probes fire every few seconds, so only their warnings and errors are logged.
+  const probe = { schema: schemas.health, logLevel: "warn" } as const;
 
-  // Answers once the service listens.
-  app.get("/health/startup", options, () => ({ status: "up" }));
+  // The service listens, so it has started.
+  app.get("/health/startup", probe, () => UP);
 
-  // Ready = the service's own storage answers. Nothing else is checked: another service being down must not take this
-  // pod out. Not ready at all while the process shuts down, so the load balancer stops sending requests before the
-  // server closes.
-  app.get("/health/ready", options, async (request) => {
+  // Ready means the own storage answers; no other service is asked, as an outage elsewhere must not take this pod out.
+  // While the process shuts down it is not ready, so the load balancer stops sending requests before the server closes.
+  // The ping sits inside try/await, so a ping that throws at once is a 503 as well.
+  app.get("/health/ready", probe, async (request) => {
     if (checks.isDraining()) throw new HttpError(503, "shutting_down", "The service is shutting down");
     try {
       await checks.ping();
@@ -28,10 +30,9 @@ export function registerHealthRoutes(app: FastifyInstance, checks: HealthChecks)
       request.log.warn({ err: error }, "The storage does not answer");
       throw new HttpError(503, "not_ready", "The storage does not answer");
     }
-    return { status: "up" };
+    return UP;
   });
 
-  // Live = the process runs and the event loop answers. It never touches the storage: an outage there must not
-  // restart the pod.
-  app.get("/health/live", options, () => ({ status: "up" }));
+  // Live means the event loop answers. The storage is left out on purpose: an outage there must not restart the pod.
+  app.get("/health/live", probe, () => UP);
 }

@@ -19,21 +19,74 @@ declare module "fastify" {
   }
 }
 
-/** Letters, digits and a few separators: a client cannot smuggle anything odd into the log or a header. */
-export const CORRELATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+/** A client-chosen correlation id ends up in logs and headers, so it may only use plain characters. */
+const CORRELATION_ID_FORMAT = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /**
- * The longest path parameter the router takes, measured on the raw URL. Fastify's default of 100 is more than an id
- * (a UUID has 36 characters) needs, and a longer value gets the 414 problem of frameworkErrorHandler.
+ * Longest path parameter the router takes, counted on the raw URL. Fastify allows 100; an id needs 36 (a UUID), and
+ * anything beyond this limit gets the 414 problem of frameworkErrorHandler.
  */
 const MAX_PARAM_LENGTH = 512;
 
-/** Fastify's own validator options, except that every error is reported and unknown fields are left for the schema to refuse. */
-const VALIDATOR_OPTIONS = { allErrors: true, removeAdditional: false, useDefaults: true, allowUnionTypes: true };
+/** Same as Fastify's built-in validator, except that all errors are listed and unknown members are left to the schema. */
+const AJV_OPTIONS = { allErrors: true, removeAdditional: false, useDefaults: true, allowUnionTypes: true };
+
+function newAjv(coerceTypes: false | "array"): Ajv {
+  const ajv = new Ajv({ ...AJV_OPTIONS, coerceTypes });
+  addFormats.default(ajv);
+  return ajv;
+}
 
 /**
- * What every application of this service shares: request ids, correlation ids, strict body validation, problem details, the
- * no-store header of the API and the list of registered routes. The routes of each port are added by its own builder.
+ * Bodies are checked without coercion, so a string where the contract says integer is a 400 and is not converted.
+ * Everything else (query string, path, headers) arrives as text and is coerced, as in ?limit=25.
+ */
+function useStrictBodies(app: FastifyInstance): void {
+  const forBody = newAjv(false);
+  const forText = newAjv("array");
+  app.setValidatorCompiler(({ schema, httpPart }) => (httpPart === "body" ? forBody : forText).compile(schema as SchemaObject));
+}
+
+/**
+ * curl and some HTTP clients send Content-Type: application/json with nothing in the body. That counts as no body and
+ * not as a 400; a route whose schema requires a body still refuses it. Every other body goes to Fastify's own parser,
+ * which rejects malformed JSON and prototype poisoning.
+ */
+function acceptEmptyJson(app: FastifyInstance): void {
+  const defaultParser = app.getDefaultJsonParser("error", "error");
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (request, body, done) => {
+    // With parseAs "string" the body is text already; the Buffer branch is only there for the type.
+    const text = typeof body === "string" ? body : body.toString("utf8");
+    if (text.length === 0) return done(null, undefined);
+    // The parser reports through `done`; its signature also allows a promise, which this one never returns.
+    void defaultParser(request, text, done);
+  });
+}
+
+function recordRoutes(app: FastifyInstance): void {
+  const routes: RegisteredRoute[] = [];
+  app.decorate("registeredRoutes", routes);
+  app.addHook("onRoute", ({ method, url }) => {
+    for (const name of [method].flat()) routes.push({ method: name, url });
+  });
+}
+
+/** Keeps the caller's X-Correlation-Id when it is well formed, otherwise makes one; it is echoed and logged. */
+function correlateRequests(app: FastifyInstance): void {
+  app.decorateRequest("correlationId", "");
+  app.addHook("onRequest", (request, reply, done) => {
+    const given = request.headers["x-correlation-id"];
+    const id = typeof given === "string" && CORRELATION_ID_FORMAT.test(given) ? given : uuidv7();
+    request.correlationId = id;
+    reply.header("x-correlation-id", id);
+    request.log = reply.log = request.log.child({ correlationId: id });
+    done();
+  });
+}
+
+/**
+ * The base of both applications: request ids, correlation ids, strict body validation, problem details, the no-store
+ * header of the API and the route list. Each port adds its own routes and hooks.
  */
 export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number }): FastifyInstance {
   const logger: FastifyBaseLogger = options.logger;
@@ -46,52 +99,16 @@ export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number }
     frameworkErrors: frameworkErrorHandler,
   });
 
-  // A body is checked strictly: a string where the contract says integer is a 400, not a silent conversion. The
-  // querystring, the path and the headers arrive as text and keep the coercion (?limit=25).
-  const strict = new Ajv({ ...VALIDATOR_OPTIONS, coerceTypes: false });
-  const coercing = new Ajv({ ...VALIDATOR_OPTIONS, coerceTypes: "array" });
-  addFormats.default(strict);
-  addFormats.default(coercing);
-  app.setValidatorCompiler(({ schema, httpPart }) => (httpPart === "body" ? strict : coercing).compile(schema as SchemaObject));
+  useStrictBodies(app);
+  acceptEmptyJson(app);
+  recordRoutes(app);
+  app.decorateRequest("service", null);
+  correlateRequests(app);
 
-  // Clients such as curl send Content-Type: application/json with no body at all: that is "no body", not a 400. The
-  // default parser stays for everything else (it refuses prototype poisoning and malformed JSON), and a route whose
-  // schema needs a body still answers 400 for an empty one.
-  const parseJson = app.getDefaultJsonParser("error", "error");
-  app.addContentTypeParser("application/json", { parseAs: "string" }, (request, body, done) => {
-    // parseAs "string" always gives text; the Buffer branch only satisfies the type.
-    const text = typeof body === "string" ? body : body.toString("utf8");
-    if (text === "") {
-      done(null, undefined);
-      return;
-    }
-    // The default parser answers through `done`; the type also allows a promise, which is never returned here.
-    void parseJson(request, text, done);
-  });
-
-  const registeredRoutes: RegisteredRoute[] = [];
-  app.decorate("registeredRoutes", registeredRoutes);
-  app.addHook("onRoute", (route) => {
-    for (const method of [route.method].flat()) registeredRoutes.push({ method, url: route.url });
-  });
-
-  // INF-02: every /v1/ answer carries Cache-Control: private, no-store (see noStoreForApi).
+  // INF-02: every /v1 answer says Cache-Control: private, no-store.
   app.addHook("onSend", (request, reply, payload, done) => {
     noStoreForApi(request, reply);
     done(null, payload);
-  });
-
-  app.decorateRequest("service", null);
-  app.decorateRequest("correlationId", "");
-
-  // The caller's X-Correlation-Id is kept when it is well formed, otherwise a new one is made; it is sent back and
-  // bound to the request's log.
-  app.addHook("onRequest", (request, reply, done) => {
-    const offered = request.headers["x-correlation-id"];
-    request.correlationId = typeof offered === "string" && CORRELATION_ID.test(offered) ? offered : uuidv7();
-    reply.header("x-correlation-id", request.correlationId);
-    request.log = reply.log = request.log.child({ correlationId: request.correlationId });
-    done();
   });
 
   registerProblemHandlers(app);

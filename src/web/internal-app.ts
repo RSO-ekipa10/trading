@@ -8,20 +8,21 @@ import type { ServiceAuthOptions } from "./service-auth.js";
 
 /** What the internal application is built from. */
 export interface InternalWebDeps {
-  logger: PinoLogger;
-  auth: ServiceAuthOptions;
   useCases: InternalUseCases;
+  auth: ServiceAuthOptions;
+  logger: PinoLogger;
 }
 
-/** The bodies are small JSON documents. */
-const BODY_LIMIT_BYTES = 64 * 1024;
+/** Bodies are small JSON documents. */
+const MAX_BODY_BYTES = 64 * 1024;
 
 /**
- * The application of the internal port (8081, or 8091 in a local run) for markets and payments. It has no health
- * routes, since the probes ask the public port, and the gateway does not route to it.
+ * The internal port (8081, or 8091 in a local run) serves markets and payments. The gateway does not route to it, and
+ * it has no health routes: the probes ask the public port.
  */
-export function buildInternalApp({ logger, auth, useCases }: InternalWebDeps): FastifyInstance {
-  const app = createBaseApp({ logger, bodyLimit: BODY_LIMIT_BYTES });
-  registerInternalRoutes(app, useCases, { authenticate: authenticateService(auth), requireClient });
+export function buildInternalApp(deps: InternalWebDeps): FastifyInstance {
+  const app = createBaseApp({ logger: deps.logger, bodyLimit: MAX_BODY_BYTES });
+  const guards = { authenticate: authenticateService(deps.auth), requireClient };
+  registerInternalRoutes(app, deps.useCases, guards);
   return app;
 }

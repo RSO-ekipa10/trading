@@ -71,6 +71,18 @@ describe("health", () => {
     await own.close();
   });
 
+  it("is not ready, not a 500, when the storage check throws before it returns a promise", async () => {
+    const own = await createHarness();
+    own.core.store.ping = () => {
+      throw new Error("the storage client is closed");
+    };
+    const ready = await call(own, "GET", "/health/ready");
+    expect(ready.status).toBe(503);
+    expect(ready.body).toMatchObject({ status: 503, code: "not_ready", detail: "The storage does not answer" });
+    expectPublicContract("/health/ready", "GET", ready);
+    await own.close();
+  });
+
   it("turns not ready as soon as the process drains, while the other probes keep answering", async () => {
     const own = await createHarness();
     own.setDraining(true);
