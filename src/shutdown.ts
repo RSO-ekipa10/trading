@@ -60,7 +60,7 @@ export function createShutdown(
     steps.drain();
     logger.info({ signal, delayMs }, "Shutting down: the readiness probe now answers 503");
     const watchdog = setTimeout(() => {
-      logger.error({ limitMs: delayMs + timeoutMs }, "Shutdown exceeded its time limit; exiting");
+      logger.error({}, "Shutdown took too long; exiting");
       exit(1);
     }, delayMs + timeoutMs);
     watchdog.unref();
@@ -69,7 +69,7 @@ export function createShutdown(
     try {
       if (delayMs > 0) await pause(delayMs);
       await steps.closeServer();
-      logger.info({}, "Server closed");
+      logger.info({}, "Stopped");
     } catch (error) {
       logger.error({ err: error }, "Shutdown failed");
       exitCode = 1;
