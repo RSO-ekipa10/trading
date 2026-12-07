@@ -17,30 +17,31 @@ export type MarketStatus = (typeof MARKET_STATUSES)[number];
 
 const stageOf = (status: MarketStatus): number => MARKET_STATUSES.indexOf(status);
 
+/** Grouped by the lifecycle step that fills each field. */
 export interface MarketState {
   marketId: string;
   /** "funded": the funding call arrived, MarketOpened not yet. */
   status: MarketStatus;
   /** markets' version of the last lifecycle event applied; 0 while only the funding call is known. */
   version: number;
+  fundedAt: Date | null;
+  /** Null until the funding call. */
+  fundingMicro: number | null;
   /** From the funding call, MarketOpened or MarketResolved; null only for a market trading first saw as closed. */
   creatorId: string | null;
+  openedAt: Date | null;
   /** From MarketOpened; null until it arrives. */
   question: string | null;
   closeTime: Date | null;
   startingPriceMicro: number | null;
-  /** Null until the funding call. */
-  fundingMicro: number | null;
   /** +1 for every trade; it orders the trades of a market (ADR-041). */
   tradeSequence: number;
+  closedAt: Date | null;
+  resolvedAt: Date | null;
   /** Set exactly when the market is resolved. */
   outcome: Outcome | null;
   payoutTotalMicro: number | null;
   returnedMicro: number | null;
-  fundedAt: Date | null;
-  openedAt: Date | null;
-  closedAt: Date | null;
-  resolvedAt: Date | null;
   settledAt: Date | null;
   updatedAt: Date;
 }
@@ -50,8 +51,8 @@ export interface OpenedFacts {
   version: number;
   creatorId: string;
   question: string;
-  closeTime: Date;
   startingPriceMicro: number;
+  closeTime: Date;
   openedAt: Date;
 }
 
@@ -64,9 +65,9 @@ export interface ClosedFacts {
 export interface ResolvedFacts {
   marketId: string;
   version: number;
-  creatorId: string;
-  outcome: Outcome;
   resolvedAt: Date;
+  outcome: Outcome;
+  creatorId: string;
 }
 
 /** "applied": status and version moved; "filled": only missing static fields of a late event; "stale": nothing. */
@@ -77,24 +78,15 @@ export interface Applied {
   kind: ApplyKind;
 }
 
+// One line per lifecycle step, in the order of MarketState.
 const emptyCopy = (marketId: string, now: Date): MarketState => ({
-  marketId,
-  status: "funded",
-  version: 0,
-  creatorId: null,
-  question: null,
-  closeTime: null,
-  startingPriceMicro: null,
-  fundingMicro: null,
+  marketId, status: "funded", version: 0,
+  fundedAt: null, fundingMicro: null, creatorId: null,
+  openedAt: null, question: null, closeTime: null, startingPriceMicro: null,
   tradeSequence: 0,
-  outcome: null,
-  payoutTotalMicro: null,
-  returnedMicro: null,
-  fundedAt: null,
-  openedAt: null,
   closedAt: null,
-  resolvedAt: null,
-  settledAt: null,
+  resolvedAt: null, outcome: null,
+  payoutTotalMicro: null, returnedMicro: null, settledAt: null,
   updatedAt: now,
 });
 
