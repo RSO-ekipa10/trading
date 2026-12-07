@@ -18,55 +18,55 @@ export type MarketStatus = (typeof MARKET_STATUSES)[number];
 const stageOf = (status: MarketStatus): number => MARKET_STATUSES.indexOf(status);
 
 export interface MarketState {
-  updatedAt: Date;
-  settledAt: Date | null;
-  resolvedAt: Date | null;
-  closedAt: Date | null;
-  openedAt: Date | null;
-  fundedAt: Date | null;
-  returnedMicro: number | null;
-  payoutTotalMicro: number | null;
-  /** Null until the funding call. */
-  fundingMicro: number | null;
+  marketId: string;
+  /** "funded": the funding call arrived, MarketOpened not yet. */
+  status: MarketStatus;
+  /** markets' version of the last lifecycle event applied; 0 while only the funding call is known. */
+  version: number;
   /** From the funding call, MarketOpened or MarketResolved; null only for a market trading first saw as closed. */
   creatorId: string | null;
-  startingPriceMicro: number | null;
-  closeTime: Date | null;
   /** From MarketOpened; null until it arrives. */
   question: string | null;
+  closeTime: Date | null;
+  startingPriceMicro: number | null;
+  /** Null until the funding call. */
+  fundingMicro: number | null;
   /** +1 for every trade; it orders the trades of a market (ADR-041). */
   tradeSequence: number;
   /** Set exactly when the market is resolved. */
   outcome: Outcome | null;
-  /** markets' version of the last lifecycle event applied; 0 while only the funding call is known. */
-  version: number;
-  /** "funded": the funding call arrived, MarketOpened not yet. */
-  status: MarketStatus;
-  marketId: string;
+  payoutTotalMicro: number | null;
+  returnedMicro: number | null;
+  fundedAt: Date | null;
+  openedAt: Date | null;
+  closedAt: Date | null;
+  resolvedAt: Date | null;
+  settledAt: Date | null;
+  updatedAt: Date;
 }
 
 export interface OpenedFacts {
-  openedAt: Date;
-  startingPriceMicro: number;
-  closeTime: Date;
+  marketId: string;
+  version: number;
   creatorId: string;
   question: string;
-  version: number;
-  marketId: string;
+  closeTime: Date;
+  startingPriceMicro: number;
+  openedAt: Date;
 }
 
 export interface ClosedFacts {
-  closedAt: Date;
-  version: number;
   marketId: string;
+  version: number;
+  closedAt: Date;
 }
 
 export interface ResolvedFacts {
-  resolvedAt: Date;
+  marketId: string;
+  version: number;
   creatorId: string;
   outcome: Outcome;
-  version: number;
-  marketId: string;
+  resolvedAt: Date;
 }
 
 /** "applied": status and version moved; "filled": only missing static fields of a late event; "stale": nothing. */
@@ -78,24 +78,24 @@ export interface Applied {
 }
 
 const emptyCopy = (marketId: string, now: Date): MarketState => ({
-  updatedAt: now,
-  settledAt: null,
-  resolvedAt: null,
-  closedAt: null,
-  openedAt: null,
-  fundedAt: null,
-  returnedMicro: null,
-  payoutTotalMicro: null,
-  fundingMicro: null,
+  marketId,
+  status: "funded",
+  version: 0,
   creatorId: null,
-  startingPriceMicro: null,
-  closeTime: null,
   question: null,
+  closeTime: null,
+  startingPriceMicro: null,
+  fundingMicro: null,
   tradeSequence: 0,
   outcome: null,
-  version: 0,
-  status: "funded",
-  marketId,
+  payoutTotalMicro: null,
+  returnedMicro: null,
+  fundedAt: null,
+  openedAt: null,
+  closedAt: null,
+  resolvedAt: null,
+  settledAt: null,
+  updatedAt: now,
 });
 
 // Funding
