@@ -1,71 +1,53 @@
-// JSON schemas of the routes: they validate input and shape output. A response schema also lists what may leave; a
-// field that is not named here is dropped by the serializer.
-const integer = { type: "integer" } as const;
-const uuid = { type: "string", format: "uuid" } as const;
-/** Whole credits, as payments and markets carry them. */
-const amount = { type: "integer", minimum: 1, maximum: 1_000_000 } as const;
-const dateTime = { type: "string", format: "date-time" } as const;
-const userIdText = { type: "string", minLength: 1, maxLength: 255 } as const;
+// Route schemas. Input schemas validate; a response schema also whitelists what leaves, since the serializer drops
+// every member it does not name, and writes the named ones in the order listed here.
+const whole = { type: "integer" } as const;
+const text = { type: "string" } as const;
+const id = { type: "string", format: "uuid" } as const;
+const timestamp = { type: "string", format: "date-time" } as const;
 
-const fieldError = {
-  type: "object",
-  properties: { field: { type: "string" }, message: { type: "string" } },
-} as const;
+/** Whole credits, as the payments and markets services carry them. */
+const credits = { type: "integer", minimum: 1, maximum: 1_000_000 } as const;
+const userRef = { type: "string", minLength: 1, maxLength: 255 } as const;
 
-// RFC 9457 allows extension members next to the fixed ones; a problem may also list the fields that are wrong.
+function shape<const P extends Record<string, unknown>>(properties: P) {
+  return { type: "object", properties } as const;
+}
+
+/** A request body that names every member it accepts and refuses any other. */
+function strictBody<const P extends Record<string, unknown>>(required: readonly (keyof P & string)[], properties: P) {
+  return { type: "object", additionalProperties: false, required, properties } as const;
+}
+
+// A problem may carry members beyond the fixed ones (RFC 9457), and lists the wrong fields of an invalid request.
 export const problemSchema = {
-  type: "object",
+  ...shape({
+    type: text,
+    title: text,
+    status: whole,
+    detail: text,
+    instance: text,
+    code: text,
+    errors: { type: "array", items: shape({ field: text, message: text }) },
+  }),
   additionalProperties: true,
-  properties: {
-    type: { type: "string" },
-    title: { type: "string" },
-    status: integer,
-    detail: { type: "string" },
-    instance: { type: "string" },
-    code: { type: "string" },
-    errors: { type: "array", items: fieldError },
-  },
 } as const;
 
-const errorResponses = { "4xx": problemSchema, "5xx": problemSchema } as const;
+const failures = { "4xx": problemSchema, "5xx": problemSchema } as const;
 
-const fundedResponse = {
-  type: "object",
-  properties: { marketId: uuid, amount: integer, fundedAt: dateTime },
-} as const;
+const funding = shape({ marketId: id, amount: whole, fundedAt: timestamp });
 
 export const schemas = {
   health: {
-    response: {
-      200: { type: "object", properties: { status: { type: "string" } } },
-      ...errorResponses,
-    },
+    response: { 200: shape({ status: text }), ...failures },
   },
 
-  // The internal API.
+  // Internal API.
   fundMarket: {
-    body: {
-      type: "object",
-      additionalProperties: false,
-      required: ["marketId", "tenantId", "creatorId", "amount"],
-      properties: { marketId: uuid, tenantId: uuid, creatorId: userIdText, amount },
-    },
-    response: {
-      200: fundedResponse,
-      201: fundedResponse,
-      ...errorResponses,
-    },
+    body: strictBody(["marketId", "tenantId", "creatorId", "amount"], { marketId: id, tenantId: id, creatorId: userRef, amount: credits }),
+    response: { 200: funding, 201: funding, ...failures },
   },
   debitCredits: {
-    body: {
-      type: "object",
-      additionalProperties: false,
-      required: ["withdrawalId", "tenantId", "userId", "amount"],
-      properties: { withdrawalId: uuid, tenantId: uuid, userId: userIdText, amount },
-    },
-    response: {
-      200: { type: "object", properties: { withdrawalId: uuid, status: { type: "string" } } },
-      ...errorResponses,
-    },
+    body: strictBody(["withdrawalId", "tenantId", "userId", "amount"], { withdrawalId: id, tenantId: id, userId: userRef, amount: credits }),
+    response: { 200: shape({ withdrawalId: id, status: text }), ...failures },
   },
 };
