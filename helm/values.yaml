@@ -28,9 +28,13 @@ env:
   # Identity provider. The keys are fetched inside the cluster; the issuer here is that of a local cluster and prod sets
   # AUTH_ISSUER from the public host. The internal port trusts the same issuer and keys but wants the audience
   # INTERNAL_AUTH_AUDIENCE, and the claim INTERNAL_CLIENT_CLAIM names the calling service. The three client ids differ.
+  # A user token (public port) names the tenant in AUTH_TENANT_CLAIM, an object keyed by organization alias whose
+  # `groups` give the role; AUTH_ROLES_CLAIM holds the realm roles, of which only platform-admin is read.
   AUTH_ISSUER: http://localhost:8081/realms/chance
   AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
   AUTH_AUDIENCE: chance
+  AUTH_ROLES_CLAIM: realm_access.roles
+  AUTH_TENANT_CLAIM: organization
   INTERNAL_AUTH_AUDIENCE: chance
   INTERNAL_CLIENT_CLAIM: azp
   MARKET_MAKER_CLIENT_ID: market-maker

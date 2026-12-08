@@ -25,7 +25,7 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 8080,
       internalPort: 8081,
-      auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance" },
+      auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       internalAuth: { audience: "chance", clientClaim: "azp", marketsClientId: "markets", paymentsClientId: "payments", marketMakerClientId: "market-maker" },
       logLevel: "info",
       tradingRules: { ordersEnabled: true, orderAmountMax: 100_000, maxOffersPerSide: 10 },
@@ -43,6 +43,8 @@ describe("loadConfig", () => {
       jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
       issuer: "http://localhost:8081/realms/chance",
       audience: "chance",
+      rolesClaim: "realm_access.roles",
+      tenantClaim: "organization",
     });
     expect(config.internalAuth.audience).toBe("chance");
   });
@@ -65,6 +67,8 @@ describe("loadConfig", () => {
       RUNTIME_CONFIG_FILE: "/etc/trading/runtime/runtime.env",
       RUNTIME_CONFIG_POLL_MS: "2000",
       SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS),
+      AUTH_ROLES_CLAIM: "roles",
+      AUTH_TENANT_CLAIM: "orgs",
       INTERNAL_AUTH_AUDIENCE: "chance-internal",
       INTERNAL_CLIENT_CLAIM: "client_id",
       MARKETS_CLIENT_ID: "m",
@@ -76,7 +80,7 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 9000,
       internalPort: 9001,
-      auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance" },
+      auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
       internalAuth: { audience: "chance-internal", clientClaim: "client_id", marketsClientId: "m", paymentsClientId: "p", marketMakerClientId: "mm" },
       logLevel: "debug",
       tradingRules: { ordersEnabled: false, orderAmountMax: 500, maxOffersPerSide: 4 },

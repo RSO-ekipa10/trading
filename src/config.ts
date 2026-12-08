@@ -28,6 +28,10 @@ export interface AuthConfig {
   jwksUrl: string;
   issuer: string;
   audience: string;
+  /** Dot path of the realm roles; only `platform-admin` is read from it. */
+  rolesClaim: string;
+  /** Dot path of the organizations, an object keyed by alias; the alias is the tenant and its `groups` give the role. */
+  tenantClaim: string;
 }
 
 /**
@@ -79,9 +83,13 @@ export const MAX_SHUTDOWN_DELAY_MS = 15_000;
 /** The internal port of a local run, next to a local identity provider that listens on 8081. */
 export const LOCAL_INTERNAL_PORT = 8091;
 
+/** Where Keycloak puts the realm roles and the organizations in a token. */
+const DEFAULT_ROLES_CLAIM = "realm_access.roles";
+const DEFAULT_TENANT_CLAIM = "organization";
+
 // What a local run assumes about the identity provider on port 8081 of the developer's machine. Tokens are verified
 // in every environment.
-const LOCAL_AUTH: AuthConfig = {
+const LOCAL_AUTH: Omit<AuthConfig, "rolesClaim" | "tenantClaim"> = {
   jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
   issuer: "http://localhost:8081/realms/chance",
   audience: "chance",
@@ -207,6 +215,8 @@ function readAuth(settings: Settings, isLocal: boolean): AuthConfig {
     jwksUrl: settings.httpUrl("AUTH_JWKS_URL", jwksUrl) ?? LOCAL_AUTH.jwksUrl,
     issuer: need("AUTH_ISSUER", "the issuer of the tokens", LOCAL_AUTH.issuer),
     audience: need("AUTH_AUDIENCE", "the audience of the tokens", LOCAL_AUTH.audience),
+    rolesClaim: settings.string("AUTH_ROLES_CLAIM") ?? DEFAULT_ROLES_CLAIM,
+    tenantClaim: settings.string("AUTH_TENANT_CLAIM") ?? DEFAULT_TENANT_CLAIM,
   };
 }
 

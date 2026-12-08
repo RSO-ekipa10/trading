@@ -1,8 +1,9 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { InsufficientCredits } from "../../usecases/errors.js";
 import type { ServiceClient } from "../../usecases/ports.js";
 import type { BotBook, BotMarket, InternalUseCases } from "../../usecases/use-cases.js";
 import type { RequestHook } from "../auth.js";
+import { idempotencyKeyOf } from "../context.js";
 import { schemas } from "../schemas.js";
 import { serviceCallerOf } from "../service-auth.js";
 
@@ -38,12 +39,6 @@ const botMarketBody = (market: BotMarket) => ({ ...market, closeTime: market.clo
 
 const botBookBody = (book: BotBook) => ({ ...book, market: botMarketBody(book.market) });
 
-/** The Idempotency-Key header as sent; each use case says what it has to equal. */
-function headerKey(request: FastifyRequest): string | undefined {
-  const value = request.headers["idempotency-key"];
-  return typeof value === "string" ? value : undefined;
-}
-
 /**
  * The routes of the internal port. Authentication comes first (401), then the check that the route's one service is
  * calling (403), and only then is the body validated. These callers are trusted, so funding and debits name the tenant
@@ -58,7 +53,7 @@ export function registerInternalRoutes(app: FastifyInstance, useCases: InternalU
     { schema: schemas.fundMarket, onRequest: authenticate, preValidation: requireClient("markets") },
     async (request, reply) => {
       const { marketId, tenantId, creatorId, amount } = request.body;
-      const outcome = await useCases.fundMarket.execute({ caller: serviceCallerOf(request), idempotencyKey: headerKey(request), marketId, tenantId, creatorId, amount });
+      const outcome = await useCases.fundMarket.execute({ caller: serviceCallerOf(request), idempotencyKey: idempotencyKeyOf(request), marketId, tenantId, creatorId, amount });
       const { funding } = outcome;
       return reply.code(outcome.created ? 201 : 200).send({ marketId: funding.marketId, amount: funding.amount, fundedAt: funding.fundedAt.toISOString() });
     },
@@ -70,7 +65,7 @@ export function registerInternalRoutes(app: FastifyInstance, useCases: InternalU
     { schema: schemas.debitCredits, onRequest: authenticate, preValidation: requireClient("payments") },
     async (request, reply) => {
       const { withdrawalId, tenantId, userId, amount } = request.body;
-      const debit = await useCases.debitWithdrawal.execute({ caller: serviceCallerOf(request), idempotencyKey: headerKey(request), withdrawalId, tenantId, userId, amount });
+      const debit = await useCases.debitWithdrawal.execute({ caller: serviceCallerOf(request), idempotencyKey: idempotencyKeyOf(request), withdrawalId, tenantId, userId, amount });
       if (debit.kind === "insufficient_credits") throw new InsufficientCredits("The user's credits are too few for this withdrawal");
       return reply.code(200).send({ withdrawalId: debit.withdrawalId, status: "debited" });
     },

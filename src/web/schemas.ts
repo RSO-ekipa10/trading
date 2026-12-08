@@ -61,6 +61,37 @@ const botBook = shape({
   offersPricedOnSequence: nullableWhole,
 });
 
+const fill = shape({ priceMicro: whole, sharesMicro: whole, costMicro: whole });
+
+const quote = shape({
+  marketId: id,
+  side,
+  amount: whole,
+  sharesMicro: whole,
+  costMicro: whole,
+  averagePriceMicro: whole,
+  worstPriceMicro: whole,
+  fills: { type: "array", items: fill },
+  tradeSequence: whole,
+  quotedAt: timestamp,
+});
+
+const order = shape({
+  tradeId: text,
+  marketId: id,
+  side,
+  amount: whole,
+  sharesMicro: whole,
+  costMicro: whole,
+  averagePriceMicro: whole,
+  worstPriceMicro: whole,
+  fills: { type: "array", items: fill },
+  tradeSequence: whole,
+  executedAt: timestamp,
+  balanceMicro: whole,
+  position: shape({ marketId: id, yesMicro: whole, noMicro: whole }),
+});
+
 const marketPath = { type: "object", required: ["marketId"], properties: { marketId: id } } as const;
 
 /** An offer the market maker sends. The domain checks the same grid again; this keeps malformed JSON out. */
@@ -103,5 +134,20 @@ export const schemas = {
       offers: { type: "array", maxItems: 100, items: offerInput },
     }),
     response: { 200: botBook, ...failures },
+  },
+
+  // Public API.
+  getQuote: {
+    querystring: strictBody(["marketId", "side", "amount"], { marketId: id, side, amount: credits }),
+    response: { 200: quote, ...failures },
+  },
+  placeOrder: {
+    body: strictBody(["marketId", "side", "amount"], {
+      marketId: id,
+      side,
+      amount: credits,
+      maxAveragePriceMicro: { type: "integer", minimum: 1, maximum: 999_999 },
+    }),
+    response: { 200: order, 201: order, ...failures },
   },
 };

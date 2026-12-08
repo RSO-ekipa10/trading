@@ -154,6 +154,12 @@ export type PlacedOrder = {
  */
 export type PlaceOrderUseCase = UseCase<PlaceOrderInput, PlacedOrder>;
 
+/** What the public web application needs. */
+export interface TradingUseCases {
+  getQuote: GetQuoteUseCase;
+  placeOrder: PlaceOrderUseCase;
+}
+
 // --- Internal API (the internal port, services only) ---
 
 export type FundMarketInput = {

@@ -1,8 +1,8 @@
 # trading
 
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
-the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, and keeps
-tenants and credits in memory.
+the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
+tenants and credits in memory, and lets traders quote and buy shares from the market maker's offers.
 
 ## Configuration
 
@@ -17,6 +17,8 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
 | `AUTH_AUDIENCE` | required (local: `chance`) | The audience (`aud`) tokens must carry |
+| `AUTH_ROLES_CLAIM` | `realm_access.roles` | Where a user token carries the realm roles (a dot path); only `platform-admin` is read from it |
+| `AUTH_TENANT_CLAIM` | `organization` | Where a user token carries its organizations (a dot path): an object keyed by organization alias, which is the tenant id, whose entry holds the `groups` that give the caller's role |
 | `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
 | `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
@@ -67,6 +69,44 @@ The tests check the code against them; so far the health answers are checked aga
   never in favour of the person asking, by less than one microunit per fill. Withdrawals take whole credits.
 - Credits and shares live in a ledger of event streams, one per user account and one per market's bot account. A pure
   `evolve` folds the events of a stream and refuses any balance or holding below zero (ADR-056).
+
+## Public API
+
+Port 8080 (`PORT`), reached through the gateway under the prefix `/v1/trading`. Every endpoint needs a user's bearer
+token; the contract is [`contracts/openapi.yaml`](contracts/openapi.yaml).
+
+| Endpoint | Who | Answers |
+|---|---|---|
+| `GET /v1/trading/quote?marketId=&side=&amount=` | trader, tenant admin | What `amount` credits would buy now: shares, cost, average and worst price, the fills and the `tradeSequence` the quote was made on. `409 market_not_open`, `409 insufficient_liquidity` with the largest whole `maxAmount` the offers can take |
+| `POST /v1/trading/orders` | trader | Buys `side` (`YES` or `NO`) of `marketId` for exactly `amount` credits from the cheapest offers, all or nothing. `Idempotency-Key` is required (8 to 128 visible ASCII characters). `201` bought, `200` a repeat of a key that completed before |
+
+The body of an order is `{marketId, side, amount, maxAveragePriceMicro?}`, and unknown fields are `400`. With
+`maxAveragePriceMicro` the order is refused with `409 price_limit_exceeded`, carrying a fresh `quote`, when its average
+price would be higher.
+
+The user token follows token contract v2, where a user may belong to several organizations (the tenants):
+
+- **Tenant.** The claim `AUTH_TENANT_CLAIM` names exactly one organization, and its alias is the tenant id (a UUID). A
+  token that names several is `401`; one that names none, or an alias that is no UUID, is `403`.
+- **Role.** The role is the caller's group in that organization: exactly one entry, `/trader` or `/tenant-admin`. No
+  group, both, an unknown one or a claim of another shape is `403`. The realm roles `trader` and `tenant-admin` are not
+  read; a token that has only those is `403`.
+- **Platform admin.** `platform-admin` stays a realm role (`AUTH_ROLES_CLAIM`). It is `403` on every trading endpoint,
+  also when the token names an organization.
+
+A tenant admin may ask for quotes but never orders (`403`). The tenant always comes from the token, never from the
+request.
+
+- `401`: the token is missing or wrong (expired, bad signature, wrong issuer or audience, unknown key).
+- `409` on an order: `market_not_open` (not open, not funded or past its close time), `insufficient_credits`,
+  `insufficient_liquidity`, `price_limit_exceeded`. A refused order is not stored under its key, so the key can be used
+  again once the cause is gone.
+- `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
+- `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
+  (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
+  changing under the order (`concurrent_update`) or orders are paused (`orders_paused`, runtime key `ORDERS_ENABLED`).
+- An amount above `ORDER_AMOUNT_MAX` is `400`. A retry of an order that already went through answers `200` with the
+  stored result, even after the maximum was lowered or orders were paused.
 
 ## Internal API
 
@@ -190,12 +230,15 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 ## What it needs
 
-- An **identity provider** (Keycloak) whose realm issues the service tokens: one client for each of `markets`,
-  `payments` and `market-maker`, with the audience `INTERNAL_AUTH_AUDIENCE`.
+- An **identity provider** (Keycloak) whose realm issues the user tokens of contract v2 (the organization claim with its
+  groups) and the service tokens: one client for each of `markets`, `payments` and `market-maker`, with the audience
+  `INTERNAL_AUTH_AUDIENCE`.
 - **Markets**, which funds each market on the internal port and announces `MarketOpened`, `MarketClosed` and
   `MarketResolved`.
 - **Payments**, which calls the debit endpoint of the internal port.
 - The **market maker**, which lists the open markets and reads and replaces the bot's book.
+- The **API gateway**, which routes `/v1/trading` to the public port. The health paths and the internal API are not
+  routed.
 
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
 `TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
@@ -216,7 +259,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes and buy orders), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
-| `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks, the routes | use cases |
+| `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |

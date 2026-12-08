@@ -1,4 +1,5 @@
 import { createRemoteJWKSet } from "jose";
+import type { JWTVerifyGetKey } from "jose";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
@@ -9,13 +10,16 @@ import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { FundMarket } from "./usecases/fund-market.js";
 import { GetBotBook } from "./usecases/get-bot-book.js";
+import { GetQuote } from "./usecases/get-quote.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
+import { PlaceOrder } from "./usecases/place-order.js";
 import type { Logger } from "./usecases/ports.js";
 import { ReplaceBotOrders } from "./usecases/replace-bot-orders.js";
 import { requestHash } from "./usecases/support.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
+import type { AuthOptions } from "./web/auth.js";
 import type { ServiceAuthOptions } from "./web/service-auth.js";
 
 // Composition root: the only place that knows the concrete store, clock and web applications.
@@ -33,9 +37,13 @@ function readConfigOrExit(): Config {
   }
 }
 
-function internalAuthOptions({ auth, internalAuth }: Config): ServiceAuthOptions {
+function publicAuthOptions({ auth }: Config, getKey: JWTVerifyGetKey): AuthOptions {
+  return { issuer: auth.issuer, audience: auth.audience, getKey, rolesClaim: auth.rolesClaim, tenantClaim: auth.tenantClaim };
+}
+
+function internalAuthOptions({ auth, internalAuth }: Config, jwks: JWTVerifyGetKey): ServiceAuthOptions {
   return {
-    jwks: createRemoteJWKSet(new URL(auth.jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS }),
+    jwks,
     issuer: auth.issuer,
     audience: internalAuth.audience,
     clientClaim: internalAuth.clientClaim,
@@ -94,9 +102,14 @@ async function main(): Promise<void> {
   // Set by the first SIGTERM; the readiness probe reports it.
   let draining = false;
 
+  // Both ports trust the same issuer and keys, so they share one key set and its cache.
+  const getKey = createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS });
+
   const publicApp = buildPublicApp({
     logger,
     health: { ping: () => store.ping(), isDraining: () => draining },
+    useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }) },
+    auth: publicAuthOptions(config, getKey),
   });
   const internalApp = buildInternalApp({
     logger,
@@ -107,7 +120,7 @@ async function main(): Promise<void> {
       getBotBook: new GetBotBook(deps),
       replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
     },
-    auth: internalAuthOptions(config),
+    auth: internalAuthOptions(config, getKey),
   });
 
   await grantSeedCredits(config, store, new GrantCredits(deps), logger);
