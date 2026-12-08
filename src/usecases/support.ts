@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { LedgerMeta } from "../domain/ledger.js";
 import { natsSubject } from "../domain/events.js";
+import { isMarketId } from "../domain/ledger.js";
+import { isTenantId } from "../domain/tenant.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
-import { ConcurrentUpdate, LedgerConflict } from "./errors.js";
+import { ConcurrentUpdate, LedgerConflict, ValidationFailed } from "./errors.js";
 import type { IdGenerator, OutboxMessage, ServiceCaller } from "./ports.js";
 
 // --- Names: inbox consumers and idempotency scopes ---
@@ -17,6 +19,45 @@ export const FUNDING_SCOPE = "funding";
 
 /** Idempotency scope of the withdrawal debits; the key is the withdrawal id and is kept for good. */
 export const DEBIT_SCOPE = "debit";
+
+// --- Pages ---
+
+/** The market maker walks the open markets of every tenant every 30 to 60 seconds (ADR-041), hence larger pages. */
+export const DEFAULT_BOT_PAGE_SIZE = 100;
+export const MAX_BOT_PAGE_SIZE = 500;
+
+/** The page size asked for, an integer from 1 to `max`; `fallback` when none was asked for. */
+export function pageSize(limit: number | undefined, fallback: number, max: number): number {
+  const size = limit ?? fallback;
+  if (Number.isInteger(size) && size >= 1 && size <= max) return size;
+  throw new ValidationFailed([{ field: "limit", message: `limit must be an integer from 1 to ${max}` }]);
+}
+
+/** Where a page of open markets ended: the last market and its tenant. */
+export interface MarketCursor {
+  tenantId: string;
+  marketId: string;
+}
+
+// A cursor is opaque to clients (base64url of a small JSON object) and checked completely, so a made-up one is a 400
+// and never reaches the database.
+export function encodeMarketCursor({ tenantId, marketId }: MarketCursor): string {
+  return Buffer.from(JSON.stringify({ t: tenantId, m: marketId }), "utf8").toString("base64url");
+}
+
+/** The position a cursor names; null when there is no cursor. */
+export function decodeMarketCursor(cursor: string | undefined): MarketCursor | null {
+  if (cursor === undefined) return null;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    // Not JSON: refused below like any other bad cursor.
+  }
+  const { t, m } = (parsed ?? {}) as { t?: unknown; m?: unknown };
+  if (isTenantId(t) && isMarketId(m)) return { tenantId: t.toLowerCase(), marketId: m.toLowerCase() };
+  throw new ValidationFailed([{ field: "cursor", message: "The cursor is not valid" }]);
+}
 
 // --- Request fingerprints ---
 

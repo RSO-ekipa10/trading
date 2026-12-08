@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ConcurrentUpdate, LedgerConflict } from "../../src/usecases/errors.js";
-import { CONFLICT_ATTEMPTS, requestHash, stableStringify, withConflictRetry } from "../../src/usecases/support.js";
+import { ConcurrentUpdate, LedgerConflict, ValidationFailed } from "../../src/usecases/errors.js";
+import { CONFLICT_ATTEMPTS, pageSize, requestHash, stableStringify, withConflictRetry } from "../../src/usecases/support.js";
 
 describe("withConflictRetry", () => {
   const lost = () => new LedgerConflict("version", "account:a");
@@ -47,5 +47,19 @@ describe("request fingerprints", () => {
     expect(requestHash({ marketId: "m", amount: 5 })).toBe(requestHash({ amount: 5, marketId: "m" }));
     expect(requestHash({ amount: 5 })).not.toBe(requestHash({ amount: 6 }));
     expect(requestHash({ amount: 5 })).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("pageSize", () => {
+  it("takes the size asked for, or the fallback when none was", () => {
+    expect(pageSize(25, 100, 500)).toBe(25);
+    expect(pageSize(undefined, 100, 500)).toBe(100);
+    expect([pageSize(1, 100, 500), pageSize(500, 100, 500)]).toEqual([1, 500]);
+  });
+
+  it.each([0, -1, 501, 2.5, Number.NaN])("refuses %s and names the limit", (limit) => {
+    const refuse = () => pageSize(limit, 100, 500);
+    expect(refuse).toThrow(ValidationFailed);
+    expect(refuse).toThrow(expect.objectContaining({ fields: [{ field: "limit", message: "limit must be an integer from 1 to 500" }] }));
   });
 });

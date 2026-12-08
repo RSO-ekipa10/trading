@@ -294,6 +294,9 @@ export type UseCaseDeps = {
   logger: Logger;
 };
 
+/** What the use cases that apply the trading rules are built from. */
+export type RuleDeps = UseCaseDeps & { rules: TradingRulesSource };
+
 // --- Who is calling ---
 
 /** The ids that tie a request to the events it causes. */

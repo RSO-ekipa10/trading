@@ -68,6 +68,13 @@ export class MarketNotOpen extends Conflict {
   }
 }
 
+/** The market maker priced its offers on a book that a trade has changed since (ADR-041); it reads the book again. */
+export class StaleSequence extends Conflict {
+  constructor(tradeSequence: number) {
+    super("stale_sequence", "A trade happened since basedOnSequence; read the book again", { tradeSequence });
+  }
+}
+
 /** The balance cannot cover the request. */
 export class InsufficientCredits extends Conflict {
   constructor(message = "The balance cannot cover the request", extra: Readonly<Record<string, unknown>> = {}) {

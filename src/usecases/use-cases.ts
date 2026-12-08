@@ -1,4 +1,6 @@
 import type { MarketEventNotice, PaymentEventNotice } from "../domain/consumed.js";
+import type { MarketStatus } from "../domain/market-state.js";
+import type { Offer } from "../domain/order-book.js";
 import type { TenantCreatedNotice } from "../domain/tenant.js";
 import type { ServiceCaller } from "./ports.js";
 
@@ -125,6 +127,73 @@ export type DebitResult = { kind: "debited" | "insufficient_credits"; withdrawal
 
 /** The debit of a withdrawal for payments. Errors: ValidationFailed, IdempotencyKeyReused. */
 export type DebitWithdrawalUseCase = UseCase<DebitInput, DebitResult>;
+
+// The market maker's endpoints. The bot's offers live in trading (ADR-019, ADR-041).
+
+export type PageOf<T> = {
+  items: T[];
+  /** Opaque; pass it back to get the page after this one. Null on the last page. */
+  nextCursor: string | null;
+};
+
+/** A market copy as the market maker sees it. */
+export type BotMarket = {
+  marketId: string;
+  tenantId: string;
+  status: MarketStatus;
+  version: number;
+  closeTime: Date | null;
+  startingPriceMicro: number | null;
+  fundingMicro: number | null;
+  tradeSequence: number;
+};
+
+export type ListOpenMarketsInput = {
+  caller: ServiceCaller;
+  /** A page of at most this many markets (1 to 500, default 100). */
+  limit?: number | undefined;
+  cursor?: string | undefined;
+};
+
+/** The open markets of every tenant, by tenant id and then market id. Errors: ValidationFailed. */
+export type ListOpenMarketsUseCase = UseCase<ListOpenMarketsInput, PageOf<BotMarket>>;
+
+export type BotBookInput = {
+  caller: ServiceCaller;
+  marketId: string;
+};
+
+export type BotBook = {
+  market: BotMarket;
+  /** The market's bot account: its credits and both holdings. */
+  holdings: { balanceMicro: number; yesMicro: number; noMicro: number };
+  offers: Offer[];
+  /** The market's trade sequence now, which the next ReplaceBotOrders must send as `basedOnSequence`. */
+  tradeSequence: number;
+  /**
+   * The trade sequence the resting offers were priced on, null without offers. For information only: a fill leaves it
+   * as it was, so after a trade it is behind `tradeSequence`.
+   */
+  offersPricedOnSequence: number | null;
+};
+
+/** The tenant comes from the market directory. Errors: ValidationFailed, NotFound. */
+export type GetBotBookUseCase = UseCase<BotBookInput, BotBook>;
+
+export type ReplaceBotOrdersInput = BotBookInput & {
+  /** Must equal the market's trade sequence now (`BotBook.tradeSequence`). */
+  basedOnSequence: number;
+  /** The shape was checked by the web layer; the domain checks the rest. */
+  offers: unknown;
+};
+
+/**
+ * Replaces all offers of one market in one transaction; only that market's bot account is read, the ledger is not
+ * written. The offers are accepted while the copy is funded or open: markets funds before it announces MarketOpened, so
+ * the bot may quote before trading has handled that event, while orders wait for "open".
+ * Errors: ValidationFailed (also crossed_offers), NotFound, Conflict stale_sequence, market_not_open, insufficient_holdings.
+ */
+export type ReplaceBotOrdersUseCase = UseCase<ReplaceBotOrdersInput, BotBook>;
 
 /** What the internal web application needs. */
 export interface InternalUseCases {

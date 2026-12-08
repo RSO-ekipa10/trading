@@ -1,16 +1,20 @@
 import { expect } from "vitest";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import type { MarketEventNotice, PaymentEventNotice } from "../../src/domain/consumed.js";
+import type { Offer } from "../../src/domain/order-book.js";
 import type { Outcome } from "../../src/domain/units.js";
 import { DebitWithdrawal } from "../../src/usecases/debit-withdrawal.js";
 import { FundMarket } from "../../src/usecases/fund-market.js";
+import { GetBotBook } from "../../src/usecases/get-bot-book.js";
 import { GrantCredits } from "../../src/usecases/grant-credits.js";
+import { ListOpenMarkets } from "../../src/usecases/list-open-markets.js";
 import type { Actor, Store, TenantRepositories } from "../../src/usecases/ports.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
 import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
 import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
+import { ReplaceBotOrders } from "../../src/usecases/replace-bot-orders.js";
 import { ReplayLedger } from "../../src/usecases/replay-ledger.js";
-import { CREATOR, MARKET_1, MARKET_2, RecordingLogger, SequentialIds, TENANT_A, TENANT_B, TRADER, TestClock, actor, closeTimeIn, serviceCaller } from "../support/fakes.js";
+import { CREATOR, MARKET_1, MARKET_2, RecordingLogger, SequentialIds, TENANT_A, TENANT_B, TRADER, TestClock, TestRules, actor, closeTimeIn, serviceCaller } from "../support/fakes.js";
 
 // The use cases wired over a memory store, and the scenario helpers the use-case tests share.
 
@@ -30,6 +34,7 @@ export async function createCore({ provision = true, autoProvision = false }: Co
   const clock = new TestClock();
   const ids = new SequentialIds();
   const logger = new RecordingLogger();
+  const rules = new TestRules();
   const store = new MemoryStore({ autoProvision });
   if (provision) {
     for (const tenantId of [TENANT_A, TENANT_B]) await store.repositories.tenants.provision(tenantId, clock.now());
@@ -41,10 +46,13 @@ export async function createCore({ provision = true, autoProvision = false }: Co
     recordPaymentEvent: new RecordPaymentEvent(deps),
     fundMarket: new FundMarket(deps),
     debitWithdrawal: new DebitWithdrawal(deps),
+    listOpenMarkets: new ListOpenMarkets(store),
+    getBotBook: new GetBotBook(deps),
+    replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
     grantCredits: new GrantCredits(deps),
     replayLedger: new ReplayLedger(deps),
   };
-  return { store, clock, ids, logger, deps, useCases };
+  return { store, clock, ids, logger, rules, deps, useCases };
 }
 
 export type Core = Awaited<ReturnType<typeof createCore>>;
@@ -129,6 +137,43 @@ export function fundInput(marketId = MARKET_1, amount = 1000, overrides: { tenan
     tenantId: overrides.tenantId ?? TENANT_A,
     creatorId: overrides.creatorId ?? CREATOR,
   };
+}
+
+// --- The bot's book ---
+
+/** Backed by a market funded with 1000 credits, and not crossed: the cheapest YES and NO together cost 1.00. */
+export const DEFAULT_OFFERS: Offer[] = [
+  { side: "YES", priceMicro: 400_000, sharesMicro: 100 * CREDIT },
+  { side: "YES", priceMicro: 450_000, sharesMicro: 200 * CREDIT },
+  { side: "NO", priceMicro: 600_000, sharesMicro: 100 * CREDIT },
+  { side: "NO", priceMicro: 650_000, sharesMicro: 200 * CREDIT },
+];
+
+/** Replaces the bot's book the way the market maker does: based on the trade sequence it has just read. */
+export async function putOffers(core: Core, marketId: string, offers: readonly Offer[]) {
+  const caller = serviceCaller("market-maker");
+  const { tradeSequence } = await core.useCases.getBotBook.execute({ caller, marketId });
+  return core.useCases.replaceBotOrders.execute({ caller, marketId, basedOnSequence: tradeSequence, offers });
+}
+
+export interface OpenMarketOptions {
+  marketId?: string;
+  tenantId?: string;
+  creatorId?: string;
+  /** Credits the creator is given and funds the market with. */
+  credits?: number;
+  closeTime?: Date;
+  offers?: readonly Offer[];
+}
+
+/** A market whose creator is granted `credits` and funds it, that is then opened and quoted with `offers`. */
+export async function openMarket(core: Core, options: OpenMarketOptions = {}): Promise<string> {
+  const { marketId = MARKET_1, tenantId = TENANT_A, creatorId = CREATOR, credits = 1000, closeTime, offers = DEFAULT_OFFERS } = options;
+  await grant(core, creatorId, credits, tenantId);
+  await core.useCases.fundMarket.execute(fundInput(marketId, credits, { tenantId, creatorId }));
+  await core.useCases.recordMarketEvent.execute(marketOpened(core, { marketId, tenantId, creatorId, ...(closeTime ? { closeTime } : {}) }));
+  await putOffers(core, marketId, offers);
+  return marketId;
 }
 
 // --- Events of payments ---
