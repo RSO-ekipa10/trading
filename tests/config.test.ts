@@ -28,7 +28,7 @@ describe("loadConfig", () => {
       auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       internalAuth: { audience: "chance", clientClaim: "azp", marketsClientId: "markets", paymentsClientId: "payments", marketMakerClientId: "market-maker" },
       logLevel: "info",
-      tradingRules: { ordersEnabled: true, orderAmountMax: 100_000, maxOffersPerSide: 10 },
+      tradingRules: { orderAmountMax: 100_000, maxOffersPerSide: 10, ordersEnabled: true },
       runtimeConfigFile: null,
       runtimeConfigPollMs: 10_000,
       shutdownDelayMs: 5000,
@@ -83,7 +83,7 @@ describe("loadConfig", () => {
       auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
       internalAuth: { audience: "chance-internal", clientClaim: "client_id", marketsClientId: "m", paymentsClientId: "p", marketMakerClientId: "mm" },
       logLevel: "debug",
-      tradingRules: { ordersEnabled: false, orderAmountMax: 500, maxOffersPerSide: 4 },
+      tradingRules: { orderAmountMax: 500, maxOffersPerSide: 4, ordersEnabled: false },
       runtimeConfigFile: "/etc/trading/runtime/runtime.env",
       runtimeConfigPollMs: 2000,
       shutdownDelayMs: MAX_SHUTDOWN_DELAY_MS,
@@ -118,10 +118,10 @@ describe("loadConfig", () => {
     });
     expect(problems).toEqual([
       "APP_ENV must be lowercase letters, digits and dashes",
-      "PORT must be an integer from 1 to 65535",
       "LOG_LEVEL must be one of: fatal, error, warn, info, debug, trace, silent",
-      "ORDERS_ENABLED must be true or false",
       "MAX_OFFERS_PER_SIDE must be an integer from 1 to 50",
+      "ORDERS_ENABLED must be true or false",
+      "PORT must be an integer from 1 to 65535",
       "SHUTDOWN_DELAY_MS must be an integer from 0 to 15000",
     ]);
     expect(problems.join("\n")).not.toMatch(/Prod!|loud|yes/);
@@ -140,7 +140,7 @@ describe("loadConfig", () => {
   });
 
   it("puts every problem into the message of the ConfigError", () => {
-    expect(() => loadConfig({ ...AUTH_ENV, PORT: "0", LOG_LEVEL: "loud" })).toThrow(/Invalid configuration:\n- PORT .*\n- LOG_LEVEL /);
+    expect(() => loadConfig({ ...AUTH_ENV, PORT: "0", LOG_LEVEL: "loud" })).toThrow(/Invalid configuration:\n- LOG_LEVEL .*\n- PORT /);
   });
 });
 
@@ -175,7 +175,7 @@ describe("runtime file (ADR-037)", () => {
 
   it("applies the runtime keys, takes the startup value for those it leaves out and reports other keys", () => {
     const { settings, problems } = parseRuntimeFile("# comment\nORDERS_ENABLED=false\nORDER_AMOUNT_MAX=250\nPORT=1\n\nLOG_LEVEL=warn\n", startup);
-    expect(settings).toEqual({ logLevel: "warn", tradingRules: { ordersEnabled: false, orderAmountMax: 250, maxOffersPerSide: 10 } });
+    expect(settings).toEqual({ logLevel: "warn", tradingRules: { orderAmountMax: 250, maxOffersPerSide: 10, ordersEnabled: false } });
     expect(problems).toEqual([`Line 4: PORT is not a runtime key ${KEYS}`]);
   });
 
@@ -199,7 +199,7 @@ describe("runtime file (ADR-037)", () => {
   });
 
   it("keeps the value in force for an invalid key and goes back to the startup value for a key that is left out", () => {
-    const running = { logLevel: "warn", tradingRules: { ordersEnabled: false, orderAmountMax: 250, maxOffersPerSide: 4 } };
+    const running = { logLevel: "warn", tradingRules: { orderAmountMax: 250, maxOffersPerSide: 4, ordersEnabled: false } };
 
     const typos = parseRuntimeFile("ORDERS_ENABLED=flase\nORDER_AMOUNT_MAX=5O\nMAX_OFFERS_PER_SIDE=0\nLOG_LEVEL=loud", startup, [], running);
 

@@ -20,7 +20,7 @@ export interface RuntimeSettings {
 
 export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
   logLevel: "info",
-  tradingRules: { ordersEnabled: true, orderAmountMax: 100_000, maxOffersPerSide: 10 },
+  tradingRules: { orderAmountMax: 100_000, maxOffersPerSide: 10, ordersEnabled: true },
 };
 
 /** Where the identity provider's tokens are fetched from and what they must say. */
@@ -168,9 +168,9 @@ function readRuntime(settings: Settings, startup: RuntimeSettings, inForce: Runt
   return {
     logLevel: settings.oneOf("LOG_LEVEL", LOG_LEVELS, startup.logLevel, inForce.logLevel),
     tradingRules: {
-      ordersEnabled: settings.flag("ORDERS_ENABLED", from.ordersEnabled, now.ordersEnabled),
       orderAmountMax: settings.integer("ORDER_AMOUNT_MAX", from.orderAmountMax, 1, CREDIT_AMOUNT_MAX, now.orderAmountMax),
       maxOffersPerSide: settings.integer("MAX_OFFERS_PER_SIDE", from.maxOffersPerSide, 1, MAX_OFFERS_PER_SIDE_LIMIT, now.maxOffersPerSide),
+      ordersEnabled: settings.flag("ORDERS_ENABLED", from.ordersEnabled, now.ordersEnabled),
     },
   };
 }
@@ -241,8 +241,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(appEnv)) problems.push("APP_ENV must be lowercase letters, digits and dashes");
   const isLocal = appEnv === "local";
 
-  const seedCredits = parseSeedCredits(settings.string("SEED_CREDITS"), problems);
-  if (seedCredits.length > 0 && !isLocal) problems.push("SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data");
+  const runtime = readRuntime(settings, DEFAULT_RUNTIME_SETTINGS);
 
   const auth = readAuth(settings, isLocal);
   const internalAuth = readInternalAuth(settings, auth.audience);
@@ -252,7 +251,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const internalPort = settings.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
   if (port === internalPort) problems.push("PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each");
 
-  const runtime = readRuntime(settings, DEFAULT_RUNTIME_SETTINGS);
+  const seedCredits = parseSeedCredits(settings.string("SEED_CREDITS"), problems);
+  if (seedCredits.length > 0 && !isLocal) problems.push("SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data");
+
   const runtimeConfigPollMs = settings.integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000);
   // Nobody routes traffic to a local run, so it has nothing to drain.
   const shutdownDelayMs = settings.integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS);
@@ -284,7 +285,7 @@ export function runtimeKeysInEnv(env: NodeJS.ProcessEnv): string[] {
   return RUNTIME_KEYS.filter((key) => (env[key] ?? "").trim() !== "");
 }
 
-export interface RuntimeFileResult {
+interface RuntimeFileResult {
   settings: RuntimeSettings;
   /** Unknown keys, keys the environment overrides and invalid values; the watcher logs them. */
   problems: string[];
