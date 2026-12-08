@@ -20,9 +20,33 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
 | `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
-| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
+| `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
+| `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders; quotes, the portfolio and the internal API keep working |
+| `RUNTIME_CONFIG_FILE` | none | Path of the watched runtime file (the chart sets `/etc/trading/runtime/runtime.env`); without it no file is watched |
+| `RUNTIME_CONFIG_POLL_MS` | `10000` | How often that file is read again (1000 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | Drain time after SIGTERM (0 to 15000), see "Shutdown" |
 | `SEED_CREDITS` | empty | Local runs only: test credits to grant at startup, comma-separated `<tenantId>/<userId>=<credits>` (UUID tenant, 1 to 1 000 000 credits). Each entry is granted once. Refused unless `APP_ENV=local` |
+
+### Runtime configuration
+
+Four keys (`LOG_LEVEL`, `ORDER_AMOUNT_MAX`, `MAX_OFFERS_PER_SIDE`, `ORDERS_ENABLED`) change without a restart. The order
+is: defaults, then the watched file, then environment variables. A key set in the environment always wins, and the
+file's value for it is ignored and logged.
+
+- The file holds `KEY=value` lines; blank lines and lines starting with `#` are skipped, and the last of a repeated key
+  counts. The service reads it at start and then every `RUNTIME_CONFIG_POLL_MS`.
+- A key the file leaves out takes its startup value, so deleting a line undoes an override.
+- A value that is invalid (`ORDERS_ENABLED=flase`, `ORDER_AMOUNT_MAX=5O`) keeps the value in force, not the startup
+  value, so a typo never lifts a pause. A misspelled key name is only logged.
+- A missing or unreadable file never stops the service: it keeps its settings and logs the problem once.
+
+In the chart the four keys are the `runtime` block of the values. They are rendered into a second ConfigMap,
+`<release>-runtime`, which the Pods mount as the directory `/etc/trading/runtime` (never as a `subPath`, which would not
+update). The Deployment's checksum annotation leaves it out on purpose: a change reaches the running Pods within about a
+minute and does not restart them. The four keys live only there, so a value never has two sources.
+`ORDERS_ENABLED=false` pauses trading in an incident without a deploy.
 
 ## API
 
@@ -128,8 +152,8 @@ that were already on their way:
 
 1. **Drain.** `GET /health/ready` answers 503 from this moment. The service keeps serving for `SHUTDOWN_DELAY_MS`, the
    time the load balancer needs to stop sending requests.
-2. **Close.** The HTTP server stops accepting requests and finishes the ones in flight, then the process exits with
-   `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
+2. **Close.** The HTTP server stops accepting requests and finishes the ones in flight, then the runtime file watcher
+   stops and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
 
@@ -173,7 +197,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, and the in-memory store | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
@@ -191,9 +215,9 @@ and an image build. A merge to `main` also pushes the image to Docker Hub; the d
 The image holds `dist/` and the production dependencies, exposes ports 8080 and 8081, and runs as a non-root user on a read-only
 file system. `docker build -t trading .` builds it.
 
-The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081), a ConfigMap with the startup settings and a
-`helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
-schema bounds `SHUTDOWN_DELAY_MS`, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
+The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted
+into the Pod, and a `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
+schema bounds `SHUTDOWN_DELAY_MS`, `RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
 `helm lint` and not the rollout. The chart takes `image.digest`; with it the
 Pod pulls the image by digest.
 

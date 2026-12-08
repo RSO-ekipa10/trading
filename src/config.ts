@@ -1,9 +1,27 @@
+import { MAX_OFFERS_PER_SIDE_LIMIT } from "./domain/order-book.js";
 import { CREDIT_AMOUNT_MAX } from "./domain/units.js";
+import type { TradingRules } from "./usecases/ports.js";
 
 // Settings are read once at startup. A bad value stops the start with a message that names every problem; the values
-// themselves are never printed.
+// themselves are never printed. The runtime keys (RUNTIME_KEYS) are the exception to "once": their startup value comes
+// from here, and the watcher of RUNTIME_CONFIG_FILE (src/adapters/runtime-config.ts) re-applies them while the service
+// runs (ADR-037). Precedence, lowest first: defaults, the file, the environment.
 
 export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
+
+/** The keys the runtime file may set; any other key in it is reported and ignored. */
+export const RUNTIME_KEYS = ["LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"] as const;
+
+/** The settings that may change while the service runs. */
+export interface RuntimeSettings {
+  logLevel: string;
+  tradingRules: TradingRules;
+}
+
+export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
+  logLevel: "info",
+  tradingRules: { ordersEnabled: true, orderAmountMax: 100_000, maxOffersPerSide: 10 },
+};
 
 /** Where the identity provider's tokens are fetched from and what they must say. */
 export interface AuthConfig {
@@ -43,7 +61,12 @@ export interface Config {
   internalPort: number;
   auth: AuthConfig;
   internalAuth: InternalAuthConfig;
+  /** Startup value of a runtime key, as are the trading rules. */
   logLevel: string;
+  tradingRules: TradingRules;
+  /** The watched file of the runtime keys; null reads none. */
+  runtimeConfigFile: string | null;
+  runtimeConfigPollMs: number;
   /** Drain time after SIGTERM, see src/shutdown.ts. */
   shutdownDelayMs: number;
   /** Local runs only; empty everywhere else. */
@@ -88,22 +111,32 @@ class Settings {
     return this.source[name]?.trim() || undefined;
   }
 
-  integer(name: string, fallback: number, min: number, max: number): number {
+  // `fallback` stands in for a missing value, `whenInvalid` for a value that fails its check. The two differ only for
+  // the runtime file, where a typo has to keep what is running.
+  integer(name: string, fallback: number, min: number, max: number, whenInvalid = fallback): number {
     const raw = this.string(name);
     if (raw === undefined) return fallback;
     const value = Number(raw);
     if (Number.isInteger(value) && value >= min && value <= max) return value;
     this.problems.push(`${name} must be an integer from ${min} to ${max}`);
-    return fallback;
+    return whenInvalid;
   }
 
-  oneOf<T extends string>(name: string, allowed: readonly T[], fallback: T): T {
+  flag(name: string, fallback: boolean, whenInvalid = fallback): boolean {
+    const raw = this.string(name);
+    if (raw === undefined) return fallback;
+    if (raw === "true" || raw === "false") return raw === "true";
+    this.problems.push(`${name} must be true or false`);
+    return whenInvalid;
+  }
+
+  oneOf<T extends string>(name: string, allowed: readonly T[], fallback: T, whenInvalid = fallback): T {
     const raw = this.string(name);
     if (raw === undefined) return fallback;
     const match = allowed.find((candidate) => candidate === raw);
     if (match !== undefined) return match;
     this.problems.push(`${name} must be one of: ${allowed.join(", ")}`);
-    return fallback;
+    return whenInvalid;
   }
 
   /** `value` when it is an http(s) URL without credentials; null, with a problem, otherwise. Undefined passes as null. */
@@ -116,6 +149,22 @@ class Settings {
     this.problems.push(`${name} must be a URL starting with http:// or https:// and without a user name or password`);
     return null;
   }
+}
+
+/**
+ * The runtime keys on top of `startup`, which stands in for a key that is not set. A key that is set but invalid takes
+ * its value from `inForce`, the settings now running, so a typo never undoes an override.
+ */
+function readRuntime(settings: Settings, startup: RuntimeSettings, inForce: RuntimeSettings = startup): RuntimeSettings {
+  const [from, now] = [startup.tradingRules, inForce.tradingRules];
+  return {
+    logLevel: settings.oneOf("LOG_LEVEL", LOG_LEVELS, startup.logLevel, inForce.logLevel),
+    tradingRules: {
+      ordersEnabled: settings.flag("ORDERS_ENABLED", from.ordersEnabled, now.ordersEnabled),
+      orderAmountMax: settings.integer("ORDER_AMOUNT_MAX", from.orderAmountMax, 1, CREDIT_AMOUNT_MAX, now.orderAmountMax),
+      maxOffersPerSide: settings.integer("MAX_OFFERS_PER_SIDE", from.maxOffersPerSide, 1, MAX_OFFERS_PER_SIDE_LIMIT, now.maxOffersPerSide),
+    },
+  };
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -193,10 +242,73 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const internalPort = settings.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
   if (port === internalPort) problems.push("PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each");
 
-  const logLevel = settings.oneOf("LOG_LEVEL", LOG_LEVELS, "info");
+  const runtime = readRuntime(settings, DEFAULT_RUNTIME_SETTINGS);
+  const runtimeConfigPollMs = settings.integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000);
   // Nobody routes traffic to a local run, so it has nothing to drain.
   const shutdownDelayMs = settings.integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS);
 
   if (problems.length > 0) throw new ConfigError(problems);
-  return { appEnv, isLocal, port, internalPort, auth, internalAuth, logLevel, shutdownDelayMs, seedCredits: isLocal ? seedCredits : [] };
+  return {
+    appEnv,
+    isLocal,
+    port,
+    internalPort,
+    auth,
+    internalAuth,
+    logLevel: runtime.logLevel,
+    tradingRules: runtime.tradingRules,
+    runtimeConfigFile: settings.string("RUNTIME_CONFIG_FILE") ?? null,
+    runtimeConfigPollMs,
+    shutdownDelayMs,
+    seedCredits: isLocal ? seedCredits : [],
+  };
+}
+
+/** The startup values of the runtime keys, which the file's keys fall back to. */
+export function runtimeSettingsOf(config: Config): RuntimeSettings {
+  return { logLevel: config.logLevel, tradingRules: { ...config.tradingRules } };
+}
+
+/** The runtime keys that the environment sets; they win over the file (ADR-037). */
+export function runtimeKeysInEnv(env: NodeJS.ProcessEnv): string[] {
+  return RUNTIME_KEYS.filter((key) => (env[key] ?? "").trim() !== "");
+}
+
+export interface RuntimeFileResult {
+  settings: RuntimeSettings;
+  /** Unknown keys, keys the environment overrides and invalid values; the watcher logs them. */
+  problems: string[];
+}
+
+/** The last value of each runtime key in the file's `KEY=value` lines; blank and `#` lines are skipped. */
+function runtimeFileValues(content: string, problems: string[]): Map<string, string> {
+  const values = new Map<string, string>();
+  content.split(/\r?\n/).forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("#")) return;
+    const equals = line.indexOf("=");
+    const key = equals > 0 ? line.slice(0, equals).trim() : "";
+    if ((RUNTIME_KEYS as readonly string[]).includes(key)) {
+      values.set(key, line.slice(equals + 1).trim());
+    } else {
+      problems.push(`Line ${index + 1}: ${key || "a line without KEY=value"} is not a runtime key (${RUNTIME_KEYS.join(", ")})`);
+    }
+  });
+  return values;
+}
+
+/**
+ * Reads the runtime file. A key the file leaves out takes its `startup` value, so deleting a line undoes an override.
+ * A key with an invalid value keeps the one in `inForce` (default `startup`): a typo such as ORDERS_ENABLED=flase must
+ * not lift a pause. A key in `setInEnv` keeps its environment value (ADR-037). Never throws: a running service keeps
+ * working with what it has.
+ */
+export function parseRuntimeFile(content: string, startup: RuntimeSettings, setInEnv: readonly string[] = [], inForce: RuntimeSettings = startup): RuntimeFileResult {
+  const problems: string[] = [];
+  const values = runtimeFileValues(content, problems);
+  for (const key of setInEnv) {
+    if (values.delete(key)) problems.push(`${key} is set in the environment, which wins over the runtime file (ADR-037); the file's value is ignored`);
+  }
+  const settings = readRuntime(new Settings(Object.fromEntries(values), problems), startup, inForce);
+  return { settings, problems };
 }

@@ -60,3 +60,17 @@ app.kubernetes.io/version: {{ trimSuffix "-" (trunc 63 .Values.image.tag) | quot
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end -}}
+
+{{/* The ConfigMap of the runtime file; it is kept apart from the environment ConfigMap, whose change restarts the Pods. */}}
+{{- define "trading.runtimeConfigMap" -}}
+{{ include "trading.fullname" . }}-runtime
+{{- end -}}
+
+{{/* Where that ConfigMap is mounted. The service reads RUNTIME_CONFIG_FILE, the one file in it. */}}
+{{- define "trading.runtimeDir" -}}
+/etc/trading/runtime
+{{- end -}}
+
+{{- define "trading.runtimeFile" -}}
+{{ include "trading.runtimeDir" . }}/runtime.env
+{{- end -}}

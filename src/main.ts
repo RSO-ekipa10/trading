@@ -1,7 +1,8 @@
 import { createRemoteJWKSet } from "jose";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
-import { ConfigError, loadConfig } from "./config.js";
+import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
@@ -43,6 +44,26 @@ function internalAuthOptions({ auth, internalAuth }: Config): ServiceAuthOptions
   };
 }
 
+/**
+ * The watcher that feeds `rules` and the log level from the mounted runtime file, or null when none is configured. A
+ * runtime key that the environment sets keeps its value (ADR-037).
+ */
+function watchRuntimeFile(config: Config, rules: RuntimeSettingsHolder, logger: Logger & { level: string }): RuntimeConfigWatcher | null {
+  if (config.runtimeConfigFile === null) return null;
+  return new RuntimeConfigWatcher({
+    path: config.runtimeConfigFile,
+    intervalMs: config.runtimeConfigPollMs,
+    defaults: runtimeSettingsOf(config),
+    envKeys: runtimeKeysInEnv(process.env),
+    current: () => rules.settings(),
+    logger,
+    onChange: (settings) => {
+      rules.replace(settings);
+      logger.level = settings.logLevel;
+    },
+  });
+}
+
 /** Test credits are seed data of a local run. Each entry is granted once, because its grant id comes from its content. */
 async function grantSeedCredits(config: Config, store: MemoryStore, grantCredits: GrantCredits, logger: Logger): Promise<void> {
   for (const entry of config.seedCredits) {
@@ -57,6 +78,9 @@ async function main(): Promise<void> {
   const config = readConfigOrExit();
   const logger = createLogger(config.logLevel);
   logger.info({ appEnv: config.appEnv }, "Starting trading");
+
+  const rules = new RuntimeSettingsHolder(runtimeSettingsOf(config));
+  const runtimeConfig = watchRuntimeFile(config, rules, logger);
 
   // Until a database exists everything lives in memory. No TenantCreated event arrives to register a tenant, so the
   // store registers it on first use.
@@ -79,6 +103,8 @@ async function main(): Promise<void> {
 
   await grantSeedCredits(config, store, new GrantCredits(deps), logger);
 
+  // The first read comes before the first request, so the startup rules are the file's.
+  await runtimeConfig?.start();
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
   logger.info({ port: config.port, internalPort: config.internalPort }, "Listening");
@@ -90,6 +116,7 @@ async function main(): Promise<void> {
       },
       closeServer: async () => {
         await Promise.all([publicApp.close(), internalApp.close()]);
+        await runtimeConfig?.stop();
       },
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
