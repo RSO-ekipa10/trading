@@ -1,8 +1,10 @@
 import type { MarketEventNotice, PaymentEventNotice } from "../domain/consumed.js";
+import type { Fill } from "../domain/ledger.js";
 import type { MarketStatus } from "../domain/market-state.js";
 import type { Offer } from "../domain/order-book.js";
 import type { TenantCreatedNotice } from "../domain/tenant.js";
-import type { ServiceCaller } from "./ports.js";
+import type { Side } from "../domain/units.js";
+import type { Actor, ServiceCaller } from "./ports.js";
 
 // What callers (the web layer, the consumers, startup code) hold of the use cases. Every use case is a class in its own
 // file next to this one; the composition root wires the classes and callers see only the contracts below. Failures are
@@ -78,6 +80,79 @@ export type PaymentEventResult = "credited" | "refunded" | "duplicate" | "no_deb
 
 /** DepositSucceeded (credited once per deposit) and WithdrawalFailed (refunded once, WithdrawalRefunded published). */
 export type RecordPaymentEventUseCase = UseCase<PaymentEventNotice, PaymentEventResult>;
+
+// --- Public API: what a trader or a tenant admin asks of the market ---
+
+export type QuoteInput = {
+  actor: Actor;
+  marketId: string;
+  /** "YES" or "NO"; the domain checks it. */
+  side: string;
+  /** Whole credits to spend. */
+  amount: number;
+};
+
+export type Quote = {
+  marketId: string;
+  side: Side;
+  amount: number;
+  /** One entry per level of the book the buy would use, cheapest first. */
+  fills: Fill[];
+  sharesMicro: number;
+  costMicro: number;
+  /** The price paid per share on average, and the price of the dearest level used. */
+  averagePriceMicro: number;
+  worstPriceMicro: number;
+  /** The market's trade sequence the quote was made on. */
+  tradeSequence: number;
+  quotedAt: Date;
+};
+
+/**
+ * Prices a buy without placing it; traders and tenant admins.
+ * Errors: ValidationFailed, NotFound, MarketNotOpen, Conflict insufficient_liquidity, TenantNotReady.
+ */
+export type GetQuoteUseCase = UseCase<QuoteInput, Quote>;
+
+export type PlaceOrderInput = QuoteInput & {
+  /** The Idempotency-Key header as it came; the use case checks its form. */
+  idempotencyKey: string | undefined;
+  /** DM-18: buy only when the average price is at or below this (microcredits per share). */
+  maxAveragePriceMicro?: number | undefined;
+};
+
+export type OrderResult = {
+  tradeId: string;
+  marketId: string;
+  side: Side;
+  amount: number;
+  fills: Fill[];
+  sharesMicro: number;
+  costMicro: number;
+  averagePriceMicro: number;
+  worstPriceMicro: number;
+  /** The market's trade sequence after this trade, so a chart can wait for it (DM-17). */
+  tradeSequence: number;
+  executedAt: Date;
+  /** The balance and the position after the trade, read from the write model (DM-17). */
+  balanceMicro: number;
+  position: { marketId: string; yesMicro: number; noMicro: number };
+};
+
+export type PlacedOrder = {
+  result: OrderResult;
+  /** True when the Idempotency-Key had completed before: the stored result is returned and nothing was bought again. */
+  replayed: boolean;
+};
+
+/**
+ * A trader's buy for exactly `amount` credits from the cheapest offers, fill or kill, in one transaction; tenant admins
+ * are refused. A completed key answers with its stored result before the runtime rules apply (REL-03), so a retry of an
+ * executed order still succeeds after ORDER_AMOUNT_MAX was lowered or ORDERS_ENABLED switched off.
+ * Errors: Forbidden, ValidationFailed, NotFound, MarketNotOpen, InsufficientCredits, Conflict insufficient_liquidity,
+ * PriceLimitExceeded, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady.
+ */
+export type PlaceOrderUseCase = UseCase<PlaceOrderInput, PlacedOrder>;
 
 // --- Internal API (the internal port, services only) ---
 

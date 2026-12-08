@@ -2,12 +2,14 @@ import { expect } from "vitest";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import type { MarketEventNotice, PaymentEventNotice } from "../../src/domain/consumed.js";
 import type { Offer } from "../../src/domain/order-book.js";
-import type { Outcome } from "../../src/domain/units.js";
+import type { Outcome, Side } from "../../src/domain/units.js";
 import { DebitWithdrawal } from "../../src/usecases/debit-withdrawal.js";
 import { FundMarket } from "../../src/usecases/fund-market.js";
 import { GetBotBook } from "../../src/usecases/get-bot-book.js";
+import { GetQuote } from "../../src/usecases/get-quote.js";
 import { GrantCredits } from "../../src/usecases/grant-credits.js";
 import { ListOpenMarkets } from "../../src/usecases/list-open-markets.js";
+import { PlaceOrder } from "../../src/usecases/place-order.js";
 import type { Actor, Store, TenantRepositories } from "../../src/usecases/ports.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
 import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
@@ -41,6 +43,8 @@ export async function createCore({ provision = true, autoProvision = false }: Co
   }
   const deps = { store, clock, ids, logger };
   const useCases = {
+    getQuote: new GetQuote(deps),
+    placeOrder: new PlaceOrder({ ...deps, rules }),
     provisionTenant: new ProvisionTenant(deps),
     recordMarketEvent: new RecordMarketEvent(deps),
     recordPaymentEvent: new RecordPaymentEvent(deps),
@@ -174,6 +178,23 @@ export async function openMarket(core: Core, options: OpenMarketOptions = {}): P
   await core.useCases.recordMarketEvent.execute(marketOpened(core, { marketId, tenantId, creatorId, ...(closeTime ? { closeTime } : {}) }));
   await putOffers(core, marketId, offers);
   return marketId;
+}
+
+// --- Orders ---
+
+export interface OrderOptions {
+  marketId?: string;
+  side?: Side;
+  amount: number;
+  /** The Idempotency-Key; a fresh one for every call unless given. */
+  key?: string;
+  maxAveragePriceMicro?: number;
+}
+
+/** A trader's buy, by default of YES in the first market, with a key of its own. */
+export function order(core: Core, userId: string, options: OrderOptions, tenantId = TENANT_A) {
+  const { marketId = MARKET_1, side = "YES", amount, key = `key-${core.ids.newId()}`, maxAveragePriceMicro } = options;
+  return core.useCases.placeOrder.execute({ actor: trader(userId, tenantId), idempotencyKey: key, marketId, side, amount, ...(maxAveragePriceMicro === undefined ? {} : { maxAveragePriceMicro }) });
 }
 
 // --- Events of payments ---

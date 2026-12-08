@@ -121,6 +121,11 @@ and positions are a projection of those events that can be rebuilt from them.
   deposit id, a withdrawal id, a market id) can be written once. An append that loses either race fails with a
   conflict and the request is decided again from the new state; after three tries it answers
   `concurrent_update` (503).
+- **Buying.** A buy takes the cheapest offers of a side up to exactly `amount` credits, all or nothing, and first makes
+  the pairs the bot account lacks from its credits. One order is one trade: a `SharesBought` on the trader's stream, a
+  `BotSharesSold` on the bot's, the market's trade sequence plus one and one `TradeExecuted` in the outbox. The locks
+  are taken in one order (the market's row, the bot account, then the trader's account), so two orders never sell one
+  offer twice or overdraw an account. A refused order leaves nothing behind, its `Idempotency-Key` included.
 - **Replay.** Folding the events of a stream gives its balance and positions; the stored projections must equal that.
   `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
   every scenario.
@@ -209,7 +214,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book), their errors and helpers | the domain |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes and buy orders), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

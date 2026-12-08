@@ -4,8 +4,8 @@ import { natsSubject } from "../domain/events.js";
 import { isMarketId } from "../domain/ledger.js";
 import { isTenantId } from "../domain/tenant.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
-import { ConcurrentUpdate, LedgerConflict, ValidationFailed } from "./errors.js";
-import type { IdGenerator, OutboxMessage, ServiceCaller } from "./ports.js";
+import { ConcurrentUpdate, Forbidden, LedgerConflict, ValidationFailed } from "./errors.js";
+import type { Caller, IdGenerator, OutboxMessage, ServiceCaller, TradingRole } from "./ports.js";
 
 // --- Names: inbox consumers and idempotency scopes ---
 
@@ -19,6 +19,19 @@ export const FUNDING_SCOPE = "funding";
 
 /** Idempotency scope of the withdrawal debits; the key is the withdrawal id and is kept for good. */
 export const DEBIT_SCOPE = "debit";
+
+/** An order key belongs to its user, so two users may pick the same one. */
+export const ORDER_SCOPE_PREFIX = "order:";
+
+export const orderScope = (userId: string): string => ORDER_SCOPE_PREFIX + userId;
+
+/** An order's Idempotency-Key: 8 to 128 visible ASCII characters, which a UUID fits. */
+const IDEMPOTENCY_KEY_FORM = /^[!-~]{8,128}$/;
+
+export function parseIdempotencyKey(header: string | undefined): string {
+  if (header !== undefined && IDEMPOTENCY_KEY_FORM.test(header)) return header;
+  throw new ValidationFailed([{ field: "Idempotency-Key", message: "An Idempotency-Key header of 8 to 128 visible ASCII characters is required" }]);
+}
 
 // --- Pages ---
 
@@ -79,6 +92,11 @@ export function requestHash(request: unknown): string {
 
 // --- Ledger meta: who and what caused an append ---
 
+/** Ledger meta of a user's request: the user is the actor. */
+export function userMeta({ correlationId, causationId, userId }: Caller): LedgerMeta {
+  return { correlationId, causationId, actor: userId };
+}
+
 /** Ledger meta of a call from another service: the actor is "client:<name>". */
 export function serviceMeta({ correlationId, causationId, client }: ServiceCaller): LedgerMeta {
   return { correlationId, causationId, actor: `client:${client}` };
@@ -100,6 +118,13 @@ export function eventContext(deps: { ids: IdGenerator }, tenantId: string, trace
 /** The outbox row that publishes `event`; the row id is the event id, which the broker deduplicates on. */
 export function outboxMessage(name: EventName, event: CloudEvent<unknown>, aggregateId: string, now: Date): OutboxMessage {
   return { id: event.id, aggregateId, subject: natsSubject(name, event.tenantid), type: event.type, payload: event, createdAt: now };
+}
+
+// --- Roles ---
+
+/** Orders are for traders; a tenant admin resolves markets and does not trade in them. */
+export function requireTrader(role: TradingRole): void {
+  if (role !== "trader") throw new Forbidden("Only traders may place orders");
 }
 
 // --- Concurrent writers ---
