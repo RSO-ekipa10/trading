@@ -1,18 +1,11 @@
 import { parseMarketId } from "../domain/ledger.js";
 import { assertTradable } from "../domain/market-state.js";
 import { quoteBuy } from "../domain/order-book.js";
-import type { BuyPlan } from "../domain/order-book.js";
 import { parseCreditAmount, parseSide } from "../domain/units.js";
-import type { Side } from "../domain/units.js";
 import { NotFound, TenantNotReady, guardDomain } from "./errors.js";
 import type { UseCaseDeps } from "./ports.js";
+import { quoteOf } from "./support.js";
 import type { GetQuoteUseCase, Quote, QuoteInput } from "./use-cases.js";
-
-/** A plan of a buy as the quote a caller sees, stamped with the sequence and time it was made on. */
-export function quoteOf(marketId: string, side: Side, amount: number, plan: BuyPlan, tradeSequence: number, quotedAt: Date): Quote {
-  const { sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills } = plan;
-  return { marketId, side, amount, sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills, tradeSequence, quotedAt };
-}
 
 /**
  * What a buy of `amount` credits would cost now: the plan of the fills from the cheapest offer up, and no change to
@@ -22,11 +15,11 @@ export function quoteOf(marketId: string, side: Side, amount: number, plan: BuyP
 export class GetQuote implements GetQuoteUseCase {
   constructor(private readonly deps: UseCaseDeps) {}
 
-  async execute(input: QuoteInput): Promise<Quote> {
-    const marketId = guardDomain(() => parseMarketId(input.marketId));
-    const side = guardDomain(() => parseSide(input.side));
-    const amount = guardDomain(() => parseCreditAmount(input.amount));
-    const tenant = await this.deps.store.forTenant(input.actor.tenantId);
+  async execute({ marketId: rawId, side: rawSide, amount: rawAmount, actor }: QuoteInput): Promise<Quote> {
+    const marketId = guardDomain(() => parseMarketId(rawId));
+    const side = guardDomain(() => parseSide(rawSide));
+    const amount = guardDomain(() => parseCreditAmount(rawAmount));
+    const tenant = await this.deps.store.forTenant(actor.tenantId);
     if (tenant === null) throw new TenantNotReady();
 
     const { marketStates, botOrders } = tenant.repositories;

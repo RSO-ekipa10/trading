@@ -1,5 +1,7 @@
 import { MARKET_STATUSES } from "../domain/market-state.js";
+import { MAX_OFFERS_PER_SIDE_LIMIT } from "../domain/order-book.js";
 import { MAX_PRICE_MICRO, MIN_PRICE_MICRO, PRICE_STEP_MICRO, SIDES } from "../domain/units.js";
+import { MAX_BOT_PAGE_SIZE, MAX_LIMIT_PRICE_MICRO } from "../usecases/support.js";
 
 // Route schemas. Input schemas validate; a response schema also whitelists what leaves, since the serializer drops
 // every member it does not name, and writes the named ones in the order listed here.
@@ -118,7 +120,7 @@ export const schemas = {
   listOpenMarkets: {
     querystring: strictBody(["status"], {
       status: { type: "string", enum: ["open"] },
-      limit: { type: "integer", minimum: 1, maximum: 500 },
+      limit: { type: "integer", minimum: 1, maximum: MAX_BOT_PAGE_SIZE },
       cursor: { type: "string", minLength: 1, maxLength: 512 },
     }),
     response: { 200: shape({ items: { type: "array", items: botMarket }, nextCursor: { type: ["string", "null"] } }), ...failures },
@@ -131,7 +133,7 @@ export const schemas = {
     params: marketPath,
     body: strictBody(["basedOnSequence", "offers"], {
       basedOnSequence: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-      offers: { type: "array", maxItems: 100, items: offerInput },
+      offers: { type: "array", maxItems: 2 * MAX_OFFERS_PER_SIDE_LIMIT, items: offerInput },
     }),
     response: { 200: botBook, ...failures },
   },
@@ -146,7 +148,7 @@ export const schemas = {
       marketId: id,
       side,
       amount: credits,
-      maxAveragePriceMicro: { type: "integer", minimum: 1, maximum: 999_999 },
+      maxAveragePriceMicro: { type: "integer", minimum: 1, maximum: MAX_LIMIT_PRICE_MICRO },
     }),
     response: { 200: order, 201: order, ...failures },
   },

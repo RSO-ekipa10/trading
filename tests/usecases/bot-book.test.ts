@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { withTrade } from "../../src/domain/market-state.js";
 import type { Offer } from "../../src/domain/order-book.js";
+import { ValidationFailed } from "../../src/usecases/errors.js";
 import { GetBotBook } from "../../src/usecases/get-bot-book.js";
 import { ListOpenMarkets } from "../../src/usecases/list-open-markets.js";
 import type { Store } from "../../src/usecases/ports.js";
@@ -101,15 +102,20 @@ describe("ListOpenMarkets", () => {
     const core = await threeOpenMarkets();
     const store = { repositories: core.store.repositories, forTenant: (tenantId: string) => (tenantId === TENANT_B ? Promise.resolve(null) : core.store.forTenant(tenantId)) } as unknown as Store;
 
-    expect(marketIds(await new ListOpenMarkets(store).execute({ caller }))).toEqual([MARKET_1, MARKET_2]);
+    expect(marketIds(await new ListOpenMarkets({ store }).execute({ caller }))).toEqual([MARKET_1, MARKET_2]);
   });
 
-  it("writes a cursor that reads back to the same position, in lower case", () => {
+  it("writes a cursor that reads back to the same position", () => {
     const position = { tenantId: TENANT_A, marketId: MARKET_1 };
 
     expect(decodeMarketCursor(encodeMarketCursor(position))).toEqual(position);
-    expect(decodeMarketCursor(encodeMarketCursor({ tenantId: TENANT_A.toUpperCase(), marketId: MARKET_1.toUpperCase() }))).toEqual(position);
     expect(decodeMarketCursor(undefined)).toBeNull();
+  });
+
+  it("refuses a cursor with an upper-case id", () => {
+    const upper = encodeMarketCursor({ tenantId: TENANT_A.toUpperCase(), marketId: MARKET_1.toUpperCase() });
+
+    expect(() => decodeMarketCursor(upper)).toThrow(ValidationFailed);
   });
 });
 

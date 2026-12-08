@@ -25,7 +25,7 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
 | `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
-| `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders; quotes, the portfolio and the internal API keep working |
+| `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders; quotes and the internal API keep working |
 | `RUNTIME_CONFIG_FILE` | none | Path of the watched runtime file (the chart sets `/etc/trading/runtime/runtime.env`); without it no file is watched |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | How often that file is read again (1000 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | Drain time after SIGTERM (0 to 15000), see "Shutdown" |

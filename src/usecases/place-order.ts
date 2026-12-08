@@ -7,12 +7,9 @@ import type { BuyDecision } from "../domain/order-book.js";
 import { parseCreditAmount, parseSide } from "../domain/units.js";
 import type { Side } from "../domain/units.js";
 import { IdempotencyKeyReused, MarketNotOpen, NotFound, OrdersPaused, PriceLimitExceeded, TenantNotReady, ValidationFailed, fromDomainError, guardDomain } from "./errors.js";
-import { quoteOf } from "./get-quote.js";
 import type { RuleDeps, TenantRepositories } from "./ports.js";
-import { eventContext, orderScope, outboxMessage, parseIdempotencyKey, requestHash, requireTrader, userMeta, withConflictRetry } from "./support.js";
+import { MAX_LIMIT_PRICE_MICRO, eventContext, orderScope, outboxMessage, parseIdempotencyKey, quoteOf, requestHash, requireTrader, userMeta, withConflictRetry } from "./support.js";
 import type { OrderResult, PlaceOrderInput, PlaceOrderUseCase, PlacedOrder } from "./use-cases.js";
-
-const MAX_LIMIT_PRICE_MICRO = 999_999;
 
 /** What a validated order asks for, and the key it is stored under. */
 type Order = {

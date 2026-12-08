@@ -50,7 +50,7 @@ export async function createCore({ provision = true, autoProvision = false }: Co
     recordPaymentEvent: new RecordPaymentEvent(deps),
     fundMarket: new FundMarket(deps),
     debitWithdrawal: new DebitWithdrawal(deps),
-    listOpenMarkets: new ListOpenMarkets(store),
+    listOpenMarkets: new ListOpenMarkets(deps),
     getBotBook: new GetBotBook(deps),
     replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
     grantCredits: new GrantCredits(deps),

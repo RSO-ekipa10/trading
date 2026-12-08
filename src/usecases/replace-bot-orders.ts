@@ -2,8 +2,9 @@ import { botStreamId, parseMarketId } from "../domain/ledger.js";
 import { assertOffersAccepted } from "../domain/market-state.js";
 import { assertOffersBacked, parseOffers } from "../domain/order-book.js";
 import { MarketNotOpen, NotFound, StaleSequence, ValidationFailed, guardDomain } from "./errors.js";
-import { botBookOf, storeOfMarket } from "./get-bot-book.js";
+import { botBookOf } from "./get-bot-book.js";
 import type { RuleDeps, TenantRepositories } from "./ports.js";
+import { storeOfMarket } from "./support.js";
 import type { BotBook, ReplaceBotOrdersInput, ReplaceBotOrdersUseCase } from "./use-cases.js";
 
 const isSequence = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;

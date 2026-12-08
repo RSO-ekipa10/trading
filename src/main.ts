@@ -116,7 +116,7 @@ async function main(): Promise<void> {
     useCases: {
       fundMarket: new FundMarket(deps),
       debitWithdrawal: new DebitWithdrawal(deps),
-      listOpenMarkets: new ListOpenMarkets(store),
+      listOpenMarkets: new ListOpenMarkets(deps),
       getBotBook: new GetBotBook(deps),
       replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
     },

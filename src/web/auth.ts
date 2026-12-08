@@ -2,6 +2,7 @@ import { errors, jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { TradingRole } from "../usecases/ports.js";
+import { TRADERS_ONLY_MESSAGE } from "../usecases/support.js";
 import { isTenantId } from "../domain/tenant.js";
 import { HttpError } from "./problems.js";
 
@@ -230,5 +231,5 @@ export const memberHook: RequestHook = async (request) => {
 /** preValidation hook of the order route: only traders place orders; tenant admins are refused before the body is read. */
 export const traderHook: RequestHook = async (request) => {
   await Promise.resolve();
-  if (requireMember(request).role !== "trader") throw new HttpError(403, "forbidden", "Only traders place orders");
+  if (requireMember(request).role !== "trader") throw new HttpError(403, "forbidden", TRADERS_ONLY_MESSAGE);
 };

@@ -53,7 +53,7 @@ runtime:
   ORDER_AMOUNT_MAX: "100000"
   # Most offers the market maker may rest per side of a market (1 to 50).
   MAX_OFFERS_PER_SIDE: "10"
-  # "false" pauses new orders; quotes, the portfolio and the internal API keep working.
+  # "false" pauses new orders; quotes and the internal API keep working.
   ORDERS_ENABLED: "true"
 
 # Probes hit the public port. timeoutSeconds stays below periodSeconds (1 is the kubelet default); readiness waits
