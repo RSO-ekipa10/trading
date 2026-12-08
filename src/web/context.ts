@@ -2,9 +2,11 @@ import { Ajv } from "ajv";
 import type { SchemaObject } from "ajv";
 import addFormats from "ajv-formats";
 import Fastify from "fastify";
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from "fastify";
 import type { Logger as PinoLogger } from "pino";
 import { v7 as uuidv7 } from "uuid";
+import type { Actor } from "../usecases/ports.js";
+import { requireMember } from "./auth.js";
 import { frameworkErrorHandler, noStoreForApi, registerProblemHandlers } from "./problems.js";
 
 export interface RegisteredRoute {
@@ -84,6 +86,20 @@ function correlateRequests(app: FastifyInstance): void {
   });
 }
 
+/** The Idempotency-Key header as sent; each use case says what form it must have or what it has to equal. */
+export function idempotencyKeyOf(request: FastifyRequest): string | undefined {
+  const value = request.headers["idempotency-key"];
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * The caller of a use case, with the ids that tie the events it writes to this request. Tenant and role come from the
+ * token alone: a platform admin, or a token without a tenant or a trading role, is refused here with 403.
+ */
+export function actorOf(request: FastifyRequest): Actor {
+  return { ...requireMember(request), correlationId: request.correlationId, causationId: request.id };
+}
+
 /**
  * The base of both applications: request ids, correlation ids, strict body validation, problem details, the no-store
  * header of the API and the route list. Each port adds its own routes and hooks.
@@ -102,6 +118,7 @@ export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number }
   useStrictBodies(app);
   acceptEmptyJson(app);
   recordRoutes(app);
+  app.decorateRequest("auth", null);
   app.decorateRequest("service", null);
   correlateRequests(app);
 

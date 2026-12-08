@@ -1,4 +1,5 @@
-import type { Actor, Clock, IdGenerator, Logger, ServiceCaller, ServiceClient, TradingRole } from "../../src/usecases/ports.js";
+import { DEFAULT_RUNTIME_SETTINGS } from "../../src/config.js";
+import type { Actor, Clock, IdGenerator, Logger, ServiceCaller, ServiceClient, TradingRole, TradingRules, TradingRulesSource } from "../../src/usecases/ports.js";
 
 // Ids and doubles shared by the tests.
 
@@ -69,6 +70,13 @@ export class RecordingLogger implements Logger {
     const wanted = level === undefined ? this.lines : this.lines.filter((line) => line.level === level);
     return wanted.map((line) => line.message);
   }
+}
+
+/** Trading rules that a test changes between calls, as the runtime file does in a running service. */
+export class TestRules implements TradingRulesSource {
+  constructor(public rules: TradingRules = { ...DEFAULT_RUNTIME_SETTINGS.tradingRules }) {}
+
+  readonly current = (): TradingRules => this.rules;
 }
 
 /** A caller of the public API, as the web layer builds it from a token. */

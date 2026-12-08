@@ -47,6 +47,13 @@ export class NotFound extends UseCaseError {
   }
 }
 
+/** The caller's role does not allow the action. */
+export class Forbidden extends UseCaseError {
+  constructor(message: string) {
+    super("forbidden", "forbidden", message);
+  }
+}
+
 /** The same key or id came before for a different request (HTTP 422). */
 export class IdempotencyKeyReused extends UseCaseError {
   constructor(message = "The Idempotency-Key was used before with another request") {
@@ -65,6 +72,20 @@ export class Conflict extends UseCaseError {
 export class MarketNotOpen extends Conflict {
   constructor(message = "The market does not take orders now", extra: Readonly<Record<string, unknown>> = {}) {
     super("market_not_open", message, extra);
+  }
+}
+
+/** The market maker priced its offers on a book that a trade has changed since (ADR-041); it reads the book again. */
+export class StaleSequence extends Conflict {
+  constructor(tradeSequence: number) {
+    super("stale_sequence", "A trade happened since basedOnSequence; read the book again", { tradeSequence });
+  }
+}
+
+/** DM-18: the average price would be above the caller's limit, so nothing was bought; `details.quote` is a fresh quote. */
+export class PriceLimitExceeded extends Conflict {
+  constructor(details: Readonly<Record<string, unknown>>) {
+    super("price_limit_exceeded", "The price moved above maxAveragePriceMicro; nothing was bought", details);
   }
 }
 
@@ -102,11 +123,19 @@ export class Unavailable extends UseCaseError {
 }
 
 export const TENANT_NOT_READY_RETRY_AFTER_SECONDS = 5;
+const ORDERS_PAUSED_RETRY_AFTER_SECONDS = 30;
 
 /** The tenant's tables do not exist here yet: its TenantCreated event has not been processed. */
 export class TenantNotReady extends Unavailable {
   constructor(retryAfterSeconds = TENANT_NOT_READY_RETRY_AFTER_SECONDS) {
     super("tenant_not_ready", "The tenant is being set up in this service; try again shortly", retryAfterSeconds);
+  }
+}
+
+/** ORDERS_ENABLED=false pauses new orders (ADR-037); quotes and everything else go on. */
+export class OrdersPaused extends Unavailable {
+  constructor(retryAfterSeconds = ORDERS_PAUSED_RETRY_AFTER_SECONDS) {
+    super("orders_paused", "New orders are paused; try again later", retryAfterSeconds);
   }
 }
 

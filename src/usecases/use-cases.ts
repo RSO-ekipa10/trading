@@ -1,6 +1,10 @@
 import type { MarketEventNotice, PaymentEventNotice } from "../domain/consumed.js";
+import type { Fill } from "../domain/ledger.js";
+import type { MarketStatus } from "../domain/market-state.js";
+import type { Offer } from "../domain/order-book.js";
 import type { TenantCreatedNotice } from "../domain/tenant.js";
-import type { ServiceCaller } from "./ports.js";
+import type { Side } from "../domain/units.js";
+import type { Actor, ServiceCaller } from "./ports.js";
 
 // What callers (the web layer, the consumers, startup code) hold of the use cases. Every use case is a class in its own
 // file next to this one; the composition root wires the classes and callers see only the contracts below. Failures are
@@ -77,6 +81,85 @@ export type PaymentEventResult = "credited" | "refunded" | "duplicate" | "no_deb
 /** DepositSucceeded (credited once per deposit) and WithdrawalFailed (refunded once, WithdrawalRefunded published). */
 export type RecordPaymentEventUseCase = UseCase<PaymentEventNotice, PaymentEventResult>;
 
+// --- Public API: what a trader or a tenant admin asks of the market ---
+
+export type QuoteInput = {
+  actor: Actor;
+  marketId: string;
+  /** "YES" or "NO"; the domain checks it. */
+  side: string;
+  /** Whole credits to spend. */
+  amount: number;
+};
+
+export type Quote = {
+  marketId: string;
+  side: Side;
+  amount: number;
+  /** One entry per level of the book the buy would use, cheapest first. */
+  fills: Fill[];
+  sharesMicro: number;
+  costMicro: number;
+  /** The price paid per share on average, and the price of the dearest level used. */
+  averagePriceMicro: number;
+  worstPriceMicro: number;
+  /** The market's trade sequence the quote was made on. */
+  tradeSequence: number;
+  quotedAt: Date;
+};
+
+/**
+ * Prices a buy without placing it; traders and tenant admins.
+ * Errors: ValidationFailed, NotFound, MarketNotOpen, Conflict insufficient_liquidity, TenantNotReady.
+ */
+export type GetQuoteUseCase = UseCase<QuoteInput, Quote>;
+
+export type PlaceOrderInput = QuoteInput & {
+  /** The Idempotency-Key header as it came; the use case checks its form. */
+  idempotencyKey: string | undefined;
+  /** DM-18: buy only when the average price is at or below this (microcredits per share). */
+  maxAveragePriceMicro?: number | undefined;
+};
+
+export type OrderResult = {
+  tradeId: string;
+  marketId: string;
+  side: Side;
+  amount: number;
+  fills: Fill[];
+  sharesMicro: number;
+  costMicro: number;
+  averagePriceMicro: number;
+  worstPriceMicro: number;
+  /** The market's trade sequence after this trade, so a chart can wait for it (DM-17). */
+  tradeSequence: number;
+  executedAt: Date;
+  /** The balance and the position after the trade, read from the write model (DM-17). */
+  balanceMicro: number;
+  position: { marketId: string; yesMicro: number; noMicro: number };
+};
+
+export type PlacedOrder = {
+  result: OrderResult;
+  /** True when the Idempotency-Key had completed before: the stored result is returned and nothing was bought again. */
+  replayed: boolean;
+};
+
+/**
+ * A trader's buy for exactly `amount` credits from the cheapest offers, fill or kill, in one transaction; tenant admins
+ * are refused. A completed key answers with its stored result before the runtime rules apply (REL-03), so a retry of an
+ * executed order still succeeds after ORDER_AMOUNT_MAX was lowered or ORDERS_ENABLED switched off.
+ * Errors: Forbidden, ValidationFailed, NotFound, MarketNotOpen, InsufficientCredits, Conflict insufficient_liquidity,
+ * PriceLimitExceeded, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady.
+ */
+export type PlaceOrderUseCase = UseCase<PlaceOrderInput, PlacedOrder>;
+
+/** What the public web application needs. */
+export interface TradingUseCases {
+  getQuote: GetQuoteUseCase;
+  placeOrder: PlaceOrderUseCase;
+}
+
 // --- Internal API (the internal port, services only) ---
 
 export type FundMarketInput = {
@@ -126,8 +209,78 @@ export type DebitResult = { kind: "debited" | "insufficient_credits"; withdrawal
 /** The debit of a withdrawal for payments. Errors: ValidationFailed, IdempotencyKeyReused. */
 export type DebitWithdrawalUseCase = UseCase<DebitInput, DebitResult>;
 
+// The market maker's endpoints. The bot's offers live in trading (ADR-019, ADR-041).
+
+export type PageOf<T> = {
+  items: T[];
+  /** Opaque; pass it back to get the page after this one. Null on the last page. */
+  nextCursor: string | null;
+};
+
+/** A market copy as the market maker sees it. */
+export type BotMarket = {
+  marketId: string;
+  tenantId: string;
+  status: MarketStatus;
+  version: number;
+  closeTime: Date | null;
+  startingPriceMicro: number | null;
+  fundingMicro: number | null;
+  tradeSequence: number;
+};
+
+export type ListOpenMarketsInput = {
+  caller: ServiceCaller;
+  /** A page of at most this many markets (1 to 500, default 100). */
+  limit?: number | undefined;
+  cursor?: string | undefined;
+};
+
+/** The open markets of every tenant, by tenant id and then market id. Errors: ValidationFailed. */
+export type ListOpenMarketsUseCase = UseCase<ListOpenMarketsInput, PageOf<BotMarket>>;
+
+export type BotBookInput = {
+  caller: ServiceCaller;
+  marketId: string;
+};
+
+export type BotBook = {
+  market: BotMarket;
+  /** The market's bot account: its credits and both holdings. */
+  holdings: { balanceMicro: number; yesMicro: number; noMicro: number };
+  offers: Offer[];
+  /** The market's trade sequence now, which the next ReplaceBotOrders must send as `basedOnSequence`. */
+  tradeSequence: number;
+  /**
+   * The trade sequence the resting offers were priced on, null without offers. For information only: a fill leaves it
+   * as it was, so after a trade it is behind `tradeSequence`.
+   */
+  offersPricedOnSequence: number | null;
+};
+
+/** The tenant comes from the market directory. Errors: ValidationFailed, NotFound. */
+export type GetBotBookUseCase = UseCase<BotBookInput, BotBook>;
+
+export type ReplaceBotOrdersInput = BotBookInput & {
+  /** Must equal the market's trade sequence now (`BotBook.tradeSequence`). */
+  basedOnSequence: number;
+  /** The shape was checked by the web layer; the domain checks the rest. */
+  offers: unknown;
+};
+
+/**
+ * Replaces all offers of one market in one transaction; only that market's bot account is read, the ledger is not
+ * written. The offers are accepted while the copy is funded or open: markets funds before it announces MarketOpened, so
+ * the bot may quote before trading has handled that event, while orders wait for "open".
+ * Errors: ValidationFailed (also crossed_offers), NotFound, Conflict stale_sequence, market_not_open, insufficient_holdings.
+ */
+export type ReplaceBotOrdersUseCase = UseCase<ReplaceBotOrdersInput, BotBook>;
+
 /** What the internal web application needs. */
 export interface InternalUseCases {
   fundMarket: FundMarketUseCase;
   debitWithdrawal: DebitWithdrawalUseCase;
+  listOpenMarkets: ListOpenMarketsUseCase;
+  getBotBook: GetBotBookUseCase;
+  replaceBotOrders: ReplaceBotOrdersUseCase;
 }

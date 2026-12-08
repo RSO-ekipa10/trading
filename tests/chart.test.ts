@@ -34,3 +34,31 @@ describe("image digest in the chart", () => {
     );
   });
 });
+
+describe("runtime settings in the chart", () => {
+  const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
+    properties: {
+      env: { properties: { RUNTIME_CONFIG_POLL_MS: { pattern: string } } };
+      runtime: { properties: Record<"ORDER_AMOUNT_MAX" | "MAX_OFFERS_PER_SIDE", { pattern: string }> };
+    };
+  };
+  const accepts = (pattern: string, value: string): boolean => new RegExp(pattern).test(value);
+
+  // The bounds of src/config.ts, as the schema must say them: the edges and the values just outside them.
+  it.each([
+    ["RUNTIME_CONFIG_POLL_MS", schema.properties.env.properties.RUNTIME_CONFIG_POLL_MS.pattern, ["1000", "9999", "10000", "999999", "1000000", "3599999", "3600000"], ["999", "3600001", "0", "01000", "1e3"]],
+    ["ORDER_AMOUNT_MAX", schema.properties.runtime.properties.ORDER_AMOUNT_MAX.pattern, ["1", "99999", "100000", "1000000"], ["0", "1000001", "010", "-1"]],
+    ["MAX_OFFERS_PER_SIDE", schema.properties.runtime.properties.MAX_OFFERS_PER_SIDE.pattern, ["1", "9", "10", "49", "50"], ["0", "51", "100", "05"]],
+  ])("bounds %s like the service does", (_name, pattern, inside, outside) => {
+    for (const value of inside) expect(accepts(pattern, value), value).toBe(true);
+    for (const value of outside) expect(accepts(pattern, value), value).toBe(false);
+  });
+
+  it("mounts the runtime ConfigMap as a directory and keeps it out of the checksum of the environment ConfigMap", () => {
+    const deployment = chartFile("helm/templates/deployment.yaml");
+    expect(deployment).toContain('mountPath: {{ include "trading.runtimeDir" . }}');
+    expect(deployment).not.toMatch(/subPath:/);
+    expect(deployment).toContain('"/configmap.yaml") . | sha256sum');
+    expect(deployment).not.toContain("runtime-configmap.yaml");
+  });
+});

@@ -54,6 +54,8 @@ export async function createHarness(options: HarnessOptions = {}) {
   const publicApp = buildPublicApp({
     logger,
     health: { ping: () => core.store.ping(), isDraining: () => switches.draining },
+    useCases: core.useCases,
+    auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
   });
   const internalApp = buildInternalApp({
     logger,

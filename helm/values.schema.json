@@ -16,7 +16,7 @@
       }
     }
   },
-  "required": ["image", "replicaCount", "service", "env", "resources", "probes", "smokeTest"],
+  "required": ["image", "replicaCount", "service", "env", "runtime", "resources", "probes", "smokeTest"],
   "additionalProperties": false,
   "properties": {
     "replicaCount": { "type": "integer", "minimum": 1, "maximum": 5 },
@@ -43,19 +43,37 @@
     },
     "env": {
       "type": "object",
-      "description": "Startup settings without secrets. The chart renders PORT and INTERNAL_PORT from service.*. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
+      "description": "Startup settings without secrets. The chart renders PORT and INTERNAL_PORT from service.* and RUNTIME_CONFIG_FILE from the mount; the runtime keys have their own block. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["INTERNAL_PORT", "PORT", "SEED_CREDITS"] }
+        "not": {
+          "enum": ["INTERNAL_PORT", "PORT", "RUNTIME_CONFIG_FILE", "SEED_CREDITS", "LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"]
+        }
       },
       "additionalProperties": { "type": "string" },
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "const": "local" } },
+        "RUNTIME_CONFIG_POLL_MS": {
+          "type": "string",
+          "description": "1000 to 3600000, the range src/config.ts accepts",
+          "pattern": "^([1-9][0-9]{3}|[1-9][0-9]{4,5}|[12][0-9]{6}|3[0-5][0-9]{5}|3600000)$"
+        },
         "SHUTDOWN_DELAY_MS": {
           "type": "string",
           "description": "0 to 15000, the range src/config.ts accepts",
           "pattern": "^(0|[1-9][0-9]{0,3}|1[0-4][0-9]{3}|15000)$"
         }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "description": "The keys the service applies while it runs (ADR-037), rendered into the ConfigMap <release>-runtime. A change does not restart the Pods. Values are strings.",
+      "additionalProperties": false,
+      "properties": {
+        "LOG_LEVEL": { "type": "string", "enum": ["fatal", "error", "warn", "info", "debug", "trace", "silent"] },
+        "ORDER_AMOUNT_MAX": { "type": "string", "description": "1 to 1000000 credits, the range src/config.ts accepts", "pattern": "^([1-9][0-9]{0,5}|1000000)$" },
+        "MAX_OFFERS_PER_SIDE": { "type": "string", "description": "1 to 50, the range src/config.ts accepts", "pattern": "^([1-9]|[1-4][0-9]|50)$" },
+        "ORDERS_ENABLED": { "type": "string", "enum": ["true", "false"] }
       }
     },
     "probes": {

@@ -1,3 +1,6 @@
 # Dev overrides (a local cluster).
 env:
   APP_ENV: dev
+
+runtime:
+  LOG_LEVEL: debug

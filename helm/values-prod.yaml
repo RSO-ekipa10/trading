@@ -6,3 +6,9 @@ env:
   # The issuer is the identity provider's public address, known only to the pipeline, which passes env.AUTH_ISSUER with
   # the host. Empty here, so a deploy without it stops at the start of the service.
   AUTH_ISSUER: ""
+
+runtime:
+  LOG_LEVEL: info
+  ORDER_AMOUNT_MAX: "100000"
+  MAX_OFFERS_PER_SIDE: "10"
+  ORDERS_ENABLED: "true"

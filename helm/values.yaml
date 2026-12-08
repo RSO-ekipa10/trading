@@ -18,7 +18,8 @@ replicaCount: 1
 podAnnotations: {}
 
 # Startup settings without secrets, rendered into a ConfigMap as strings. The environment is read only at start, so a
-# change restarts the Pods. README.md describes each setting; PORT and INTERNAL_PORT come from service.
+# change restarts the Pods. README.md describes each setting; PORT, INTERNAL_PORT and RUNTIME_CONFIG_FILE come from the
+# chart, and the keys of "runtime" below belong there, so that a value has one source only.
 env:
   APP_ENV: production
   # After SIGTERM the Pod keeps serving for this long with readiness at 503, then closes. Delay plus the 10 seconds a
@@ -27,14 +28,33 @@ env:
   # Identity provider. The keys are fetched inside the cluster; the issuer here is that of a local cluster and prod sets
   # AUTH_ISSUER from the public host. The internal port trusts the same issuer and keys but wants the audience
   # INTERNAL_AUTH_AUDIENCE, and the claim INTERNAL_CLIENT_CLAIM names the calling service. The three client ids differ.
+  # A user token (public port) names the tenant in AUTH_TENANT_CLAIM, an object keyed by organization alias whose
+  # `groups` give the role; AUTH_ROLES_CLAIM holds the realm roles, of which only platform-admin is read.
   AUTH_ISSUER: http://localhost:8081/realms/chance
   AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
   AUTH_AUDIENCE: chance
+  AUTH_ROLES_CLAIM: realm_access.roles
+  AUTH_TENANT_CLAIM: organization
   INTERNAL_AUTH_AUDIENCE: chance
   INTERNAL_CLIENT_CLAIM: azp
   MARKET_MAKER_CLIENT_ID: market-maker
   MARKETS_CLIENT_ID: markets
   PAYMENTS_CLIENT_ID: payments
+  # How often the Pod reads the runtime file again (1000 to 3600000).
+  RUNTIME_CONFIG_POLL_MS: "10000"
+
+# The settings the service applies while it runs (ADR-037), rendered into the ConfigMap <release>-runtime and mounted at
+# /etc/trading/runtime. A change reaches the Pods within about a minute (the kubelet refreshes the mount, then the poll)
+# and does not restart them. A key left out keeps the service's default; an invalid value is logged and the value in
+# force stays, so a typo never lifts a pause.
+runtime:
+  LOG_LEVEL: info
+  # Largest amount of one order, in credits (1 to 1000000).
+  ORDER_AMOUNT_MAX: "100000"
+  # Most offers the market maker may rest per side of a market (1 to 50).
+  MAX_OFFERS_PER_SIDE: "10"
+  # "false" pauses new orders; quotes and the internal API keep working.
+  ORDERS_ENABLED: "true"
 
 # Probes hit the public port. timeoutSeconds stays below periodSeconds (1 is the kubelet default); readiness waits
 # 4 seconds because it asks the service's own storage, which is slow under load.

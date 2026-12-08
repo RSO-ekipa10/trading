@@ -1,8 +1,8 @@
 # trading
 
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
-the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, and keeps
-tenants and credits in memory.
+the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
+tenants and credits in memory, and lets traders quote and buy shares from the market maker's offers.
 
 ## Configuration
 
@@ -17,12 +17,38 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
 | `AUTH_AUDIENCE` | required (local: `chance`) | The audience (`aud`) tokens must carry |
+| `AUTH_ROLES_CLAIM` | `realm_access.roles` | Where a user token carries the realm roles (a dot path); only `platform-admin` is read from it |
+| `AUTH_TENANT_CLAIM` | `organization` | Where a user token carries its organizations (a dot path): an object keyed by organization alias, which is the tenant id, whose entry holds the `groups` that give the caller's role |
 | `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
 | `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
-| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
+| `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
+| `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders; quotes and the internal API keep working |
+| `RUNTIME_CONFIG_FILE` | none | Path of the watched runtime file (the chart sets `/etc/trading/runtime/runtime.env`); without it no file is watched |
+| `RUNTIME_CONFIG_POLL_MS` | `10000` | How often that file is read again (1000 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | Drain time after SIGTERM (0 to 15000), see "Shutdown" |
 | `SEED_CREDITS` | empty | Local runs only: test credits to grant at startup, comma-separated `<tenantId>/<userId>=<credits>` (UUID tenant, 1 to 1 000 000 credits). Each entry is granted once. Refused unless `APP_ENV=local` |
+
+### Runtime configuration
+
+Four keys (`LOG_LEVEL`, `ORDER_AMOUNT_MAX`, `MAX_OFFERS_PER_SIDE`, `ORDERS_ENABLED`) change without a restart. The order
+is: defaults, then the watched file, then environment variables. A key set in the environment always wins, and the
+file's value for it is ignored and logged.
+
+- The file holds `KEY=value` lines; blank lines and lines starting with `#` are skipped, and the last of a repeated key
+  counts. The service reads it at start and then every `RUNTIME_CONFIG_POLL_MS`.
+- A key the file leaves out takes its startup value, so deleting a line undoes an override.
+- A value that is invalid (`ORDERS_ENABLED=flase`, `ORDER_AMOUNT_MAX=5O`) keeps the value in force, not the startup
+  value, so a typo never lifts a pause. A misspelled key name is only logged.
+- A missing or unreadable file never stops the service: it keeps its settings and logs the problem once.
+
+In the chart the four keys are the `runtime` block of the values. They are rendered into a second ConfigMap,
+`<release>-runtime`, which the Pods mount as the directory `/etc/trading/runtime` (never as a `subPath`, which would not
+update). The Deployment's checksum annotation leaves it out on purpose: a change reaches the running Pods within about a
+minute and does not restart them. The four keys live only there, so a value never has two sources.
+`ORDERS_ENABLED=false` pauses trading in an incident without a deploy.
 
 ## API
 
@@ -44,9 +70,47 @@ The tests check the code against them; so far the health answers are checked aga
 - Credits and shares live in a ledger of event streams, one per user account and one per market's bot account. A pure
   `evolve` folds the events of a stream and refuses any balance or holding below zero (ADR-056).
 
+## Public API
+
+Port 8080 (`PORT`), reached through the gateway under the prefix `/v1/trading`. Every endpoint needs a user's bearer
+token; the contract is [`contracts/openapi.yaml`](contracts/openapi.yaml).
+
+| Endpoint | Who | Answers |
+|---|---|---|
+| `GET /v1/trading/quote?marketId=&side=&amount=` | trader, tenant admin | What `amount` credits would buy now: shares, cost, average and worst price, the fills and the `tradeSequence` the quote was made on. `409 market_not_open`, `409 insufficient_liquidity` with the largest whole `maxAmount` the offers can take |
+| `POST /v1/trading/orders` | trader | Buys `side` (`YES` or `NO`) of `marketId` for exactly `amount` credits from the cheapest offers, all or nothing. `Idempotency-Key` is required (8 to 128 visible ASCII characters). `201` bought, `200` a repeat of a key that completed before |
+
+The body of an order is `{marketId, side, amount, maxAveragePriceMicro?}`, and unknown fields are `400`. With
+`maxAveragePriceMicro` the order is refused with `409 price_limit_exceeded`, carrying a fresh `quote`, when its average
+price would be higher.
+
+The user token follows token contract v2, where a user may belong to several organizations (the tenants):
+
+- **Tenant.** The claim `AUTH_TENANT_CLAIM` names exactly one organization, and its alias is the tenant id (a UUID). A
+  token that names several is `401`; one that names none, or an alias that is no UUID, is `403`.
+- **Role.** The role is the caller's group in that organization: exactly one entry, `/trader` or `/tenant-admin`. No
+  group, both, an unknown one or a claim of another shape is `403`. The realm roles `trader` and `tenant-admin` are not
+  read; a token that has only those is `403`.
+- **Platform admin.** `platform-admin` stays a realm role (`AUTH_ROLES_CLAIM`). It is `403` on every trading endpoint,
+  also when the token names an organization.
+
+A tenant admin may ask for quotes but never orders (`403`). The tenant always comes from the token, never from the
+request.
+
+- `401`: the token is missing or wrong (expired, bad signature, wrong issuer or audience, unknown key).
+- `409` on an order: `market_not_open` (not open, not funded or past its close time), `insufficient_credits`,
+  `insufficient_liquidity`, `price_limit_exceeded`. A refused order is not stored under its key, so the key can be used
+  again once the cause is gone.
+- `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
+- `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
+  (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
+  changing under the order (`concurrent_update`) or orders are paused (`orders_paused`, runtime key `ORDERS_ENABLED`).
+- An amount above `ORDER_AMOUNT_MAX` is `400`. A retry of an order that already went through answers `200` with the
+  stored result, even after the maximum was lowered or orders were paused.
+
 ## Internal API
 
-Markets and payments call the internal API on its own port (8081, `INTERNAL_PORT`); the gateway never routes to it. It is
+Markets, payments and the market maker call the internal API on its own port (8081, `INTERNAL_PORT`); the gateway never routes to it. It is
 described in [`contracts/internal.openapi.yaml`](contracts/internal.openapi.yaml).
 
 Callers present the token of the identity provider's client-credentials grant. It is checked like every bearer token
@@ -59,6 +123,9 @@ keys cannot be fetched.
 |---|---|---|
 | `POST /v1/internal/market-funding` | `markets` | `201` funded, `200` for a repeat, `409 insufficient_credits` or `market_closed`, `422` for a market funded before with other values, `400` |
 | `POST /v1/internal/debits` | `payments` | `200` debited, `409 insufficient_credits`, `422` for a withdrawal id used with other values or for another tenant, `400` |
+| `GET /v1/internal/markets?status=open&limit=&cursor=` | `market-maker` | The open markets of every tenant, by tenant id and then market id; cursor paging, 100 by default and at most 500 |
+| `GET /v1/internal/markets/{marketId}/bot-book` | `market-maker` | The bot account's holdings, its resting offers, `tradeSequence` and `offersPricedOnSequence` |
+| `PUT /v1/internal/markets/{marketId}/bot-orders` | `market-maker` | Replaces the bot's offers, `{basedOnSequence, offers}`. `409 stale_sequence` after a trade (read the book again), `409 market_not_open` (stop quoting), `409 insufficient_holdings`, `400` for an invalid book or `crossed_offers` |
 
 A funding takes `amount` credits from the creator and turns them into pairs held by the market's bot account. The
 `Idempotency-Key` is required and must equal the market id. Only a completed funding is stored under it: a refusal leaves
@@ -68,6 +135,15 @@ A debit is idempotent by its `withdrawalId`; the optional `Idempotency-Key` must
 refusal for too few credits, are final and stored under the id. Payments' events are applied too: a deposit is credited
 once per deposit id, and a failed withdrawal is refunded with exactly what the debit took, announced by
 `WithdrawalRefunded`.
+
+The bot's offers are the only ones traders can buy from. The market is named in the path, and its tenant comes from the
+market directory, never from the token. `basedOnSequence` is the `tradeSequence` of the book the offers were priced on,
+the number of trades of the market; `offersPricedOnSequence` is for information only, because a fill leaves it as it
+was. Offers are accepted while the market's copy is `funded` or `open`: markets funds a market before it announces
+`MarketOpened`, so the market maker may quote before this service has handled that event. Per side, the offered shares
+may not exceed the bot's holding plus its credits (each credit can become a pair), so a book can always be filled, and
+the cheapest YES and the cheapest NO together must cost at least one credit. At most `MAX_OFFERS_PER_SIDE` offers rest on
+a side, a limit read again on every call. An empty list cancels every offer.
 
 ## How the ledger works
 
@@ -85,6 +161,11 @@ and positions are a projection of those events that can be rebuilt from them.
   deposit id, a withdrawal id, a market id) can be written once. An append that loses either race fails with a
   conflict and the request is decided again from the new state; after three tries it answers
   `concurrent_update` (503).
+- **Buying.** A buy takes the cheapest offers of a side up to exactly `amount` credits, all or nothing, and first makes
+  the pairs the bot account lacks from its credits. One order is one trade: a `SharesBought` on the trader's stream, a
+  `BotSharesSold` on the bot's, the market's trade sequence plus one and one `TradeExecuted` in the outbox. The locks
+  are taken in one order (the market's row, the bot account, then the trader's account), so two orders never sell one
+  offer twice or overdraw an account. A refused order leaves nothing behind, its `Idempotency-Key` included.
 - **Replay.** Folding the events of a stream gives its balance and positions; the stored projections must equal that.
   `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
   every scenario.
@@ -128,8 +209,8 @@ that were already on their way:
 
 1. **Drain.** `GET /health/ready` answers 503 from this moment. The service keeps serving for `SHUTDOWN_DELAY_MS`, the
    time the load balancer needs to stop sending requests.
-2. **Close.** The HTTP server stops accepting requests and finishes the ones in flight, then the process exits with
-   `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
+2. **Close.** The HTTP server stops accepting requests and finishes the ones in flight, then the runtime file watcher
+   stops and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
 
@@ -149,11 +230,15 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 ## What it needs
 
-- An **identity provider** (Keycloak) whose realm issues the service tokens: one client for each of `markets`,
-  `payments` and `market-maker`, with the audience `INTERNAL_AUTH_AUDIENCE`.
+- An **identity provider** (Keycloak) whose realm issues the user tokens of contract v2 (the organization claim with its
+  groups) and the service tokens: one client for each of `markets`, `payments` and `market-maker`, with the audience
+  `INTERNAL_AUTH_AUDIENCE`.
 - **Markets**, which funds each market on the internal port and announces `MarketOpened`, `MarketClosed` and
   `MarketResolved`.
 - **Payments**, which calls the debit endpoint of the internal port.
+- The **market maker**, which lists the open markets and reads and replaces the bot's book.
+- The **API gateway**, which routes `/v1/trading` to the public port. The health paths and the internal API are not
+  routed.
 
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
 `TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
@@ -172,9 +257,9 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, and the in-memory store | the domain and the ports |
-| `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks, the routes | use cases |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes and buy orders), their errors and helpers | the domain |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
+| `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
@@ -191,9 +276,9 @@ and an image build. A merge to `main` also pushes the image to Docker Hub; the d
 The image holds `dist/` and the production dependencies, exposes ports 8080 and 8081, and runs as a non-root user on a read-only
 file system. `docker build -t trading .` builds it.
 
-The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081), a ConfigMap with the startup settings and a
-`helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
-schema bounds `SHUTDOWN_DELAY_MS`, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
+The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted
+into the Pod, and a `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
+schema bounds `SHUTDOWN_DELAY_MS`, `RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
 `helm lint` and not the rollout. The chart takes `image.digest`; with it the
 Pod pulls the image by digest.
 

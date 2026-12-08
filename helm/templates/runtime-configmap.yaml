@@ -1,0 +1,15 @@
+# The file the service re-reads while it runs (RUNTIME_CONFIG_POLL_MS), so a change here reaches the Pods without a
+# restart. For that reason the Deployment's checksum annotation leaves this ConfigMap out. One line per key of the
+# "runtime" values.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "trading.runtimeConfigMap" . }}
+  labels:
+    {{- include "trading.labels" . | nindent 4 }}
+data:
+  runtime.env: |
+    # A key left out keeps the service's default.
+    {{- range $name, $value := .Values.runtime }}
+    {{ $name }}={{ $value }}
+    {{- end }}

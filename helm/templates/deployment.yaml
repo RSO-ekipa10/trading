@@ -1,7 +1,7 @@
 {{- $fullname := include "trading.fullname" . -}}
 {{- $probes := .Values.probes -}}
 {{- $image := .Values.image -}}
-{{- /* The Pods read the environment only at start, so a changed ConfigMap has to change the Pod template. */ -}}
+{{- /* The Pods read the environment only at start, so a changed ConfigMap has to change the Pod template. The runtime ConfigMap is not part of the hash: its file is read again while the Pod runs. */ -}}
 {{- $configHash := include (print $.Template.BasePath "/configmap.yaml") . | sha256sum -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -23,6 +23,8 @@ spec:
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
+        - name: runtime
+          configMap: { name: {{ include "trading.runtimeConfigMap" . }} }
       terminationGracePeriodSeconds: 30
       containers:
         - name: trading
@@ -46,6 +48,8 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            {{- /* A directory and not a subPath mount, because the kubelet swaps a link inside it on every update; a subPath mount keeps the first content. */}}
+            - { name: runtime, mountPath: {{ include "trading.runtimeDir" . }}, readOnly: true }
   selector:
     matchLabels:
       {{- include "trading.selectorLabels" . | nindent 6 }}

@@ -25,12 +25,12 @@ export interface IdGenerator {
 
 /** Limits that may change while the service runs. */
 export type TradingRules = {
-  /** False pauses new orders; everything else goes on. */
-  ordersEnabled: boolean;
   /** Largest order in whole credits. */
   orderAmountMax: number;
   /** Most offers the bot may rest on one side. */
   maxOffersPerSide: number;
+  /** False pauses new orders; everything else goes on. */
+  ordersEnabled: boolean;
 };
 
 export interface TradingRulesSource {
@@ -293,6 +293,9 @@ export type UseCaseDeps = {
   ids: IdGenerator;
   logger: Logger;
 };
+
+/** What the use cases that apply the trading rules are built from. */
+export type RuleDeps = UseCaseDeps & { rules: TradingRulesSource };
 
 // --- Who is calling ---
 

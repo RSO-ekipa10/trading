@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto";
 import type { LedgerMeta } from "../domain/ledger.js";
 import { natsSubject } from "../domain/events.js";
+import { isMarketId } from "../domain/ledger.js";
+import type { MarketState } from "../domain/market-state.js";
+import type { BuyPlan } from "../domain/order-book.js";
+import type { Side } from "../domain/units.js";
+import { isTenantId } from "../domain/tenant.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
-import { ConcurrentUpdate, LedgerConflict } from "./errors.js";
-import type { IdGenerator, OutboxMessage, ServiceCaller } from "./ports.js";
+import { ConcurrentUpdate, Forbidden, LedgerConflict, NotFound, ValidationFailed } from "./errors.js";
+import type { Caller, IdGenerator, OutboxMessage, ServiceCaller, Store, TenantStore, TradingRole } from "./ports.js";
+import type { BotMarket, Quote } from "./use-cases.js";
 
 // --- Names: inbox consumers and idempotency scopes ---
 
@@ -17,6 +23,58 @@ export const FUNDING_SCOPE = "funding";
 
 /** Idempotency scope of the withdrawal debits; the key is the withdrawal id and is kept for good. */
 export const DEBIT_SCOPE = "debit";
+
+/** An order key belongs to its user, so two users may pick the same one. */
+const ORDER_SCOPE_PREFIX = "order:";
+
+export const orderScope = (userId: string): string => ORDER_SCOPE_PREFIX + userId;
+
+/** An order's Idempotency-Key: 8 to 128 visible ASCII characters, which a UUID fits. */
+const IDEMPOTENCY_KEY_FORM = /^[!-~]{8,128}$/;
+
+export function parseIdempotencyKey(header: string | undefined): string {
+  if (header !== undefined && IDEMPOTENCY_KEY_FORM.test(header)) return header;
+  throw new ValidationFailed([{ field: "Idempotency-Key", message: "An Idempotency-Key header of 8 to 128 visible ASCII characters is required" }]);
+}
+
+// --- Pages ---
+
+/** The market maker walks the open markets of every tenant every 30 to 60 seconds (ADR-041), hence larger pages. */
+export const DEFAULT_BOT_PAGE_SIZE = 100;
+export const MAX_BOT_PAGE_SIZE = 500;
+
+/** The page size asked for, an integer from 1 to `max`; `fallback` when none was asked for. */
+export function pageSize(limit: number | undefined, fallback: number, max: number): number {
+  const size = limit ?? fallback;
+  if (Number.isInteger(size) && size >= 1 && size <= max) return size;
+  throw new ValidationFailed([{ field: "limit", message: `limit must be an integer from 1 to ${max}` }]);
+}
+
+/** Where a page of open markets ended: the last market and its tenant. */
+interface MarketCursor {
+  tenantId: string;
+  marketId: string;
+}
+
+// A cursor is opaque to clients (base64url of a small JSON object) and checked completely, so a made-up one is a 400
+// and never reaches the database.
+export function encodeMarketCursor({ tenantId, marketId }: MarketCursor): string {
+  return Buffer.from(JSON.stringify({ t: tenantId, m: marketId }), "utf8").toString("base64url");
+}
+
+/** The position a cursor names; null when there is no cursor. */
+export function decodeMarketCursor(cursor: string | undefined): MarketCursor | null {
+  if (cursor === undefined) return null;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    // Not JSON: refused below like any other bad cursor.
+  }
+  const { t, m } = (parsed ?? {}) as { t?: unknown; m?: unknown };
+  if (isTenantId(t) && isMarketId(m) && t === t.toLowerCase() && m === m.toLowerCase()) return { tenantId: t, marketId: m };
+  throw new ValidationFailed([{ field: "cursor", message: "The cursor is not valid" }]);
+}
 
 // --- Request fingerprints ---
 
@@ -37,6 +95,11 @@ export function requestHash(request: unknown): string {
 }
 
 // --- Ledger meta: who and what caused an append ---
+
+/** Ledger meta of a user's request: the user is the actor. */
+export function userMeta({ correlationId, causationId, userId }: Caller): LedgerMeta {
+  return { correlationId, causationId, actor: userId };
+}
 
 /** Ledger meta of a call from another service: the actor is "client:<name>". */
 export function serviceMeta({ correlationId, causationId, client }: ServiceCaller): LedgerMeta {
@@ -61,6 +124,19 @@ export function outboxMessage(name: EventName, event: CloudEvent<unknown>, aggre
   return { id: event.id, aggregateId, subject: natsSubject(name, event.tenantid), type: event.type, payload: event, createdAt: now };
 }
 
+/** The highest maxAveragePriceMicro an order may name: just under one credit a share. */
+export const MAX_LIMIT_PRICE_MICRO = 999_999;
+
+// --- Roles ---
+
+/** What a caller who is not a trader is told, on the route and in the use case alike. */
+export const TRADERS_ONLY_MESSAGE = "Only traders place orders";
+
+/** Orders are for traders; a tenant admin resolves markets and does not trade in them. */
+export function requireTrader(role: TradingRole): void {
+  if (role !== "trader") throw new Forbidden(TRADERS_ONLY_MESSAGE);
+}
+
 // --- Concurrent writers ---
 
 /** How often a request is decided afresh after losing an append before it answers ConcurrentUpdate. */
@@ -79,4 +155,25 @@ export async function withConflictRetry<T>(transaction: () => Promise<T>, attemp
       if (tried >= attempts) throw new ConcurrentUpdate();
     }
   }
+}
+
+// --- Shapes shared by several use cases ---
+
+export function botMarketOf(tenantId: string, market: MarketState): BotMarket {
+  const { marketId, status, version, closeTime, startingPriceMicro, fundingMicro, tradeSequence } = market;
+  return { marketId, tenantId, status, version, closeTime, startingPriceMicro, fundingMicro, tradeSequence };
+}
+
+/** The internal API names only the market: the directory says whose it is, and the store of that tenant follows. */
+export async function storeOfMarket(store: Store, marketId: string): Promise<{ tenantId: string; tenant: TenantStore }> {
+  const tenantId = await store.repositories.marketDirectory.tenantOf(marketId);
+  const tenant = tenantId === null ? null : await store.forTenant(tenantId);
+  if (tenantId === null || tenant === null) throw new NotFound();
+  return { tenantId, tenant };
+}
+
+/** A plan of a buy as the quote a caller sees, stamped with the sequence and time it was made on. */
+export function quoteOf(marketId: string, side: Side, amount: number, plan: BuyPlan, tradeSequence: number, quotedAt: Date): Quote {
+  const { sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills } = plan;
+  return { marketId, side, amount, sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills, tradeSequence, quotedAt };
 }

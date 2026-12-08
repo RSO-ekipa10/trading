@@ -7,6 +7,7 @@ import {
   InsufficientCredits,
   LedgerConflict,
   MarketNotOpen,
+  StaleSequence,
   TenantNotReady,
   UseCaseError,
   ValidationFailed,
@@ -77,5 +78,6 @@ describe("the other errors", () => {
     expect(new TenantNotReady(9).retryAfterSeconds).toBe(9);
     expect(new LedgerConflict("business_key", "account:a").message).toBe("Another append to account:a won (business_key)");
     expect(new InsufficientCredits().name).toBe("InsufficientCredits");
+    expect(new StaleSequence(7)).toMatchObject({ kind: "conflict", code: "stale_sequence", details: { tradeSequence: 7 } });
   });
 });

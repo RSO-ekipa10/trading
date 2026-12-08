@@ -33,6 +33,9 @@ export interface Offer {
   sharesMicro: number;
 }
 
+/** The most offers per side the bot may rest; the runtime setting MAX_OFFERS_PER_SIDE stays within it. */
+export const MAX_OFFERS_PER_SIDE_LIMIT = 50;
+
 const sharesOnSide = (holding: Holding, side: Side): number => (side === "YES" ? holding.yesMicro : holding.noMicro);
 
 // Reading the book

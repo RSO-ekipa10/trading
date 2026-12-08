@@ -1,6 +1,9 @@
 import { errors, jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import type { TradingRole } from "../usecases/ports.js";
+import { TRADERS_ONLY_MESSAGE } from "../usecases/support.js";
+import { isTenantId } from "../domain/tenant.js";
 import { HttpError } from "./problems.js";
 
 /** What checking a bearer token takes. */
@@ -9,6 +12,25 @@ export interface BearerOptions {
   audience: string;
   /** Finds the signing key of a token: the identity provider's key set in production, a local key in tests. */
   getKey: JWTVerifyGetKey;
+}
+
+/** What checking a user's token takes: the bearer settings and where the roles and the tenant sit in the claims. */
+export interface AuthOptions extends BearerOptions {
+  /** Dot path of the realm roles, "realm_access.roles" in Keycloak. Only `platform-admin` is read from it. */
+  rolesClaim: string;
+  /** Dot path of the organizations, an object keyed by alias; the entry of the alias holds the caller's `groups` (token contract v2). */
+  tenantClaim: string;
+}
+
+/** Who a verified user token says is calling. */
+export interface AuthContext {
+  userId: string;
+  /** The one organization alias of the token, or null when it has none. */
+  tenantId: string | null;
+  /** The caller's group in that organization, `/trader` or `/tenant-admin`; null for anything else. */
+  tenantRole: TradingRole | null;
+  /** The realm roles. A tenant role never comes from here (contract v2); see `tenantRole`. */
+  realmRoles: readonly string[];
 }
 
 /** The part of a request logger that verification writes to. */
@@ -22,6 +44,8 @@ export type RequestHook = (request: FastifyRequest, reply: FastifyReply) => Prom
 
 declare module "fastify" {
   interface FastifyRequest {
+    /** Set by `authenticate` on the public port once the token is verified. */
+    auth: AuthContext | null;
     /** The caller's X-Correlation-Id, or one made for the request. */
     correlationId: string;
   }
@@ -121,3 +145,91 @@ export function bearerTokenVerifier(options: BearerOptions): (authorization: str
     return claims;
   };
 }
+
+function realmRolesOf(claims: JWTPayload, path: string): string[] {
+  const roles = readPath(claims, path);
+  return Array.isArray(roles) ? roles.filter((role): role is string => typeof role === "string") : [];
+}
+
+/** The organization claim is a string, a list of aliases or an object keyed by alias; the token must name at most one. */
+function tenantAliasOf(claims: JWTPayload, path: string): string | null {
+  const claim = readPath(claims, path);
+  let aliases: string[] = [];
+  if (typeof claim === "string") aliases = [claim];
+  else if (Array.isArray(claim)) aliases = claim.filter((alias): alias is string => typeof alias === "string");
+  else if (typeof claim === "object" && claim !== null) aliases = Object.keys(claim);
+  if (aliases.length > 1) throw unauthorized("The token belongs to more than one organization", INVALID_TOKEN);
+  return aliases[0] ?? null;
+}
+
+/** The groups Keycloak gives a top-level group by its path. */
+const ROLE_OF_GROUP: Readonly<Record<string, TradingRole>> = { "/tenant-admin": "tenant-admin", "/trader": "trader" };
+
+/**
+ * Token contract v2: the tenant role is the single group of the token's organization, `<claim>.<alias>.groups`. None,
+ * several (both included), an unknown one, or a claim of another shape give null, so the caller has no tenant role.
+ */
+function tenantRoleOf(claims: JWTPayload, path: string, alias: string | null): TradingRole | null {
+  const organizations = readPath(claims, path);
+  if (alias === null || typeof organizations !== "object" || organizations === null || Array.isArray(organizations)) return null;
+  if (!Object.hasOwn(organizations, alias)) return null;
+  const entry = (organizations as Record<string, unknown>)[alias];
+  const groups = typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>)["groups"] : undefined;
+  if (!Array.isArray(groups) || groups.length !== 1) return null;
+  const [group] = groups as unknown[];
+  return typeof group === "string" && Object.hasOwn(ROLE_OF_GROUP, group) ? (ROLE_OF_GROUP[group] ?? null) : null;
+}
+
+/** onRequest hook of the public port: verifies the bearer token and notes who is calling. */
+export function authenticate(options: AuthOptions): RequestHook {
+  const verifyToken = bearerTokenVerifier(options);
+  return async (request, reply) => {
+    const claims = await verifyToken(request.headers.authorization, request.log);
+    const tenantId = tenantAliasOf(claims, options.tenantClaim);
+    request.auth = {
+      userId: claims.sub ?? "",
+      tenantId,
+      tenantRole: tenantRoleOf(claims, options.tenantClaim, tenantId),
+      realmRoles: realmRolesOf(claims, options.rolesClaim),
+    };
+    request.log = reply.log = request.log.child({ userId: request.auth.userId, tenantId });
+  };
+}
+
+/** A user of a tenant who may use trading: the token's tenant and role, never the request's. */
+export interface Member {
+  userId: string;
+  /** The tenant, a UUID in lower case. */
+  tenantId: string;
+  role: TradingRole;
+}
+
+/**
+ * Guard of every trading endpoint. A platform admin (a realm role) sees no tenant's data, even with an organization in
+ * the token; neither does a token without an organization, with one that is no UUID, or without exactly one valid group.
+ * A realm role `trader` or `tenant-admin` counts for nothing since contract v2.
+ */
+export function requireMember(request: FastifyRequest): Member {
+  const { auth } = request;
+  if (auth === null) throw unauthorized("A bearer token is required", "Bearer");
+  if (auth.realmRoles.includes("platform-admin")) {
+    throw new HttpError(403, "forbidden", "The platform-admin role has no access to a tenant's trading data");
+  }
+  if (auth.tenantId === null || !isTenantId(auth.tenantId)) throw new HttpError(403, "forbidden", "The token does not belong to a tenant");
+  if (auth.tenantRole === null) {
+    throw new HttpError(403, "forbidden", "The caller needs exactly one group in the organization, /trader or /tenant-admin");
+  }
+  return { userId: auth.userId, tenantId: auth.tenantId.toLowerCase(), role: auth.tenantRole };
+}
+
+/** preValidation hook of the read routes: a caller without rights is told so before the query is validated. */
+export const memberHook: RequestHook = async (request) => {
+  await Promise.resolve();
+  requireMember(request);
+};
+
+/** preValidation hook of the order route: only traders place orders; tenant admins are refused before the body is read. */
+export const traderHook: RequestHook = async (request) => {
+  await Promise.resolve();
+  if (requireMember(request).role !== "trader") throw new HttpError(403, "forbidden", TRADERS_ONLY_MESSAGE);
+};

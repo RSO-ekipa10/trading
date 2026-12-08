@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { evolveAll } from "../../src/domain/ledger.js";
-import type { LedgerEvent } from "../../src/domain/ledger.js";
+import { LedgerConflict } from "../../src/usecases/errors.js";
 import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
 import { MARKET_EVENTS_CONSUMER } from "../../src/usecases/support.js";
-import { CREATOR, CREDIT, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER, balanceOf, createCore, expectReplayEqual, fundInput, grant, marketClosed, marketOpened, marketResolved, systemValue, wrapRepositories } from "./core.js";
+import { CREATOR, CREDIT, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER, accountsOf, balanceOf, createCore, expectReplayEqual, fundInput, grant, marketClosed, marketOpened, marketResolved, openMarket, order, systemValue, wrapRepositories } from "./core.js";
 import type { Core } from "./core.js";
+
+const OTHER = "trader-2";
 
 const stateOf = (core: Core, marketId = MARKET_1) => core.store.snapshot().tenantData[TENANT_A]?.marketStates.find((market) => market.marketId === marketId);
 const ledgerOf = (core: Core) => core.store.snapshot().tenantData[TENANT_A]?.ledger ?? [];
 const settledEvents = (core: Core) => core.store.snapshot().outbox.filter((row) => row.type === "si.chance.trading.MarketSettled.v1");
-const noPositions = (core: Core) => core.store.snapshot().tenantData[TENANT_A]?.accounts.every((account) => Object.keys(account.positions).length === 0 || account.kind === "bot");
+const noPositions = (core: Core) => accountsOf(core).every((account) => Object.keys(account.positions).length === 0);
 
 /** Funds the market from a creator with `credits` and opens it. */
 async function openedMarket(core: Core, credits = 1000, marketId = MARKET_1): Promise<void> {
@@ -18,20 +19,15 @@ async function openedMarket(core: Core, credits = 1000, marketId = MARKET_1): Pr
   await core.useCases.recordMarketEvent.execute(marketOpened(core, { marketId }));
 }
 
-/** A trader buys `shares` YES for `cost`: both ledger streams and both projections, as a buy would write them. */
-async function tradeYes(core: Core, userId: string, shares: number, cost: number, tradeId: string, marketId = MARKET_1): Promise<void> {
-  const tenant = await core.store.forTenant(TENANT_A);
-  const { ledger, accounts } = tenant!.repositories;
-  const now = core.clock.now();
-  const meta = { correlationId: "c", causationId: "k", actor: userId };
-  const trader = await accounts.load(`account:${userId}`);
-  const bot = await accounts.load(`bot:${marketId}`);
-  const buy: LedgerEvent = { type: "SharesBought", data: { tradeId, marketId, side: "YES", sharesMicro: shares, costMicro: cost, tradeSequence: 1, fills: [] } };
-  const sale: LedgerEvent = { type: "BotSharesSold", data: { tradeId, side: "YES", sharesMicro: shares, costMicro: cost, pairsCreatedMicro: 0, tradeSequence: 1 } };
-  await ledger.append({ streamId: `account:${userId}`, expectedVersion: trader!.version, events: [buy], meta, recordedAt: now });
-  await ledger.append({ streamId: `bot:${marketId}`, expectedVersion: bot!.version, events: [sale], meta, recordedAt: now });
-  await accounts.save(evolveAll(trader!, [buy]), now);
-  await accounts.save(evolveAll(bot!, [sale]), now);
+/** An open market funded with 1000 credits, in which TRADER bought 50 YES shares for 20 credits and OTHER 50 NO shares for 30. */
+async function tradedMarket(): Promise<Core> {
+  const core = await createCore();
+  await openMarket(core);
+  await grant(core, TRADER, 100);
+  await grant(core, OTHER, 100);
+  await order(core, TRADER, { amount: 20 });
+  await order(core, OTHER, { side: "NO", amount: 30 });
+  return core;
 }
 
 describe("RecordMarketEvent: the market copy", () => {
@@ -71,11 +67,15 @@ describe("RecordMarketEvent: the market copy", () => {
     expect(stateOf(core)).toMatchObject({ status: "resolved", outcome: "NO", version: 3, question: expect.any(String) });
   });
 
-  it("keeps the market's holdings when it closes", async () => {
-    const core = await createCore();
-    await openedMarket(core);
-    await core.useCases.recordMarketEvent.execute(marketClosed(core));
-    expect(core.store.snapshot().tenantData[TENANT_A]?.accounts.find((account) => account.streamId === `bot:${MARKET_1}`)?.positions[MARKET_1]).toEqual({ yesMicro: 1000 * CREDIT, noMicro: 1000 * CREDIT });
+  it("cancels the bot's offers when the market closes and keeps what the bot account holds", async () => {
+    const core = await tradedMarket();
+    expect(core.store.snapshot().tenantData[TENANT_A]?.botOrders).toHaveLength(1);
+
+    expect(await core.useCases.recordMarketEvent.execute(marketClosed(core))).toBe("applied");
+
+    expect(core.store.snapshot().tenantData[TENANT_A]?.botOrders).toEqual([]);
+    expect(accountsOf(core).find((account) => account.streamId === `bot:${MARKET_1}`)).toMatchObject({ balanceMicro: 50 * CREDIT, positions: { [MARKET_1]: { yesMicro: 950 * CREDIT, noMicro: 950 * CREDIT } } });
+    expect(stateOf(core)).toMatchObject({ status: "closed", settledAt: null });
   });
 
   it("provisions a tenant that was never announced", async () => {
@@ -150,55 +150,47 @@ describe("RecordMarketEvent: the market copy", () => {
 
 describe("RecordMarketEvent: settlement", () => {
   it("pays the winners, gives the bot's holdings back to the creator and keeps every credit", async () => {
-    const core = await createCore();
-    await openedMarket(core);
-    await grant(core, TRADER, 300);
-    await tradeYes(core, TRADER, 200 * CREDIT, 80 * CREDIT, "trade-1");
-    await grant(core, "loser", 100);
+    const core = await tradedMarket();
     await core.useCases.recordMarketEvent.execute(marketClosed(core));
     const worth = systemValue(core);
+    expect(worth).toBe(1200 * CREDIT);
 
     expect(await core.useCases.recordMarketEvent.execute(marketResolved(core, "YES"))).toBe("settled");
 
-    expect(balanceOf(core, TRADER)).toBe((300 - 80 + 200) * CREDIT);
-    expect(balanceOf(core, "loser")).toBe(100 * CREDIT);
-    // The bot account sold 200 YES, keeps 800 YES and 1000 NO, and received 80: the 800 winning shares pay 800.
-    expect(balanceOf(core, CREATOR)).toBe(880 * CREDIT);
+    expect(balanceOf(core, TRADER)).toBe((100 - 20 + 50) * CREDIT);
+    expect(balanceOf(core, OTHER)).toBe(70 * CREDIT);
+    // The bot account sold 50 YES and 50 NO, keeps 950 of each and 50 credits: its winning shares pay 950.
+    expect(balanceOf(core, CREATOR)).toBe(1000 * CREDIT);
     expect(systemValue(core)).toBe(worth);
     expect(noPositions(core)).toBe(true);
-    expect(stateOf(core)).toMatchObject({ status: "resolved", outcome: "YES", payoutTotalMicro: 200 * CREDIT, returnedMicro: 880 * CREDIT, settledAt: core.clock.now() });
+    expect(stateOf(core)).toMatchObject({ status: "resolved", outcome: "YES", payoutTotalMicro: 50 * CREDIT, returnedMicro: 1000 * CREDIT, settledAt: core.clock.now() });
     expect(settledEvents(core)).toHaveLength(1);
     expect(settledEvents(core)[0]?.payload.data).toEqual({
       marketId: MARKET_1,
       outcome: "YES",
       creatorId: CREATOR,
-      payoutTotalMicro: 200 * CREDIT,
+      payoutTotalMicro: 50 * CREDIT,
       payoutCount: 1,
-      returnedToCreatorMicro: 880 * CREDIT,
+      returnedToCreatorMicro: 1000 * CREDIT,
       settledAt: core.clock.now().toISOString(),
     });
     await expectReplayEqual(core);
   });
 
   it("settles NO the same way and pays the NO holders", async () => {
-    const core = await createCore();
-    await openedMarket(core);
-    await grant(core, TRADER, 300);
-    await tradeYes(core, TRADER, 200 * CREDIT, 80 * CREDIT, "trade-1");
+    const core = await tradedMarket();
 
     await core.useCases.recordMarketEvent.execute(marketResolved(core, "NO"));
 
-    expect(balanceOf(core, TRADER)).toBe(220 * CREDIT);
-    expect(balanceOf(core, CREATOR)).toBe((1000 + 80) * CREDIT);
-    expect(settledEvents(core)[0]?.payload.data).toMatchObject({ outcome: "NO", payoutTotalMicro: 0, payoutCount: 0 });
+    expect(balanceOf(core, TRADER)).toBe(80 * CREDIT);
+    expect(balanceOf(core, OTHER)).toBe(120 * CREDIT);
+    expect(balanceOf(core, CREATOR)).toBe(1000 * CREDIT);
+    expect(settledEvents(core)[0]?.payload.data).toMatchObject({ outcome: "NO", payoutTotalMicro: 50 * CREDIT, payoutCount: 1 });
     await expectReplayEqual(core);
   });
 
   it("writes the ledger events on the right streams with the event's meta and a business key per market", async () => {
-    const core = await createCore();
-    await openedMarket(core);
-    await grant(core, TRADER, 300);
-    await tradeYes(core, TRADER, 200 * CREDIT, 80 * CREDIT, "trade-1");
+    const core = await tradedMarket();
     const resolved = marketResolved(core, "YES");
 
     await core.useCases.recordMarketEvent.execute(resolved);
@@ -210,6 +202,7 @@ describe("RecordMarketEvent: settlement", () => {
         ["BotSettled", `bot:${MARKET_1}`, MARKET_1],
         ["HoldingsReturned", `account:${CREATOR}`, MARKET_1],
         ["PositionSettled", `account:${TRADER}`, `${MARKET_1}/account:${TRADER}`],
+        ["PositionSettled", `account:${OTHER}`, `${MARKET_1}/account:${OTHER}`],
       ].sort(),
     );
     for (const event of written) expect(event.meta).toEqual({ correlationId: "corr-markets", causationId: resolved.eventId, actor: "system" });
@@ -273,9 +266,9 @@ describe("RecordMarketEvent: settlement", () => {
 
   it("settles a creator who also holds a position in one step: the payout and the return together", async () => {
     const core = await createCore();
-    await openedMarket(core);
+    await openMarket(core);
     await grant(core, CREATOR, 100);
-    await tradeYes(core, CREATOR, 50 * CREDIT, 20 * CREDIT, "trade-c");
+    await order(core, CREATOR, { amount: 20 });
 
     await core.useCases.recordMarketEvent.execute(marketResolved(core, "YES"));
 
@@ -304,6 +297,57 @@ describe("RecordMarketEvent: settlement", () => {
     expect(core.store.snapshot()).toEqual(before);
     expect(await flaky.execute(resolved)).toBe("settled");
     expect(balanceOf(core, CREATOR)).toBe(1000 * CREDIT);
+  });
+
+  it("locks the market copy, then the bot account, then the holders and the creator", async () => {
+    const core = await tradedMarket();
+    const calls: string[] = [];
+    const watched = wrapRepositories(core.store, (repositories) => ({
+      ...repositories,
+      marketStates: {
+        ...repositories.marketStates,
+        find: (marketId, mode) => {
+          calls.push(`copy lock=${String(mode?.lock)}`);
+          return repositories.marketStates.find(marketId, mode);
+        },
+      },
+      accounts: {
+        ...repositories.accounts,
+        load: (streamId, mode) => {
+          calls.push(`${streamId} lock=${String(mode?.lock)}`);
+          return repositories.accounts.load(streamId, mode);
+        },
+        holdersOf: (marketId, include) => {
+          calls.push(`holders lock=${String(include?.lock)} with ${(include?.alsoStreamIds ?? []).join(",")}`);
+          return repositories.accounts.holdersOf(marketId, include);
+        },
+      },
+    }));
+
+    await new RecordMarketEvent({ ...core.deps, store: watched }).execute(marketResolved(core, "YES"));
+
+    expect(calls).toEqual(["copy lock=true", `bot:${MARKET_1} lock=true`, `holders lock=true with account:${CREATOR}`]);
+  });
+
+  it("decides the settlement again after losing an append to a concurrent writer", async () => {
+    const core = await tradedMarket();
+    let lost = 1;
+    const racing = wrapRepositories(core.store, (repositories) => ({
+      ...repositories,
+      ledger: {
+        ...repositories.ledger,
+        append: (batch) => {
+          if (lost === 0) return repositories.ledger.append(batch);
+          lost -= 1;
+          return Promise.reject(new LedgerConflict("version", batch.streamId));
+        },
+      },
+    }));
+
+    expect(await new RecordMarketEvent({ ...core.deps, store: racing }).execute(marketResolved(core, "YES"))).toBe("settled");
+
+    expect(balanceOf(core, CREATOR)).toBe(1000 * CREDIT);
+    expect(settledEvents(core)).toHaveLength(1);
   });
 
   it("fails on a resolved market that has no creator to return the holdings to", async () => {
