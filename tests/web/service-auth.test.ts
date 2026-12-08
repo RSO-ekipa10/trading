@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { CREATOR, CREDIT, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER, balanceOf, grant, marketClosed } from "../usecases/core.js";
+import { CREATOR, CREDIT, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER, balanceOf, grant, marketClosed, openMarket } from "../usecases/core.js";
 import { callInternal, createHarness, expectInternalContract, sign, signService, signStranger } from "../support/harness.js";
 import type { Harness } from "../support/harness.js";
 
@@ -209,5 +209,61 @@ describe("POST /v1/internal/market-funding", () => {
     const down = await fund(MARKET_1);
     expect(down.status).toBe(503);
     expectInternalContract(FUNDING, "POST", down);
+  });
+});
+
+describe("the market maker's endpoints", () => {
+  const QUOTED = "018f3c1e-7a00-7000-8000-000000000201";
+  // Each row: method, URL as called, the path as the contract writes it, and a body where the endpoint takes one.
+  const endpoints = [
+    ["GET", "/v1/internal/markets?status=open", "/v1/internal/markets", undefined],
+    ["GET", `/v1/internal/markets/${QUOTED}/bot-book`, "/v1/internal/markets/{marketId}/bot-book", undefined],
+    ["PUT", `/v1/internal/markets/${QUOTED}/bot-orders`, "/v1/internal/markets/{marketId}/bot-orders", { basedOnSequence: 0, offers: [] }],
+  ] as const;
+
+  beforeAll(async () => {
+    await openMarket(h.core, { marketId: QUOTED, creatorId: "quoting-admin" });
+  });
+
+  it("admit the market-maker client, which the other endpoints refuse", async () => {
+    const token = await signService("market-maker");
+    for (const [method, url, path, body] of endpoints) {
+      const answer = await callInternal(h, method, url, { token, ...(body ? { body } : {}) });
+      expect(answer.status, url).toBe(200);
+      expectInternalContract(path, method, answer);
+    }
+    const refused = await callInternal(h, "POST", DEBITS, { token, body: debitBody() });
+    expect(refused.status).toBe(403);
+  });
+
+  it("answer 403 to the other services and to a user token, and 401 without a token", async () => {
+    const strangers = [await signService("markets"), await signService("payments"), await sign()];
+    for (const [method, url, path, body] of endpoints) {
+      for (const token of strangers) {
+        const answer = await callInternal(h, method, url, { token, ...(body ? { body } : {}) });
+        expect(answer.status, url).toBe(403);
+        expectInternalContract(path, method, answer);
+      }
+      const anonymous = await callInternal(h, method, url, body ? { body } : {});
+      expect(anonymous.status, url).toBe(401);
+      expectInternalContract(path, method, anonymous);
+    }
+  });
+
+  it("answer 403 before the query, the path or the body are looked at", async () => {
+    const token = await signService("markets");
+    expect((await callInternal(h, "GET", "/v1/internal/markets?status=closed&nonsense=1", { token })).status).toBe(403);
+    expect((await callInternal(h, "GET", "/v1/internal/markets/not-a-uuid/bot-book", { token })).status).toBe(403);
+    expect((await callInternal(h, "PUT", `/v1/internal/markets/${QUOTED}/bot-orders`, { token, body: { offers: "x" } })).status).toBe(403);
+  });
+
+  it("answer 503 with Retry-After while the signing keys cannot be fetched", async () => {
+    const token = await signService("market-maker");
+    h.failKeys(true);
+    for (const [method, url, path, body] of endpoints) {
+      const answer = await callInternal(h, method, url, { token, ...(body ? { body } : {}) });
+      expect([answer.status, answer.headers["retry-after"]], url).toEqual([503, "5"]);
+      expectInternalContract(path, method, answer);
+    }
   });
 });

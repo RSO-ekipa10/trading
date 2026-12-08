@@ -199,4 +199,7 @@ export type ReplaceBotOrdersUseCase = UseCase<ReplaceBotOrdersInput, BotBook>;
 export interface InternalUseCases {
   fundMarket: FundMarketUseCase;
   debitWithdrawal: DebitWithdrawalUseCase;
+  listOpenMarkets: ListOpenMarketsUseCase;
+  getBotBook: GetBotBookUseCase;
+  replaceBotOrders: ReplaceBotOrdersUseCase;
 }

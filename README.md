@@ -70,7 +70,7 @@ The tests check the code against them; so far the health answers are checked aga
 
 ## Internal API
 
-Markets and payments call the internal API on its own port (8081, `INTERNAL_PORT`); the gateway never routes to it. It is
+Markets, payments and the market maker call the internal API on its own port (8081, `INTERNAL_PORT`); the gateway never routes to it. It is
 described in [`contracts/internal.openapi.yaml`](contracts/internal.openapi.yaml).
 
 Callers present the token of the identity provider's client-credentials grant. It is checked like every bearer token
@@ -83,6 +83,9 @@ keys cannot be fetched.
 |---|---|---|
 | `POST /v1/internal/market-funding` | `markets` | `201` funded, `200` for a repeat, `409 insufficient_credits` or `market_closed`, `422` for a market funded before with other values, `400` |
 | `POST /v1/internal/debits` | `payments` | `200` debited, `409 insufficient_credits`, `422` for a withdrawal id used with other values or for another tenant, `400` |
+| `GET /v1/internal/markets?status=open&limit=&cursor=` | `market-maker` | The open markets of every tenant, by tenant id and then market id; cursor paging, 100 by default and at most 500 |
+| `GET /v1/internal/markets/{marketId}/bot-book` | `market-maker` | The bot account's holdings, its resting offers, `tradeSequence` and `offersPricedOnSequence` |
+| `PUT /v1/internal/markets/{marketId}/bot-orders` | `market-maker` | Replaces the bot's offers, `{basedOnSequence, offers}`. `409 stale_sequence` after a trade (read the book again), `409 market_not_open` (stop quoting), `409 insufficient_holdings`, `400` for an invalid book or `crossed_offers` |
 
 A funding takes `amount` credits from the creator and turns them into pairs held by the market's bot account. The
 `Idempotency-Key` is required and must equal the market id. Only a completed funding is stored under it: a refusal leaves
@@ -92,6 +95,15 @@ A debit is idempotent by its `withdrawalId`; the optional `Idempotency-Key` must
 refusal for too few credits, are final and stored under the id. Payments' events are applied too: a deposit is credited
 once per deposit id, and a failed withdrawal is refunded with exactly what the debit took, announced by
 `WithdrawalRefunded`.
+
+The bot's offers are the only ones traders can buy from. The market is named in the path, and its tenant comes from the
+market directory, never from the token. `basedOnSequence` is the `tradeSequence` of the book the offers were priced on,
+the number of trades of the market; `offersPricedOnSequence` is for information only, because a fill leaves it as it
+was. Offers are accepted while the market's copy is `funded` or `open`: markets funds a market before it announces
+`MarketOpened`, so the market maker may quote before this service has handled that event. Per side, the offered shares
+may not exceed the bot's holding plus its credits (each credit can become a pair), so a book can always be filled, and
+the cheapest YES and the cheapest NO together must cost at least one credit. At most `MAX_OFFERS_PER_SIDE` offers rest on
+a side, a limit read again on every call. An empty list cancels every offer.
 
 ## How the ledger works
 
@@ -178,6 +190,7 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 - **Markets**, which funds each market on the internal port and announces `MarketOpened`, `MarketClosed` and
   `MarketResolved`.
 - **Payments**, which calls the debit endpoint of the internal port.
+- The **market maker**, which lists the open markets and reads and replaces the bot's book.
 
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
 `TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
@@ -196,7 +209,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events), their errors and helpers | the domain |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

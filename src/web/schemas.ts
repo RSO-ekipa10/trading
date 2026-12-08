@@ -1,3 +1,6 @@
+import { MARKET_STATUSES } from "../domain/market-state.js";
+import { MAX_PRICE_MICRO, MIN_PRICE_MICRO, PRICE_STEP_MICRO, SIDES } from "../domain/units.js";
+
 // Route schemas. Input schemas validate; a response schema also whitelists what leaves, since the serializer drops
 // every member it does not name, and writes the named ones in the order listed here.
 const whole = { type: "integer" } as const;
@@ -36,6 +39,37 @@ const failures = { "4xx": problemSchema, "5xx": problemSchema } as const;
 
 const funding = shape({ marketId: id, amount: whole, fundedAt: timestamp });
 
+const nullableWhole = { type: ["integer", "null"] } as const;
+const side = { type: "string", enum: [...SIDES] } as const;
+
+const botMarket = shape({
+  marketId: id,
+  tenantId: id,
+  status: { type: "string", enum: [...MARKET_STATUSES] },
+  version: whole,
+  closeTime: { type: ["string", "null"] },
+  startingPriceMicro: nullableWhole,
+  fundingMicro: nullableWhole,
+  tradeSequence: whole,
+});
+
+const botBook = shape({
+  market: botMarket,
+  holdings: shape({ balanceMicro: whole, yesMicro: whole, noMicro: whole }),
+  offers: { type: "array", items: shape({ side, priceMicro: whole, sharesMicro: whole }) },
+  tradeSequence: whole,
+  offersPricedOnSequence: nullableWhole,
+});
+
+const marketPath = { type: "object", required: ["marketId"], properties: { marketId: id } } as const;
+
+/** An offer the market maker sends. The domain checks the same grid again; this keeps malformed JSON out. */
+const offerInput = strictBody(["side", "priceMicro", "sharesMicro"], {
+  side,
+  priceMicro: { type: "integer", minimum: MIN_PRICE_MICRO, maximum: MAX_PRICE_MICRO, multipleOf: PRICE_STEP_MICRO },
+  sharesMicro: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+});
+
 export const schemas = {
   health: {
     response: { 200: shape({ status: text }), ...failures },
@@ -49,5 +83,25 @@ export const schemas = {
   debitCredits: {
     body: strictBody(["withdrawalId", "tenantId", "userId", "amount"], { withdrawalId: id, tenantId: id, userId: userRef, amount: credits }),
     response: { 200: shape({ withdrawalId: id, status: text }), ...failures },
+  },
+  listOpenMarkets: {
+    querystring: strictBody(["status"], {
+      status: { type: "string", enum: ["open"] },
+      limit: { type: "integer", minimum: 1, maximum: 500 },
+      cursor: { type: "string", minLength: 1, maxLength: 512 },
+    }),
+    response: { 200: shape({ items: { type: "array", items: botMarket }, nextCursor: { type: ["string", "null"] } }), ...failures },
+  },
+  getBotBook: {
+    params: marketPath,
+    response: { 200: botBook, ...failures },
+  },
+  replaceBotOrders: {
+    params: marketPath,
+    body: strictBody(["basedOnSequence", "offers"], {
+      basedOnSequence: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      offers: { type: "array", maxItems: 100, items: offerInput },
+    }),
+    response: { 200: botBook, ...failures },
   },
 };

@@ -8,8 +8,11 @@ import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { FundMarket } from "./usecases/fund-market.js";
+import { GetBotBook } from "./usecases/get-bot-book.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
+import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import type { Logger } from "./usecases/ports.js";
+import { ReplaceBotOrders } from "./usecases/replace-bot-orders.js";
 import { requestHash } from "./usecases/support.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
@@ -97,7 +100,13 @@ async function main(): Promise<void> {
   });
   const internalApp = buildInternalApp({
     logger,
-    useCases: { fundMarket: new FundMarket(deps), debitWithdrawal: new DebitWithdrawal(deps) },
+    useCases: {
+      fundMarket: new FundMarket(deps),
+      debitWithdrawal: new DebitWithdrawal(deps),
+      listOpenMarkets: new ListOpenMarkets(store),
+      getBotBook: new GetBotBook(deps),
+      replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
+    },
     auth: internalAuthOptions(config),
   });
 
