@@ -231,6 +231,13 @@ describe("market copies and offers", () => {
     for (const [patch, message] of bad) await expect(repos.marketStates.insert(marketCopy(MARKET_1, patch))).rejects.toThrow(message);
   });
 
+  it("counts the question in code points: 200 emoji are accepted and 201 are refused", async () => {
+    const { repos } = await setup();
+    await repos.marketStates.insert(marketCopy(MARKET_1, { question: "\u{1F600}".repeat(200) }));
+    expect((await repos.marketStates.find(MARKET_1))?.question).toBe("\u{1F600}".repeat(200));
+    await expect(repos.marketStates.insert(marketCopy(MARKET_2, { question: "\u{1F600}".repeat(201) }))).rejects.toThrow(/question/);
+  });
+
   it("keeps one sorted book per market and treats an empty replacement as no book", async () => {
     const { repos } = await setup();
     await repos.marketStates.insert(marketCopy());

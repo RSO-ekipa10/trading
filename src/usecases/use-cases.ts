@@ -40,7 +40,7 @@ export type ProjectionDifference = {
   streamId: string;
   marketId?: string | undefined;
   /** "unfoldable": the stream's events break an invariant; `expected` then holds the message. */
-  what: "missing" | "extra" | "balance" | "version" | "position" | "unfoldable";
+  what: "missing" | "extra" | "balance" | "version" | "owner" | "position" | "unfoldable";
   expected: unknown;
   actual: unknown;
 };

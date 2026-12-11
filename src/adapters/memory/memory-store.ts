@@ -324,7 +324,9 @@ function checkMarket(market: MarketState): void {
   if (!Number.isInteger(market.tradeSequence) || market.tradeSequence < 0) throw new Error("The trade sequence cannot be negative");
   if (market.fundingMicro !== null && !(isMicroQuantity(market.fundingMicro) && market.fundingMicro > 0)) throw new Error("The funding must be positive");
   if (market.startingPriceMicro !== null && !isPriceMicro(market.startingPriceMicro)) throw new Error("The starting price is not on the price grid");
-  if (market.question !== null && (market.question.length < 1 || market.question.length > 200)) throw new Error("The question must have 1 to 200 characters");
+  // Code points, as markets counts them and as PostgreSQL's char_length does; String.length counts UTF-16 units.
+  const questionLength = market.question === null ? 0 : Array.from(market.question).length;
+  if (market.question !== null && (questionLength < 1 || questionLength > 200)) throw new Error("The question must have 1 to 200 characters");
 }
 
 class MemoryMarketStates implements MarketStateRepository {
