@@ -59,6 +59,7 @@ describe("ProvisionTenant", () => {
       ...memory,
       repositories: memory.repositories,
       ping: () => memory.ping(),
+      withRelayLock: (work) => memory.withRelayLock(work),
       forTenant: (tenantId) => memory.forTenant(tenantId),
       ensureTenant: (tenantId, now) => memory.ensureTenant(tenantId, now),
       transaction: (work) =>

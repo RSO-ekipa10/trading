@@ -1,9 +1,13 @@
 import { createRemoteJWKSet } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 import type pg from "pg";
+import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
+import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
@@ -18,7 +22,7 @@ import { GetQuote } from "./usecases/get-quote.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import { PlaceOrder } from "./usecases/place-order.js";
-import type { Logger, Store } from "./usecases/ports.js";
+import type { EventPublisher, Logger, Store } from "./usecases/ports.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
 import { RecordMarketEvent } from "./usecases/record-market-event.js";
 import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
@@ -135,6 +139,20 @@ async function main(): Promise<void> {
   }
   const deps = { store, clock: systemClock, ids: randomIds, logger };
 
+  // One max age for the stream and for the relay's purge of published rows, so the two always agree.
+  const streamMaxAge = streamMaxAgeMs(config.streamMaxAgeDays);
+  let publisher: EventPublisher;
+  let nats: NatsEventPublisher | null = null;
+  if (config.natsUrl === null) {
+    logger.warn({}, "NATS_URL is not set: events are only logged");
+    publisher = new MemoryEventPublisher(logger);
+  } else {
+    nats = new NatsEventPublisher(config.natsUrl, logger, streamMaxAge);
+    publisher = nats;
+    // A broker that is down at startup must not keep the service from serving; the events wait in the outbox.
+    nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS is not reachable yet; events wait in the outbox"));
+  }
+
   // Set by the first SIGTERM; the readiness probe reports it.
   let draining = false;
 
@@ -148,9 +166,10 @@ async function main(): Promise<void> {
     auth: publicAuthOptions(config, getKey),
   });
   // Without a broker nothing consumes the events of the other services, so a local run takes them on the internal port.
-  const local = config.isLocal
+  const local = config.isLocal && nats === null
     ? { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps) }
     : null;
+  const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, streamMaxAgeMs: streamMaxAge });
   const internalApp = buildInternalApp({
     logger,
     local,
@@ -171,6 +190,7 @@ async function main(): Promise<void> {
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
   logger.info({ port: config.port, internalPort: config.internalPort }, "Listening");
+  relay.start();
 
   const shutdown = createShutdown(
     {
@@ -181,16 +201,21 @@ async function main(): Promise<void> {
         await Promise.all([publicApp.close(), internalApp.close()]);
         await runtimeConfig?.stop();
       },
+      stopRelay: () => relay.stop(),
+      closeEvents: async () => {
+        await nats?.close();
+      },
       closeDatabase: async () => {
         await pool?.end();
       },
     },
-    { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
+    { exit: (code) => process.exit(code), delayMs: config.shutdownDelayMs, logger },
   );
   registerShutdownSignals(shutdown);
 }
 
 main().catch((error: unknown) => {
-  console.error("trading failed to start:", error instanceof Error ? error.message : error);
+  const reason = error instanceof Error ? error.message : String(error);
+  console.error(`trading failed to start: ${reason}`);
   process.exit(1);
 });

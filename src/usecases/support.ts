@@ -25,7 +25,10 @@ export const FUNDING_SCOPE = "funding";
 export const DEBIT_SCOPE = "debit";
 
 /** An order key belongs to its user, so two users may pick the same one. */
-const ORDER_SCOPE_PREFIX = "order:";
+export const ORDER_SCOPE_PREFIX = "order:";
+
+/** How long the key of an order is kept; funding and debit keys are business keys and stay for good. */
+export const ORDER_KEY_RETENTION_MS = 7 * 24 * 3_600_000;
 
 export const orderScope = (userId: string): string => ORDER_SCOPE_PREFIX + userId;
 

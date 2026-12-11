@@ -58,7 +58,10 @@ export type OutboxRow = OutboxMessage & {
 
 export interface OutboxRepository {
   add(message: OutboxMessage): Promise<void>;
-  /** The oldest unpublished rows, held by this transaction so that one publisher works at a time. */
+  /**
+   * The oldest unpublished rows in the order they were written. Takes no lock: call it from `Store.withRelayLock`, which
+   * keeps a second relay away from the same rows.
+   */
   claimBatch(max: number): Promise<OutboxRow[]>;
   markPublished(id: string, when: Date): Promise<void>;
   markFailed(id: string, reason: string): Promise<void>;
@@ -283,7 +286,18 @@ export interface Store {
    * we trust, never from a user's token.
    */
   ensureTenant(tenantId: string, when: Date): Promise<TenantStore>;
+  /**
+   * Runs `work` on the outbox while this instance holds the relay lock, with no transaction open, so a slow broker holds
+   * nothing in the database. One instance publishes at a time, which keeps the events of a tenant in order across the
+   * replicas of a rolling update. Resolves to null, without running `work`, while another instance holds the lock.
+   */
+  withRelayLock<T>(work: (outbox: OutboxRepository) => Promise<T>): Promise<T | null>;
   ping(): Promise<void>;
+}
+
+/** Publishes one event to the broker; the outbox relay calls it. */
+export interface EventPublisher {
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
 }
 
 /** What a use case is built from. */

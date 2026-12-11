@@ -38,7 +38,7 @@ describe("image digest in the chart", () => {
 describe("runtime settings in the chart", () => {
   const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
     properties: {
-      env: { properties: Record<"RUNTIME_CONFIG_POLL_MS" | "DATABASE_POOL_MAX", { pattern: string }> };
+      env: { properties: Record<"RUNTIME_CONFIG_POLL_MS" | "DATABASE_POOL_MAX" | "OUTBOX_POLL_MS" | "STREAM_MAX_AGE_DAYS" | "NATS_URL", { pattern: string }> };
       runtime: { properties: Record<"ORDER_AMOUNT_MAX" | "MAX_OFFERS_PER_SIDE", { pattern: string }> };
     };
   };
@@ -48,6 +48,9 @@ describe("runtime settings in the chart", () => {
   it.each([
     ["RUNTIME_CONFIG_POLL_MS", schema.properties.env.properties.RUNTIME_CONFIG_POLL_MS.pattern, ["1000", "9999", "10000", "999999", "1000000", "3599999", "3600000"], ["999", "3600001", "0", "01000", "1e3"]],
     ["DATABASE_POOL_MAX", schema.properties.env.properties.DATABASE_POOL_MAX.pattern, ["1", "5", "9", "10", "49", "50"], ["0", "51", "100", "05", "-1"]],
+    ["OUTBOX_POLL_MS", schema.properties.env.properties.OUTBOX_POLL_MS.pattern, ["50", "99", "100", "9999", "10000", "59999", "60000"], ["49", "60001", "0", "050", "1e3"]],
+    ["STREAM_MAX_AGE_DAYS", schema.properties.env.properties.STREAM_MAX_AGE_DAYS.pattern, ["1", "9", "30", "99", "100", "299", "300", "359", "360", "365"], ["0", "366", "400", "01", "-1"]],
+    ["NATS_URL", schema.properties.env.properties.NATS_URL.pattern, ["nats://nats:4222", "tls://nats.example.org:4222"], ["http://nats:4222", "nats://", "nats://a b", "nats"]],
     ["ORDER_AMOUNT_MAX", schema.properties.runtime.properties.ORDER_AMOUNT_MAX.pattern, ["1", "99999", "100000", "1000000"], ["0", "1000001", "010", "-1"]],
     ["MAX_OFFERS_PER_SIDE", schema.properties.runtime.properties.MAX_OFFERS_PER_SIDE.pattern, ["1", "9", "10", "49", "50"], ["0", "51", "100", "05"]],
   ])("bounds %s like the service does", (_name, pattern, inside, outside) => {

@@ -18,7 +18,7 @@ import type { MigrationFolders } from "./migrate.js";
 /** A pool (each statement on its own connection) or the one connection of an open transaction. */
 type Db = Pick<pg.Pool, "query">;
 
-/** Advisory lock that lets one relay at a time claim outbox rows. The migration lock (migrate.ts) is the number before. */
+/** Session-level advisory lock that lets one relay at a time publish outbox rows. The migration lock (migrate.ts) is the number before. */
 export const OUTBOX_RELAY_LOCK_KEY = 737_002;
 
 /** A stored error text is cut here, so a long message cannot grow a row without bound. */
@@ -86,13 +86,11 @@ function outboxOver(db: Db): OutboxRepository {
       ]);
     },
     async claimBatch(max) {
-      // The lock belongs to the transaction, so a relay that dies cannot keep it; outside a transaction it would end
-      // with the statement, so the relay always claims inside one. The order is that of writing (seq), never created_at:
-      // that is the application's clock, which differs between pods and is read before the market lock.
-      const lock = await db.query<{ held: boolean }>("SELECT pg_try_advisory_xact_lock($1) AS held", [OUTBOX_RELAY_LOCK_KEY]);
-      if (lock.rows[0]?.held !== true) return [];
-      const claimed = await db.query<OutboxColumns>("SELECT * FROM shared.outbox WHERE published_at IS NULL ORDER BY seq LIMIT $1 FOR UPDATE SKIP LOCKED", [max]);
-      return claimed.rows.map(outboxRowOf);
+      // No row lock: the relay holds the relay lock (withRelayLock), and a row that goes out twice is dropped downstream
+      // by its event id. The order is that of writing (seq), never created_at: that is the application's clock, which
+      // differs between pods and is read before the market lock.
+      const unsent = await db.query<OutboxColumns>("SELECT * FROM shared.outbox WHERE published_at IS NULL ORDER BY seq LIMIT $1", [max]);
+      return unsent.rows.map(outboxRowOf);
     },
     async markPublished(id, when) {
       await db.query("UPDATE shared.outbox SET published_at = $2 WHERE id = $1", [id, when]);
@@ -670,6 +668,19 @@ export class PostgresStore implements Store {
     this.registered.add(id);
     this.upToDate.set(id, Promise.resolve());
     return this.tenantStore(id);
+  }
+
+  async withRelayLock<T>(work: (outbox: OutboxRepository) => Promise<T>): Promise<T | null> {
+    return withClient(this.pool, async (client, discard) => {
+      const lock = await client.query<{ held: boolean }>("SELECT pg_try_advisory_lock($1) AS held", [OUTBOX_RELAY_LOCK_KEY]);
+      if (lock.rows[0]?.held !== true) return null;
+      try {
+        return await work(outboxOver(client));
+      } finally {
+        // A session lock outlives the work. A connection that cannot drop it is destroyed on release, which drops it too.
+        await client.query("SELECT pg_advisory_unlock($1)", [OUTBOX_RELAY_LOCK_KEY]).catch(discard);
+      }
+    });
   }
 
   async ping(): Promise<void> {

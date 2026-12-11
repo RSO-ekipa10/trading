@@ -347,6 +347,23 @@ describe("shared tables", () => {
     expect(store.snapshot().outbox.map((row) => row.id)).toEqual(["e1", "e3"]);
   });
 
+  it("lets one caller at a time work under the relay lock and frees it however the work ends", async () => {
+    const { store } = await setup();
+    let rival: unknown = "not asked";
+
+    const result = await store.withRelayLock(async (outbox) => {
+      rival = await store.withRelayLock(() => Promise.resolve("never runs"));
+      await outbox.add(outboxMessage("e1", T0));
+      return "done";
+    });
+
+    expect(result).toBe("done");
+    expect(rival).toBeNull();
+    expect(store.snapshot().outbox.map((row) => row.id)).toEqual(["e1"]);
+    await expect(store.withRelayLock(() => Promise.reject(new Error("work failed")))).rejects.toThrow("work failed");
+    expect(await store.withRelayLock(() => Promise.resolve("again"))).toBe("again");
+  });
+
   it("records an inbox entry once per consumer and event, and purges the old ones", async () => {
     const { store } = await setup();
     const inbox = store.repositories.inbox;

@@ -3,7 +3,8 @@
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
 the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
 tenants, credits and the ledger in PostgreSQL (one schema per tenant), lets traders quote and buy shares from the market maker's offers, and shows each user
-their portfolio.
+their portfolio. Every change that other services care about leaves through a transactional outbox to the NATS stream
+`TRADING`.
 
 ## Configuration
 
@@ -25,6 +26,9 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
 | `DATABASE_URL` | required (local: none, the data stays in memory) | The PostgreSQL connection string, login included: `postgres://user:password@host:5432/trading`. It is a secret and never goes into the chart's ConfigMap |
 | `DATABASE_POOL_MAX` | `5` | Most connections one process opens (1 to 50) |
+| `NATS_URL` | required (local: none, events are only logged) | The NATS server with JetStream, `nats://host:4222` or `tls://host:4222` |
+| `OUTBOX_POLL_MS` | `300` | Wait between two polls of the outbox while it is empty (50 to 60 000) |
+| `STREAM_MAX_AGE_DAYS` | `30` | How long the stream `TRADING` keeps a message, and the relay a published outbox row (1 to 365). Every service should run with the same value, see "Events" |
 | `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
 | `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
@@ -227,6 +231,36 @@ back to the creator. Losing shares are worth nothing. The
 ledger's business keys and the copy's `settledAt` both turn a second settlement away, and `MarketSettled` goes to the
 outbox with the totals.
 
+## Events
+
+Trading publishes to the JetStream stream `TRADING` (subjects `chance.trading.<Event>.<tenantId>`), as CloudEvents 1.0 in
+structured JSON. [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) has the payloads.
+
+| Event | Written when |
+|---|---|
+| `MarketFunded` | the creator's funding became share pairs in the bot's account |
+| `TradeExecuted` | a trader bought from the bot's offers |
+| `MarketSettled` | a resolved market paid its winners and returned the bot's holdings |
+| `WithdrawalRefunded` | the credits of a failed withdrawal went back to the user |
+
+An event is written to the table `shared.outbox` in the same transaction as the ledger entries it reports, so it exists
+if and only if they do. The relay in the service reads the outbox and publishes it, which has these consequences:
+
+- **Order.** Rows go out in the order they were written, one instance at a time. The relay takes an advisory lock on a
+  connection of its own for the poll and reads a batch (50 rows) with no transaction open, so a slow broker holds nothing
+  in the database. It marks each row after its publish; the first refusal ends the batch, counts an attempt on that row
+  (`attempts`, `last_error`) and makes the relay wait longer, up to 30 seconds. A second Pod that does not get the lock
+  does nothing in that poll.
+- **At least once.** A crash between the publish and the mark sends the row again. The event id is the message id, which
+  the broker drops inside its two minute duplicate window, and it is the id every consumer keeps in its inbox.
+- **Broker down.** The service starts and serves without NATS: the connection is made on first use and again after a
+  failure, and the events wait in the outbox.
+- **Retention.** The stream is created, or brought to `STREAM_MAX_AGE_DAYS`, on every connection (a shorter age deletes
+  older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
+  and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay.
+
+Without `NATS_URL` (a local run) the events are logged and not kept.
+
 ## Health probes
 
 On the public port, without a token:
@@ -248,7 +282,8 @@ that were already on their way:
 1. **Drain.** `GET /health/ready` answers 503 from this moment. The service keeps serving for `SHUTDOWN_DELAY_MS`, the
    time the load balancer needs to stop sending requests.
 2. **Close.** The HTTP server stops accepting requests and finishes the ones in flight, then the runtime file watcher
-   stops and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
+   stops, the relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool
+   ends and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
 
@@ -267,7 +302,7 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 `SEED_CREDITS` grants test credits when the process starts; the data is gone when it stops.
 
-Nothing consumes events in this mode, so the internal API also takes them: `POST /v1/internal/local/events` with one
+Without `NATS_URL` the events trading writes are only logged and nothing consumes the events of other services, so the internal API takes them: `POST /v1/internal/local/events` with one
 CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, `MarketResolved`,
 `DepositSucceeded` or `WithdrawalFailed`) applies it as the consumer would and answers `{kind, result}`, for example
 `{"kind":"deposit_succeeded","result":"credited"}`. A token of `markets`, `payments` or `market-maker` is enough. An
@@ -308,6 +343,7 @@ events cannot be folded, nothing is rebuilt.
   `MarketResolved`.
 - **Payments**, which calls the debit endpoint of the internal port.
 - The **market maker**, which lists the open markets and reads and replaces the bot's book.
+- **NATS** with JetStream, whose address is `NATS_URL`. Trading creates its stream `TRADING` itself.
 - **PostgreSQL 18** with a database `trading` and a role that owns it, whose connection string is `DATABASE_URL`.
 - The **API gateway**, which routes `/v1/trading` to the public port. The health paths and the internal API are not
   routed.
@@ -348,7 +384,7 @@ conserved, that the replay finds every projection equal and that the database re
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders and the portfolio), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator and the runtime file watcher | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the outbox relay, the NATS publisher and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

@@ -6,9 +6,12 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
+import { withClient } from "../../src/adapters/postgres/connection.js";
 import { MIGRATIONS_DIRS, runMigrations, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
 import type { MigrationFolders } from "../../src/adapters/postgres/migrate.js";
-import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { OUTBOX_RELAY_LOCK_KEY, PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { botStreamId, emptyBotAccount, emptyUserAccount, userStreamId } from "../../src/domain/ledger.js";
 import type { AccountState, LedgerEvent, LedgerMeta } from "../../src/domain/ledger.js";
 import { applyOpened, newFundedMarket } from "../../src/domain/market-state.js";
@@ -74,19 +77,18 @@ async function foldersWith(name: string, extraTenantFiles: Record<string, string
 
 /** Runs SQL inside one tenant's schema through the search path, as the migrator does, in a transaction of its own. */
 async function inSchema<T>(tenant: string, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query(`SET LOCAL search_path TO ${tenantSchemaIdentifier(tenant)}`);
-    const result = await work(client);
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+  return withClient(pool, async (client) => {
+    try {
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL search_path TO ${tenantSchemaIdentifier(tenant)}`);
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
+  });
 }
 
 /** The violation of one statement run inside a tenant schema; the failed transaction is rolled back. */
@@ -798,7 +800,7 @@ describe("the idempotency repository", () => {
 // --- The shared repositories ---
 
 describe("the shared repositories", () => {
-  it("outbox: claims in the order of writing whatever created_at says, one relay at a time, then marks, fails and purges", async () => {
+  it("outbox: reads in the order of writing whatever created_at says, then marks, fails and purges", async () => {
     await runMigrations(pool, logger);
     await pool.query("DELETE FROM shared.outbox");
     const ids = [1, 2, 3].map((n) => `00000000-0000-7000-8000-00000000b00${String(n)}`);
@@ -809,26 +811,67 @@ describe("the shared repositories", () => {
       await r.outbox.add(message(ids[2] as string, 9));
     });
 
-    const claimed = await store.transaction(async (r) => {
-      const batch = await r.outbox.claimBatch(2);
-      // A second relay, while this transaction holds the claim, gets nothing.
-      const rival = await store.transaction((other) => other.outbox.claimBatch(10));
-      expect(rival).toEqual([]);
-      await r.outbox.markPublished(ids[0] as string, now);
-      await r.outbox.markFailed(ids[1] as string, "x".repeat(3000));
-      return batch;
-    });
-    expect(claimed.map((row) => row.id)).toEqual([ids[0], ids[1]]);
-    expect(claimed[0]).toMatchObject({ aggregateId: "agg-1", type: "si.chance.trading.TradeExecuted.v1", publishedAt: null, attempts: 0, lastError: null });
+    const batch = await store.repositories.outbox.claimBatch(2);
+    expect(batch.map((row) => row.id)).toEqual([ids[0], ids[1]]);
+    expect(batch[0]).toMatchObject({ aggregateId: "agg-1", type: "si.chance.trading.TradeExecuted.v1", publishedAt: null, attempts: 0, lastError: null });
+    await store.repositories.outbox.markPublished(ids[0] as string, now);
+    await store.repositories.outbox.markFailed(ids[1] as string, "x".repeat(3000));
 
-    const next = await store.transaction((r) => r.outbox.claimBatch(10));
+    const next = await store.repositories.outbox.claimBatch(10);
     expect(next.map((row) => row.id)).toEqual([ids[1], ids[2]]);
     expect(next[0]).toMatchObject({ attempts: 1 });
     expect(next[0]?.lastError).toHaveLength(2000);
     expect(next[0]?.payload).toMatchObject({ data: { seq: 5 } });
 
-    expect(await store.transaction((r) => r.outbox.purgePublished(new Date(now.getTime() + 1000)))).toBe(1);
-    expect(await store.transaction((r) => r.outbox.purgePublished(new Date(now.getTime() + 1000)))).toBe(0);
+    expect(await store.repositories.outbox.purgePublished(new Date(now.getTime() + 1000))).toBe(1);
+    expect(await store.repositories.outbox.purgePublished(new Date(now.getTime() + 1000))).toBe(0);
+  });
+
+  it("relay lock: one holder at a time, on a connection with no transaction open, freed when the work ends or throws", async () => {
+    await runMigrations(pool, logger);
+    const openTransactions = async (): Promise<number> =>
+      (await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'")).rows[0]?.n ?? -1;
+
+    const outcome = await store.withRelayLock(async () => {
+      expect(await store.withRelayLock(() => Promise.resolve("never runs"))).toBeNull();
+      expect(await openTransactions()).toBe(0);
+      return "worked";
+    });
+    expect(outcome).toBe("worked");
+
+    await expect(store.withRelayLock(() => Promise.reject(new Error("publish crashed")))).rejects.toThrow("publish crashed");
+    expect(await store.withRelayLock(() => Promise.resolve("free again"))).toBe("free again");
+    const held = await pool.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = $1", [OUTBOX_RELAY_LOCK_KEY]);
+    expect(held.rowCount).toBe(0);
+  });
+
+  it("relay: two instances at once publish every row once and in the order of writing; a refusal counts an attempt and frees the lock", async () => {
+    await runMigrations(pool, logger);
+    await pool.query("DELETE FROM shared.outbox");
+    const ids = [1, 2, 3, 4].map((n) => `00000000-0000-7000-8000-00000000c00${String(n)}`);
+    for (const [index, id] of ids.entries()) await store.transaction((r) => r.outbox.add(message(id, index)));
+
+    const memory = new MemoryEventPublisher();
+    const slow = {
+      publish: async (...args: Parameters<MemoryEventPublisher["publish"]>) => {
+        await sleep(100);
+        return memory.publish(...args);
+      },
+    };
+    const options = { store, publisher: slow, clock: { now: () => now }, logger, pollMs: 5, streamMaxAgeMs: 7 * 86_400_000 };
+    const [first, second] = await Promise.all([new OutboxRelay(options).runOnce(), new OutboxRelay(options).runOnce()]);
+
+    expect([first.published, second.published].sort()).toEqual([0, 4]);
+    expect(memory.published.map((sent) => sent.messageId)).toEqual(ids);
+    expect((await pool.query("SELECT count(*)::int AS n FROM shared.outbox WHERE published_at IS NULL")).rows[0]).toEqual({ n: 0 });
+
+    const later = "00000000-0000-7000-8000-00000000c0ff";
+    await store.transaction((r) => r.outbox.add(message(later, 0)));
+    memory.failNext = 1;
+    const relay = new OutboxRelay({ ...options, publisher: memory });
+    expect(await relay.runOnce()).toEqual({ published: 0, failed: true });
+    expect((await pool.query("SELECT attempts, last_error FROM shared.outbox WHERE id = $1", [later])).rows[0]).toEqual({ attempts: 1, last_error: "The in-memory publisher was told to fail" });
+    expect(await relay.runOnce()).toEqual({ published: 1, failed: false });
   });
 
   it("inbox: records an event once per consumer and purges the old entries", async () => {

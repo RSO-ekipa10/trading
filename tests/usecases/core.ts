@@ -276,6 +276,7 @@ export function wrapRepositories(store: Store, wrap: (repositories: TenantReposi
     repositories: store.repositories,
     transaction: (body) => store.transaction(body),
     ping: () => store.ping(),
+    withRelayLock: (work) => store.withRelayLock(work),
     ensureTenant: async (tenantId, when) => wrapTenant(await store.ensureTenant(tenantId, when)),
     forTenant: async (tenantId) => {
       const tenant = await store.forTenant(tenantId);

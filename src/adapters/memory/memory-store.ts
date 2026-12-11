@@ -20,6 +20,7 @@ import type {
   Logger,
   MarketStateRepository,
   OutboxMessage,
+  OutboxRepository,
   OutboxRow,
   ReadStreamOptions,
   RecordedLedgerEvent,
@@ -96,7 +97,7 @@ function sharedRepositories(access: Access): SharedRepositories {
         run(() => {
           data().outbox.push({ ...structuredClone(message), publishedAt: null, attempts: 0, lastError: null });
         }),
-      // Oldest first, which is the order of writing.
+      // Oldest first, which is the order of writing. Nothing is locked: withRelayLock keeps a second relay out.
       claimBatch: (limit) =>
         run(() =>
           data()
@@ -507,6 +508,7 @@ export class MemoryStore implements Store {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly autoProvision: boolean;
   private readonly logger: Logger | undefined;
+  private relayLockHeld = false;
 
   constructor(options: { autoProvision?: boolean; logger?: Logger } = {}) {
     this.autoProvision = options.autoProvision ?? false;
@@ -540,6 +542,17 @@ export class MemoryStore implements Store {
   async ensureTenant(tenantId: string, _now?: Date): Promise<TenantStore> {
     await this.inQueue(() => this.register(tenantId));
     return this.storeOf(tenantId);
+  }
+
+  /** The lock is per store, so two relays on one store exclude each other as two instances do on one database. */
+  async withRelayLock<T>(work: (outbox: OutboxRepository) => Promise<T>): Promise<T | null> {
+    if (this.relayLockHeld) return null;
+    this.relayLockHeld = true;
+    try {
+      return await work(this.repositories.outbox);
+    } finally {
+      this.relayLockHeld = false;
+    }
   }
 
   ping(): Promise<void> {
