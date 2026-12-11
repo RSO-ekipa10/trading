@@ -339,6 +339,18 @@ describe("PlaceOrder: the price limit (DM-18)", () => {
     expect((await order(core, TRADER, { amount: 50, maxAveragePriceMicro: AVERAGE })).replayed).toBe(false);
   });
 
+  it("accepts the upper bound of the limit, 999999", async () => {
+    const core = await marketWithTrader();
+
+    expect((await order(core, TRADER, { amount: 5, maxAveragePriceMicro: 999_999 })).replayed).toBe(false);
+  });
+
+  it("accepts the lower bound of the limit, 1, and refuses the order by its price, not as an invalid value", async () => {
+    const core = await marketWithTrader();
+
+    expect(await failure(order(core, TRADER, { amount: 5, maxAveragePriceMicro: 1 }))).toBeInstanceOf(PriceLimitExceeded);
+  });
+
   it.each([0, 1_000_000, 400_000.5, -1])("refuses the limit %s", async (limit) => {
     const core = await marketWithTrader();
 
