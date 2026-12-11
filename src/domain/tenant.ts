@@ -26,12 +26,15 @@ export function tenantSchemaName(tenantId: string): string {
   return `tenant_${hex}`;
 }
 
+/** A name as a quoted SQL identifier. The one quoting rule of the service; never feed it request text. */
+export const quoteIdentifier = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+
 /**
  * The schema name as a quoted SQL identifier. Safe to put into SQL text: it holds only "tenant_" and hex digits, and it
  * never comes from request input.
  */
 export function tenantSchemaIdentifier(tenantId: string): string {
-  return `"${tenantSchemaName(tenantId)}"`;
+  return quoteIdentifier(tenantSchemaName(tenantId));
 }
 
 // The consumed event TenantCreated of the tenants service (contracts/asyncapi.yaml, channel tenantCreated).

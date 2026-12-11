@@ -884,6 +884,37 @@ describe("the shared repositories", () => {
     expect(await store.transaction((r) => r.inbox.record(entry("payment-events", "inbox-1")))).toBe(true);
   });
 
+  it("parked events: park once, update the same message, refuse another one under its sequence, list oldest first, remove", async () => {
+    await runMigrations(pool, logger);
+    await pool.query("DELETE FROM shared.parked_events");
+    const parked = store.repositories.parkedEvents;
+    const entry = (consumer: string, streamSequence: number, seconds: number, payload = `body-${String(streamSequence)}`) => ({
+      consumer,
+      streamSequence,
+      subject: "chance.markets.MarketClosed.t",
+      payload,
+      reason: "first reason",
+      deliveries: 20,
+      parkedAt: new Date(now.getTime() + seconds * 1000),
+    });
+    await parked.park(entry("market-events", 9_000_000_000, 20));
+    await parked.park(entry("payment-events", 4, 5));
+    await parked.park(entry("market-events", 3, 5));
+
+    expect((await parked.list(null, 10)).map((row) => `${row.consumer}#${String(row.streamSequence)}`)).toEqual(["market-events#3", "payment-events#4", "market-events#9000000000"]);
+    expect((await parked.list("market-events", 1)).map((row) => row.streamSequence)).toEqual([3]);
+
+    await parked.park({ ...entry("market-events", 3, 60), reason: "r".repeat(3000), deliveries: 21 });
+    const again = (await parked.list("market-events", 10)).find((row) => row.streamSequence === 3);
+    expect(again).toMatchObject({ deliveries: 21, payload: "body-3", parkedAt: new Date(now.getTime() + 60_000) });
+    expect(again?.reason).toHaveLength(2000);
+    await expect(parked.park(entry("market-events", 3, 90, "another body"))).rejects.toThrow("Another event is parked as market-events #3");
+    expect((await parked.list("market-events", 10)).find((row) => row.streamSequence === 3)?.payload).toBe("body-3");
+
+    await parked.remove("market-events", 3);
+    expect((await parked.list(null, 10)).map((row) => `${row.consumer}#${String(row.streamSequence)}`)).toEqual(["payment-events#4", "market-events#9000000000"]);
+  });
+
   it("directories: the first tenant wins, an unregistered tenant is refused and tenantOf reads the owner", async () => {
     await runMigrations(pool, logger);
     const [a, b] = [tenantId(50), tenantId(51)];

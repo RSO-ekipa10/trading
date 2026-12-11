@@ -1,0 +1,512 @@
+import { AckPolicy, DeliverPolicy, JetStreamApiCodes, JetStreamApiError, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import type { JetStreamClient, JetStreamManager } from "@nats-io/jetstream";
+import { connect, nanos } from "@nats-io/transport-node";
+import type { NatsConnection } from "@nats-io/transport-node";
+import { GenericContainer, Wait } from "testcontainers";
+import type { StartedTestContainer } from "testcontainers";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import { JetStreamConsumer, MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER } from "../../src/adapters/nats/jetstream-consumer.js";
+import type { ConsumerSpec, JetStreamConsumerOptions } from "../../src/adapters/nats/jetstream-consumer.js";
+import { handleMarketMessage, handlePaymentMessage, handleTenantCreatedMessage } from "../../src/adapters/nats/message-handlers.js";
+import type { HandleResult } from "../../src/adapters/nats/message-handlers.js";
+import { NatsEventPublisher, STREAM_NAME } from "../../src/adapters/nats/nats-event-publisher.js";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
+import { streamMaxAgeMs } from "../../src/adapters/retention.js";
+import { DEPOSIT_SUCCEEDED_TYPE, MARKET_CLOSED_TYPE, WITHDRAWAL_FAILED_TYPE } from "../../src/domain/consumed.js";
+import type { MarketEventNotice, PaymentEventNotice } from "../../src/domain/consumed.js";
+import { EVENT_SOURCE, eventType, marketSubject, natsSubject } from "../../src/domain/events.js";
+import type { CloudEvent } from "../../src/domain/events.js";
+import { TENANT_CREATED_TYPE } from "../../src/domain/tenant.js";
+import type { TenantCreatedNotice } from "../../src/domain/tenant.js";
+import type { EventPublisher, ParkedEvent } from "../../src/usecases/ports.js";
+import type { MarketEventResult, PaymentEventResult, ProvisionTenantResult } from "../../src/usecases/use-cases.js";
+import { MARKET_1, RecordingLogger, TENANT_A, TENANT_B, TestClock } from "../support/fakes.js";
+
+// Needs a Docker daemon (npm run test:integration). The adapters in src/adapters/nats are calls to the broker's stream
+// and consumer API, so they run against a real NATS server with JetStream.
+
+let broker: StartedTestContainer;
+let url: string;
+let nc: NatsConnection;
+let jsm: JetStreamManager;
+let js: JetStreamClient;
+
+async function startBroker(): Promise<StartedTestContainer> {
+  return new GenericContainer("nats:2.15.2-alpine")
+    .withCommand(["-js"])
+    .withExposedPorts(4222)
+    .withWaitStrategy(Wait.forLogMessage(/Server is ready/))
+    .start();
+}
+
+beforeAll(async () => {
+  broker = await startBroker();
+  url = `nats://${broker.getHost()}:${String(broker.getMappedPort(4222))}`;
+  nc = await connect({ servers: url });
+  jsm = await jetstreamManager(nc);
+  js = jetstream(nc);
+}, 180_000);
+
+afterAll(async () => {
+  await nc?.drain().catch(() => undefined);
+  await broker?.stop();
+});
+
+async function until(condition: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await condition())) {
+    if (Date.now() > deadline) throw new Error("until: the condition did not hold in time");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function dropStream(name: string): Promise<void> {
+  try {
+    await jsm.streams.delete(name);
+  } catch (error) {
+    if (!(error instanceof JetStreamApiError && error.apiError().err_code === JetStreamApiCodes.StreamNotFound)) throw error;
+  }
+}
+
+const eventId = (n: number): string => `018f3c1e-7a00-7000-8000-${String(n).padStart(12, "0")}`;
+const send = (subject: string, body: unknown): Promise<unknown> => js.publish(subject, new TextEncoder().encode(typeof body === "string" ? body : JSON.stringify(body)));
+
+function fundedEvent(id: string, tenantId = TENANT_A): CloudEvent<unknown> {
+  return {
+    specversion: "1.0",
+    id,
+    source: EVENT_SOURCE,
+    type: eventType("MarketFunded"),
+    subject: marketSubject(MARKET_1),
+    time: "2026-11-01T10:00:00.000Z",
+    datacontenttype: "application/json",
+    tenantid: tenantId,
+    correlationid: "corr-1",
+    causationid: "req-1",
+    data: { marketId: MARKET_1, creatorId: "admin-1", amount: 500, fundedAt: "2026-11-01T10:00:00.000Z" },
+  };
+}
+
+// Not the default of 30 days, so a test can tell that the configured value is the one that reaches the stream.
+const MAX_AGE_MS = streamMaxAgeMs(45);
+
+describe("NatsEventPublisher", () => {
+  let publisher: NatsEventPublisher;
+  const logger = new RecordingLogger();
+
+  beforeEach(async () => {
+    await dropStream(STREAM_NAME);
+    publisher = new NatsEventPublisher(url, logger, MAX_AGE_MS);
+  });
+  afterEach(async () => {
+    await publisher.close();
+  });
+
+  it("makes the stream TRADING on first use: its subjects, file storage and the configured max age", async () => {
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(1)), eventId(1));
+
+    const { config } = await jsm.streams.info(STREAM_NAME);
+    expect(config).toMatchObject({ name: "TRADING", subjects: ["chance.trading.>"], storage: "file", max_age: nanos(MAX_AGE_MS) });
+  });
+
+  it("stores the event as JSON under its subject with the event id as message id, and drops a repeated id", async () => {
+    const first = fundedEvent(eventId(2));
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), first, eventId(2));
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), first, eventId(2));
+    await publisher.publish(natsSubject("MarketFunded", TENANT_B), fundedEvent(eventId(3), TENANT_B), eventId(3));
+
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(2);
+    const stored = await (await js.consumers.get(STREAM_NAME)).next({ expires: 3000 });
+    expect(stored?.subject).toBe(`chance.trading.MarketFunded.${TENANT_A}`);
+    expect(stored?.headers?.get("Nats-Msg-Id")).toBe(eventId(2));
+    expect(stored?.json()).toEqual(first);
+  });
+
+  it("updates a stream that exists instead of failing, and connects again after close()", async () => {
+    await jsm.streams.add({ name: STREAM_NAME, subjects: ["chance.trading.>"], max_age: nanos(1000) });
+
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(4)), eventId(4));
+    expect((await jsm.streams.info(STREAM_NAME)).config.max_age).toBe(nanos(MAX_AGE_MS));
+
+    await publisher.close();
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(5)), eventId(5));
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(2);
+  });
+
+  it("brings the stream to the max age of each start, to the longest setting and back down", async () => {
+    for (const [index, days] of [365, 7, 30].entries()) {
+      const restarted = new NatsEventPublisher(url, logger, streamMaxAgeMs(days));
+      await restarted.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(10 + index)), eventId(10 + index));
+
+      expect((await jsm.streams.info(STREAM_NAME)).config.max_age, `${String(days)} days`).toBe(nanos(streamMaxAgeMs(days)));
+      await restarted.close();
+    }
+  });
+
+  it("refuses a publish while the broker cannot be reached, so the row stays in the outbox", async () => {
+    const lost = new NatsEventPublisher("nats://127.0.0.1:1", logger, MAX_AGE_MS);
+
+    await expect(lost.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(6)), eventId(6))).rejects.toThrow();
+  });
+});
+
+describe("OutboxRelay through NatsEventPublisher", () => {
+  let publisher: NatsEventPublisher;
+
+  beforeEach(async () => {
+    await dropStream(STREAM_NAME);
+    publisher = new NatsEventPublisher(url, new RecordingLogger(), MAX_AGE_MS);
+  });
+  afterEach(async () => {
+    await publisher.close();
+  });
+
+  it("puts the events on the stream in the order they were written, one relay at a time, each once", async () => {
+    const store = new MemoryStore();
+    const clock = new TestClock();
+    const ids = Array.from({ length: 30 }, (_, n) => eventId(100 + n));
+    // The newest stamp is written first, so only the order of writing can produce the expected order on the stream.
+    for (const [index, id] of ids.entries()) {
+      await store.repositories.outbox.add({
+        id,
+        aggregateId: MARKET_1,
+        subject: natsSubject("MarketFunded", TENANT_A),
+        type: eventType("MarketFunded"),
+        payload: fundedEvent(id),
+        createdAt: new Date(clock.now().getTime() - index * 1000),
+      });
+    }
+    let inFlight = 0;
+    let overlap = 0;
+    let calls = 0;
+    const watched: EventPublisher = {
+      publish: async (subject, event, messageId) => {
+        calls += 1;
+        inFlight += 1;
+        overlap = Math.max(overlap, inFlight);
+        try {
+          await publisher.publish(subject, event, messageId);
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    };
+    const options = { store, publisher: watched, clock, logger: new RecordingLogger(), pollMs: 5, batchSize: 4, streamMaxAgeMs: MAX_AGE_MS };
+    const relays = [new OutboxRelay(options), new OutboxRelay(options), new OutboxRelay(options)];
+
+    for (const relay of relays) relay.start();
+    await until(() => store.snapshot().outbox.every((row) => row.publishedAt !== null));
+    await Promise.all(relays.map((relay) => relay.stop()));
+
+    expect(overlap).toBe(1);
+    expect(calls).toBe(ids.length);
+    const stream = await (await js.consumers.get(STREAM_NAME)).consume();
+    const seen: string[] = [];
+    for await (const message of stream) {
+      seen.push(message.json<CloudEvent<unknown>>().id);
+      if (seen.length === ids.length) stream.stop();
+    }
+    expect(seen).toEqual(ids);
+  });
+
+  it("keeps a row, with its attempt counted, while the broker cannot be reached, and sends it once the broker answers", async () => {
+    const store = new MemoryStore();
+    const clock = new TestClock();
+    await store.repositories.outbox.add({ id: eventId(200), aggregateId: MARKET_1, subject: natsSubject("MarketFunded", TENANT_A), type: eventType("MarketFunded"), payload: fundedEvent(eventId(200)), createdAt: clock.now() });
+    const lost = new NatsEventPublisher("nats://127.0.0.1:1", new RecordingLogger(), MAX_AGE_MS);
+    const logger = new RecordingLogger();
+
+    expect(await new OutboxRelay({ store, publisher: lost, clock, logger, pollMs: 5, streamMaxAgeMs: MAX_AGE_MS }).runOnce()).toEqual({ published: 0, failed: true });
+    expect(store.snapshot().outbox[0]).toMatchObject({ publishedAt: null, attempts: 1 });
+    expect(logger.messages("warn")).toEqual(["Publishing an event failed"]);
+
+    expect(await new OutboxRelay({ store, publisher, clock, logger, pollMs: 5, streamMaxAgeMs: MAX_AGE_MS }).runOnce()).toEqual({ published: 1, failed: false });
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(1);
+  });
+});
+
+/** Answers nak for the first `failures` bodies that start with `failPrefix`, like a use case that cannot commit. */
+class ScriptedHandler {
+  failures = 0;
+  failPrefix = "";
+  readonly bodies: string[] = [];
+
+  readonly handle = (data: Uint8Array): Promise<HandleResult> => {
+    const body = new TextDecoder().decode(data);
+    this.bodies.push(body);
+    const refuse = this.failures > 0 && body.startsWith(this.failPrefix);
+    if (refuse) this.failures -= 1;
+    return Promise.resolve(refuse ? { kind: "nak", reason: "database is down" } : { kind: "ack" });
+  };
+}
+
+const ALL_SPECS = [TENANTS_CONSUMER, MARKETS_CONSUMER, PAYMENTS_CONSUMER];
+
+describe("JetStreamConsumer", () => {
+  let handler: ScriptedHandler;
+  let logger: RecordingLogger;
+  let parked: ParkedEvent[];
+  let parkFailures: number;
+  let running: JetStreamConsumer[];
+
+  const park = (event: ParkedEvent): Promise<void> => {
+    if (parkFailures-- > 0) return Promise.reject(new Error("database is down"));
+    parked.push(event);
+    return Promise.resolve();
+  };
+  const run = (spec: ConsumerSpec, extra: Partial<JetStreamConsumerOptions> = {}): JetStreamConsumer => {
+    const consumer = new JetStreamConsumer({ logger, url, spec, handle: handler.handle, park, nakDelayMs: 50, reconnectDelayMs: 50, ...extra });
+    running.push(consumer);
+    consumer.start();
+    return consumer;
+  };
+  const makeStream = (spec: ConsumerSpec, subject: string) => jsm.streams.add({ name: spec.stream, subjects: [subject] });
+  const stored = (spec: ConsumerSpec) => jsm.consumers.info(spec.stream, spec.durable);
+  const drained = (spec: ConsumerSpec) => async (): Promise<boolean> => {
+    const { num_ack_pending: pendingAck, num_pending: pending } = await stored(spec);
+    return pendingAck === 0 && pending === 0;
+  };
+
+  beforeEach(async () => {
+    for (const spec of ALL_SPECS) await dropStream(spec.stream);
+    handler = new ScriptedHandler();
+    logger = new RecordingLogger();
+    parked = [];
+    parkFailures = 0;
+    running = [];
+  });
+  afterEach(async () => {
+    await Promise.all(running.map((consumer) => consumer.stop()));
+  });
+
+  it("names the streams, the durable and the filters as the other services publish them", () => {
+    const byStream = Object.fromEntries(ALL_SPECS.map((spec) => [spec.stream, spec]));
+    expect(Object.keys(byStream)).toEqual(["TENANTS", "MARKETS", "PAYMENTS"]);
+    for (const spec of ALL_SPECS) expect(spec).toMatchObject({ durable: "trading", maxAckPending: 10 });
+    expect(byStream["TENANTS"]).toMatchObject({ consumer: "tenant-created", filterSubjects: ["chance.tenants.TenantCreated.*"] });
+    expect(byStream["MARKETS"]).toMatchObject({ consumer: "market-events", filterSubjects: ["chance.markets.>"] });
+    expect(byStream["PAYMENTS"]).toMatchObject({
+      consumer: "payment-events",
+      filterSubjects: ["chance.payments.DepositSucceeded.*", "chance.payments.WithdrawalFailed.*"],
+    });
+  });
+
+  it.each([
+    [TENANTS_CONSUMER, "chance.tenants.>"],
+    [MARKETS_CONSUMER, "chance.markets.>"],
+    [PAYMENTS_CONSUMER, "chance.payments.>"],
+  ])("makes the durable pull consumer of case %#: explicit acks, from the first message, 30 s to ack, 10 pending, no delivery limit", async (spec, subject) => {
+    await makeStream(spec, subject);
+
+    run(spec);
+    await until(async () => (await stored(spec).catch(() => null)) !== null);
+
+    const { config } = await stored(spec);
+    expect(config).toMatchObject({ durable_name: "trading", ack_policy: AckPolicy.Explicit, deliver_policy: DeliverPolicy.All, ack_wait: nanos(30_000), max_ack_pending: 10, max_deliver: -1 });
+    expect([...(config.filter_subjects ?? [config.filter_subject])].sort()).toEqual([...spec.filterSubjects].sort());
+  });
+
+  it("brings a consumer with another configuration to the spec, from one filter to two", async () => {
+    await makeStream(PAYMENTS_CONSUMER, "chance.payments.>");
+    await jsm.consumers.add(PAYMENTS_CONSUMER.stream, {
+      durable_name: PAYMENTS_CONSUMER.durable,
+      ack_policy: AckPolicy.Explicit,
+      deliver_policy: DeliverPolicy.All,
+      filter_subject: "chance.payments.DepositSucceeded.*",
+      ack_wait: nanos(5000),
+      max_ack_pending: 100,
+    });
+
+    run(PAYMENTS_CONSUMER, { ackWaitMs: 20_000 });
+    await until(async () => (await stored(PAYMENTS_CONSUMER)).config.max_ack_pending === 10);
+
+    const { config } = await stored(PAYMENTS_CONSUMER);
+    expect(config).toMatchObject({ ack_wait: nanos(20_000), max_ack_pending: 10 });
+    expect([...(config.filter_subjects ?? [])].sort()).toEqual([...PAYMENTS_CONSUMER.filterSubjects].sort());
+    expect(config.filter_subject).toBeUndefined();
+  });
+
+  it("hands over only the subjects of its filter, in order, starting with the first message of the stream", async () => {
+    await makeStream(PAYMENTS_CONSUMER, "chance.payments.>");
+    await send(`chance.payments.DepositSucceeded.${TENANT_A}`, "first");
+    await send(`chance.payments.DepositFailed.${TENANT_A}`, "not ours");
+    await send(`chance.payments.WithdrawalFailed.${TENANT_A}`, "second");
+
+    run(PAYMENTS_CONSUMER);
+    await until(() => handler.bodies.length === 2);
+    await until(drained(PAYMENTS_CONSUMER));
+
+    expect(handler.bodies).toEqual(["first", "second"]);
+    expect((await stored(PAYMENTS_CONSUMER)).ack_floor.stream_seq).toBe(3);
+  });
+
+  it("is given the message again after a nak, and stops when the handler works", async () => {
+    await makeStream(MARKETS_CONSUMER, "chance.markets.>");
+    handler.failures = 2;
+    await send(`chance.markets.MarketClosed.${TENANT_A}`, "event");
+
+    run(MARKETS_CONSUMER);
+    await until(() => handler.bodies.length === 3);
+    await until(drained(MARKETS_CONSUMER));
+
+    expect(handler.bodies).toEqual(["event", "event", "event"]);
+    expect(parked).toEqual([]);
+  });
+
+  it("parks a message after parkAfter failed deliveries and acknowledges it, while the next message is not held back", async () => {
+    await makeStream(MARKETS_CONSUMER, "chance.markets.>");
+    handler.failures = 3;
+    handler.failPrefix = '{"stuck';
+    await send(`chance.markets.MarketClosed.${TENANT_A}`, '{"stuck":true}');
+    await send(`chance.markets.MarketClosed.${TENANT_B}`, "next");
+
+    run(MARKETS_CONSUMER, { parkAfter: 3 });
+    await until(() => parked.length === 1);
+    await until(() => handler.bodies.includes("next"));
+    await until(drained(MARKETS_CONSUMER));
+
+    expect(handler.bodies.filter((body) => body !== "next")).toEqual(Array(3).fill('{"stuck":true}'));
+    expect(handler.bodies.indexOf("next")).toBeLessThan(handler.bodies.lastIndexOf('{"stuck":true}'));
+    expect(parked).toEqual([
+      { consumer: "market-events", streamSequence: 1, subject: `chance.markets.MarketClosed.${TENANT_A}`, payload: '{"stuck":true}', reason: "database is down", deliveries: 3, parkedAt: expect.any(Date) as Date },
+    ]);
+    expect((await stored(MARKETS_CONSUMER)).ack_floor.stream_seq).toBe(2);
+  });
+
+  it("keeps the message on the broker while parking fails, and parks it when the database is back", async () => {
+    await makeStream(MARKETS_CONSUMER, "chance.markets.>");
+    handler.failures = 100;
+    parkFailures = 2;
+    await send(`chance.markets.MarketClosed.${TENANT_A}`, "stuck");
+
+    run(MARKETS_CONSUMER, { parkAfter: 2 });
+    await until(() => parked.length === 1);
+    await until(drained(MARKETS_CONSUMER));
+
+    expect(parked[0]?.deliveries).toBeGreaterThanOrEqual(4);
+    expect(logger.messages("error").filter((message) => message === "An event could not be parked; it will be delivered again")).toHaveLength(2);
+  });
+
+  it("keeps its place across a restart: what it acknowledged is not handled again", async () => {
+    await makeStream(TENANTS_CONSUMER, "chance.tenants.>");
+    await send(`chance.tenants.TenantCreated.${TENANT_A}`, "one");
+    const first = run(TENANTS_CONSUMER);
+    await until(() => handler.bodies.length === 1);
+    await until(drained(TENANTS_CONSUMER));
+    await first.stop();
+
+    await send(`chance.tenants.TenantCreated.${TENANT_B}`, "two");
+    run(TENANTS_CONSUMER);
+    await until(() => handler.bodies.length === 2);
+    await until(drained(TENANTS_CONSUMER));
+
+    expect(handler.bodies).toEqual(["one", "two"]);
+  });
+
+  it("starts without its stream, says so, and takes the events once the stream exists", async () => {
+    run(PAYMENTS_CONSUMER);
+    await until(() => logger.messages("warn").includes("The PAYMENTS stream does not exist yet; trying again"));
+    expect(handler.bodies).toEqual([]);
+
+    await makeStream(PAYMENTS_CONSUMER, "chance.payments.>");
+    await send(`chance.payments.DepositSucceeded.${TENANT_A}`, "late");
+    await until(() => handler.bodies.length === 1);
+
+    expect(handler.bodies).toEqual(["late"]);
+  });
+
+  it("goes on after its stream was deleted and made again while it ran", async () => {
+    await makeStream(MARKETS_CONSUMER, "chance.markets.>");
+    await send(`chance.markets.MarketClosed.${TENANT_A}`, "before");
+    run(MARKETS_CONSUMER);
+    await until(() => handler.bodies.length === 1);
+    await until(drained(MARKETS_CONSUMER));
+
+    await jsm.streams.delete(MARKETS_CONSUMER.stream);
+    await makeStream(MARKETS_CONSUMER, "chance.markets.>");
+    await send(`chance.markets.MarketClosed.${TENANT_B}`, "after");
+    await until(() => handler.bodies.length === 2);
+
+    expect(handler.bodies).toEqual(["before", "after"]);
+  });
+});
+
+/** The real handlers on the real consumers, wired as main.ts wires them. */
+describe("the message handlers on the consumers", () => {
+  let logger: RecordingLogger;
+  let running: JetStreamConsumer[];
+
+  beforeEach(async () => {
+    for (const spec of ALL_SPECS) await dropStream(spec.stream);
+    logger = new RecordingLogger();
+    running = [];
+  });
+  afterEach(async () => {
+    await Promise.all(running.map((consumer) => consumer.stop()));
+  });
+
+  const wire = (spec: ConsumerSpec, handle: (data: Uint8Array) => Promise<HandleResult>): void => {
+    const consumer = new JetStreamConsumer({ url, spec, handle, park: () => Promise.resolve(), logger, nakDelayMs: 50, reconnectDelayMs: 50 });
+    running.push(consumer);
+    consumer.start();
+  };
+  const cloudEvent = (type: string, id: number, tenantId: string, data: Record<string, unknown>): Record<string, unknown> => ({
+    ...{ specversion: "1.0", source: "/chance/test", datacontenttype: "application/json", causationid: "req-1" },
+    ...{ id: eventId(id), type, tenantid: tenantId, correlationid: `corr-${String(id)}`, time: "2026-11-01T10:00:00.000Z" },
+    data,
+  });
+  const ackFloor = async (stream: string): Promise<number> => (await jsm.consumers.info(stream, "trading")).ack_floor.stream_seq;
+
+  it("hand TenantCreated to the provisioning use case", async () => {
+    await jsm.streams.add({ name: "TENANTS", subjects: ["chance.tenants.>"] });
+    const notices: TenantCreatedNotice[] = [];
+    const provision = {
+      execute: (notice: TenantCreatedNotice): Promise<ProvisionTenantResult> => {
+        notices.push(notice);
+        return Promise.resolve("provisioned");
+      },
+    };
+    wire(TENANTS_CONSUMER, (data) => handleTenantCreatedMessage(data, provision, logger));
+    await send(`chance.tenants.TenantCreated.${TENANT_A}`, cloudEvent(TENANT_CREATED_TYPE, 1, TENANT_A, { tenantId: TENANT_A, slug: "acme" }));
+
+    await until(() => notices.length === 1);
+    expect(notices[0]).toEqual({ eventId: eventId(1), eventType: TENANT_CREATED_TYPE, tenantId: TENANT_A, correlationId: "corr-1" });
+  });
+
+  it("hand market events to their use case and acknowledge another type of the wide filter without it", async () => {
+    await jsm.streams.add({ name: "MARKETS", subjects: ["chance.markets.>"] });
+    const notices: MarketEventNotice[] = [];
+    const record = {
+      execute: (notice: MarketEventNotice): Promise<MarketEventResult> => {
+        notices.push(notice);
+        return Promise.resolve("applied");
+      },
+    };
+    wire(MARKETS_CONSUMER, (data) => handleMarketMessage(data, record, logger));
+    await send(`chance.markets.MarketCreated.${TENANT_A}`, cloudEvent("si.chance.markets.MarketCreated.v1", 2, TENANT_A, { marketId: MARKET_1 }));
+    await send(`chance.markets.MarketClosed.${TENANT_A}`, cloudEvent(MARKET_CLOSED_TYPE, 3, TENANT_A, { marketId: MARKET_1, version: 3, closedAt: "2026-12-01T10:00:00.000Z", closedBy: "admin-1" }));
+
+    await until(() => notices.length === 1);
+    await until(async () => (await ackFloor("MARKETS")) === 2);
+    expect(notices[0]).toMatchObject({ kind: "market_closed", eventId: eventId(3), tenantId: TENANT_A, facts: { marketId: MARKET_1, version: 3 } });
+  });
+
+  it("hand payment events to their use case and acknowledge a refund that has no debit", async () => {
+    await jsm.streams.add({ name: "PAYMENTS", subjects: ["chance.payments.>"] });
+    const notices: PaymentEventNotice[] = [];
+    const record = {
+      execute: (notice: PaymentEventNotice): Promise<PaymentEventResult> => {
+        notices.push(notice);
+        return Promise.resolve(notice.kind === "withdrawal_failed" ? "no_debit" : "credited");
+      },
+    };
+    wire(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, record, logger));
+    await send(`chance.payments.DepositSucceeded.${TENANT_B}`, cloudEvent(DEPOSIT_SUCCEEDED_TYPE, 4, TENANT_B, { depositId: eventId(40), userId: "trader-1", amount: 700 }));
+    await send(`chance.payments.WithdrawalFailed.${TENANT_B}`, cloudEvent(WITHDRAWAL_FAILED_TYPE, 5, TENANT_B, { withdrawalId: eventId(50), userId: "trader-1", amount: 300, reason: "provider_error" }));
+
+    await until(() => notices.length === 2);
+    await until(async () => (await ackFloor("PAYMENTS")) === 2);
+    expect(notices.map((notice) => notice.kind)).toEqual(["deposit_succeeded", "withdrawal_failed"]);
+  });
+});

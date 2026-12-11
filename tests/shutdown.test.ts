@@ -15,6 +15,7 @@ function stepsWithLog(closeServer?: () => Promise<void>, closeDatabase?: () => P
     return Promise.resolve();
   };
   const steps: ShutdownSteps = {
+    stopConsumer: noting("stopConsumer"),
     stopRelay: stopRelay ?? noting("stopRelay"),
     closeEvents: noting("closeEvents"),
     drain: () => {
@@ -56,7 +57,7 @@ describe("shutdown sequence", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await running;
-    expect(order).toEqual(["drain", "closeServer", "stopRelay", "closeEvents", "closeDatabase"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents", "closeDatabase"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -64,7 +65,7 @@ describe("shutdown sequence", () => {
     const { order, steps } = stepsWithLog();
     const exit = vi.fn();
     await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGINT");
-    expect(order).toEqual(["drain", "closeServer", "stopRelay", "closeEvents", "closeDatabase"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents", "closeDatabase"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -73,7 +74,7 @@ describe("shutdown sequence", () => {
     const exit = vi.fn();
     const shutdown = createShutdown(steps, { logger: quietLogger, delayMs: 0, exit });
     await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT"), shutdown("SIGTERM")]);
-    expect(order).toEqual(["drain", "closeServer", "stopRelay", "closeEvents", "closeDatabase"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents", "closeDatabase"]);
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
@@ -90,7 +91,7 @@ describe("shutdown sequence", () => {
     const { order, steps } = stepsWithLog(undefined, () => Promise.reject(new Error("pool stuck")));
     const exit = vi.fn();
     await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGTERM");
-    expect(order).toEqual(["drain", "closeServer", "stopRelay", "closeEvents"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
@@ -98,7 +99,7 @@ describe("shutdown sequence", () => {
     const { order, steps } = stepsWithLog(undefined, undefined, () => Promise.reject(new Error("relay stuck")));
     const exit = vi.fn();
     await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGTERM");
-    expect(order).toEqual(["drain", "closeServer"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 

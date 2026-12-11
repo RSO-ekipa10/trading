@@ -15,7 +15,8 @@
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "seed:credits": "node dist/seed-credits.js",
-    "replay": "node dist/replay.js"
+    "replay": "node dist/replay.js",
+    "parked": "node dist/parked.js"
   },
   "dependencies": {
     "@nats-io/jetstream": "^3.5.0",
@@ -36,6 +37,7 @@
     "@types/pg": "^8.23.1",
     "@vitest/coverage-v8": "^5.1.0",
     "eslint": "^10.14.0",
+    "testcontainers": "^12.2.2",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.1",
     "vitest": "^5.1.0",

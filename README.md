@@ -261,6 +261,31 @@ if and only if they do. The relay in the service reads the outbox and publishes 
 
 Without `NATS_URL` (a local run) the events are logged and not kept.
 
+### Consumed events
+
+Three durable pull consumers, all named `trading`, read the streams of the other services from their first message.
+Each acknowledges a message only after the use case has committed, so a crash repeats the message and never loses it;
+the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat changes nothing.
+
+| Stream | Subjects | What trading does |
+|---|---|---|
+| `TENANTS` | `chance.tenants.TenantCreated.*` | Registers the tenant and creates and migrates its schema |
+| `MARKETS` | `chance.markets.>` | `MarketOpened`, `MarketClosed` and `MarketResolved` update the market copy; a resolution also settles the market. Other types are acknowledged and skipped |
+| `PAYMENTS` | `chance.payments.DepositSucceeded.*`, `chance.payments.WithdrawalFailed.*` | A deposit credits the user once, a failed withdrawal refunds the debit once |
+
+- **Unknown tenants.** The senders are trusted services, so an event for a tenant trading has not seen provisions it on
+  the spot, whether or not `TenantCreated` came first. `TenantCreated` later finds it provisioned.
+- **Poison messages.** A body that is not JSON, not a CloudEvent 1.0 or not usable is logged and acknowledged; a second
+  delivery would change nothing.
+- **Failures.** A use case that fails is delivered again after five seconds. The broker never drops a message (no
+  delivery limit), so the consumer parks the one that failed twenty deliveries in a row: it stores the body in
+  `shared.parked_events` with the reason and acknowledges it, and the rest of the stream goes on. While the database is
+  down parking fails too and the message stays on the broker.
+- **Parked events.** `npm run parked` lists them and `npm run parked -- --retry` runs each again through the handler of its
+  consumer, deleting the ones that are then acknowledged (see "Commands").
+- **Start order.** The service serves without the broker. A stream that does not exist yet (its owner starts later), a
+  refused connection or a consumer that cannot be made is logged and tried again every five seconds.
+
 ## Health probes
 
 On the public port, without a token:
@@ -282,7 +307,7 @@ that were already on their way:
 1. **Drain.** `GET /health/ready` answers 503 from this moment. The service keeps serving for `SHUTDOWN_DELAY_MS`, the
    time the load balancer needs to stop sending requests.
 2. **Close.** The HTTP server stops accepting requests and finishes the ones in flight, then the runtime file watcher
-   stops, the relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool
+   stops, the three consumers finish the message in hand, the relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool
    ends and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
@@ -302,7 +327,7 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 `SEED_CREDITS` grants test credits when the process starts; the data is gone when it stops.
 
-Without `NATS_URL` the events trading writes are only logged and nothing consumes the events of other services, so the internal API takes them: `POST /v1/internal/local/events` with one
+Without `NATS_URL` the events trading writes are only logged and nothing consumes the events of other services, so the internal API takes them (with a broker the consumers do, and the route is gone): `POST /v1/internal/local/events` with one
 CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, `MarketResolved`,
 `DepositSucceeded` or `WithdrawalFailed`) applies it as the consumer would and answers `{kind, result}`, for example
 `{"kind":"deposit_succeeded","result":"credited"}`. A token of `markets`, `payments` or `market-maker` is enough. An
@@ -311,9 +336,10 @@ not in the contracts.
 
 ## Commands
 
-Two commands work on the database named by `DATABASE_URL`, the same one the service uses. They migrate it first, so they
-run against a fresh database too. After `npm run build`, `npm run seed:credits` and `npm run replay` run on the
-compiled code; inside the image the same commands are `node dist/seed-credits.js` and `node dist/replay.js`.
+Three commands work on the database named by `DATABASE_URL`, the same one the service uses. They migrate it first, so they
+run against a fresh database too. After `npm run build`, `npm run seed:credits`, `npm run replay` and `npm run parked` run
+on the compiled code; inside the image the same commands are `node dist/seed-credits.js`, `node dist/replay.js` and
+`node dist/parked.js`.
 
 ```bash
 # Test credits for one user. The tenant's schema is made if it does not exist yet.
@@ -323,11 +349,21 @@ npm run seed:credits -- --tenant 018f3c1e-7a00-7000-8000-0000000000aa --user use
 # --rebuild replaces the stored projections with the replayed ones.
 npm run replay
 npm run replay -- --tenant 018f3c1e-7a00-7000-8000-0000000000aa --rebuild
+
+# The events a consumer parked after twenty failed deliveries; --retry runs them again, --consumer picks one of
+# tenant-created, market-events and payment-events.
+npm run parked
+npm run parked -- --consumer payment-events --retry
 ```
 
 `seed:credits` grants once per grant id, so repeating a command with the same `--grant-id` prints `duplicate` and changes
 nothing; without `--grant-id` every run grants again. It exits `0` when done and `2` for a bad argument or an invalid
 tenant, user or amount.
+
+`parked` prints one entry per parked event (consumer, stream sequence, subject, deliveries and the last error), or `No parked
+events.`. With `--retry` each event runs through the handler of its consumer again and its row is deleted once the handler
+acknowledges it; one that still fails, or whose consumer is unknown, stays. It exits `0` when nothing is left parked after
+a retry or when it only lists, `1` when something is, and `2` for a bad argument.
 
 `replay` prints one line per tenant (`tenant <id>: <events> events, <streams> streams, <n> differences`) and one line for
 each difference. It exits `0` when every projection equals its replay and `1` when one differs or a tenant could not be
@@ -340,8 +376,9 @@ events cannot be folded, nothing is rebuilt.
   groups) and the service tokens: one client for each of `markets`, `payments` and `market-maker`, with the audience
   `INTERNAL_AUTH_AUDIENCE`.
 - **Markets**, which funds each market on the internal port and announces `MarketOpened`, `MarketClosed` and
-  `MarketResolved`.
-- **Payments**, which calls the debit endpoint of the internal port.
+  `MarketResolved` on its stream `MARKETS`.
+- **Payments**, which calls the debit endpoint of the internal port and announces `DepositSucceeded` and `WithdrawalFailed` on `PAYMENTS`.
+- **Tenants**, whose stream `TENANTS` carries `TenantCreated`.
 - The **market maker**, which lists the open markets and reads and replaces the bot's book.
 - **NATS** with JetStream, whose address is `NATS_URL`. Trading creates its stream `TRADING` itself.
 - **PostgreSQL 18** with a database `trading` and a role that owns it, whose connection string is `DATABASE_URL`.
@@ -367,10 +404,12 @@ npm run test:integration   # needs Docker: a real PostgreSQL 18 per test file
 `npm test` runs the unit tests of every layer, the web tests of both ports (real signed tokens, answers checked against
 the OpenAPI files) and the contract tests: every documented status is provoked and validated, the published events are
 validated against the AsyncAPI file, and the funding and debit calls are checked against the copies of markets' and
-payments' contracts in [`contracts/external`](contracts/external). The PostgreSQL adapter is left out of the coverage
-threshold, because only a database can run it; so are the two command line entry points, which only read their arguments.
+payments' contracts in [`contracts/external`](contracts/external). The PostgreSQL adapter, the NATS publisher and the NATS consumer are left out of the coverage
+threshold, because only a server can run them; so are the three command line entry points, which only read their arguments.
 
-`npm run test:integration` starts PostgreSQL 18 with Testcontainers and is not part of `npm test`. It covers the
+`npm run test:integration` starts PostgreSQL 18 and NATS with Testcontainers and is not part of `npm test`. Against NATS it checks
+the stream and the consumers as the broker sees them, and that three relays on one store put 30 events on the stream in the
+order of writing, one at a time and each once. Against PostgreSQL it covers the
 migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
 provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
 transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
@@ -384,11 +423,11 @@ conserved, that the replay finds every projection equal and that the database re
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders and the portfolio), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the outbox relay, the NATS publisher and the runtime file watcher | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
-| `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts` | The two commands (see "Commands"); `replay-run.ts` walks the tenants and prints the report, so it is tested without a database | everything |
+| `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts`, `src/parked.ts`, `src/parked-run.ts` | The three commands (see "Commands"); the `-run` files walk the tenants or the parked events and print the report, so they are tested without a database | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DomainError } from "../../src/domain/errors.js";
-import { TENANT_CREATED_TYPE, TENANT_SCHEMA_PATTERN, isTenantId, parseTenantId, readTenantCreated, tenantSchemaIdentifier, tenantSchemaName } from "../../src/domain/tenant.js";
+import { TENANT_CREATED_TYPE, TENANT_SCHEMA_PATTERN, isTenantId, parseTenantId, quoteIdentifier, readTenantCreated, tenantSchemaIdentifier, tenantSchemaName } from "../../src/domain/tenant.js";
 
 const TENANT_UPPER = "018F3C1E-7A00-7000-8000-0000000000AA";
 const TENANT = TENANT_UPPER.toLowerCase();
@@ -42,6 +42,11 @@ describe("tenant schema", () => {
     const name = tenantSchemaName(TENANT);
     expect(name).toMatch(TENANT_SCHEMA_PATTERN);
     expect(tenantSchemaIdentifier(TENANT)).toBe(`"${name}"`);
+  });
+
+  it("quotes any name as an identifier, doubling a quote inside it", () => {
+    expect(quoteIdentifier("shared")).toBe('"shared"');
+    expect(quoteIdentifier('odd"name')).toBe('"odd""name"');
   });
 
   it("is never built from text that is not an id, so request input cannot reach SQL", () => {

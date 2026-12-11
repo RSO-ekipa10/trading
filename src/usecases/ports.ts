@@ -82,6 +82,37 @@ export interface InboxRepository {
   purge(before: Date): Promise<number>;
 }
 
+/**
+ * A consumed event that failed PARK_AFTER_DELIVERIES deliveries in a row (shared.parked_events). The consumer stores it
+ * and acknowledges the message, so one failing event does not hold back the rest of its stream; `npm run parked` lists
+ * the rows and runs them again through the same handler.
+ */
+export type ParkedEvent = {
+  /** "tenant-created", "market-events" or "payment-events". */
+  consumer: string;
+  /** The stream sequence of the message: unique per stream, known even when the body is not JSON. */
+  streamSequence: number;
+  subject: string;
+  /** The raw body as UTF-8 text. */
+  payload: string;
+  /** The last error, never a token. */
+  reason: string;
+  deliveries: number;
+  parkedAt: Date;
+};
+
+export interface ParkedEventRepository {
+  /**
+   * Stores the event, or updates reason, deliveries and time when the same message is parked again. A different message
+   * under the same consumer and sequence (a stream made anew restarts its sequences) is refused with an error, so an
+   * event nobody has handled is never overwritten.
+   */
+  park(event: ParkedEvent): Promise<void>;
+  /** Oldest first; `consumer` null lists all of them. */
+  list(consumer: string | null, limit: number): Promise<ParkedEvent[]>;
+  remove(consumer: string, streamSequence: number): Promise<void>;
+}
+
 export interface TenantRegistry {
   isRegistered(tenantId: string): Promise<boolean>;
   list(): Promise<string[]>;
@@ -112,6 +143,7 @@ export interface SharedRepositories {
   tenants: TenantRegistry;
   inbox: InboxRepository;
   outbox: OutboxRepository;
+  parkedEvents: ParkedEventRepository;
   marketDirectory: MarketDirectory;
   withdrawalDirectory: WithdrawalDirectory;
 }

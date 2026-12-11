@@ -10,7 +10,7 @@ import type { AccountKind, AccountState, Holding, LedgerEvent, LedgerEventType }
 import type { CloudEvent } from "../../domain/events.js";
 import type { AccountRepository, BotOrderBook, BotOrderRepository, IdempotencyRepository, InboxRepository, LedgerRepository, MarketDirectory } from "../../usecases/ports.js";
 import type { MarketStateRepository, OutboxRepository, TenantRegistry, WithdrawalDirectory } from "../../usecases/ports.js";
-import type { Logger, OutboxRow, RecordedLedgerEvent, SharedRepositories, Store, TenantRepositories, TenantStore } from "../../usecases/ports.js";
+import type { Logger, OutboxRow, ParkedEvent, ParkedEventRepository, RecordedLedgerEvent, SharedRepositories, Store, TenantRepositories, TenantStore } from "../../usecases/ports.js";
 import { withClient } from "./connection.js";
 import { MIGRATIONS_DIRS, provisionTenantSchema, upgradeTenantSchema } from "./migrate.js";
 import type { MigrationFolders } from "./migrate.js";
@@ -121,17 +121,69 @@ function inboxOver(db: Db): InboxRepository {
   };
 }
 
+// --- Parked events ---
+
+type ParkedColumns = {
+  consumer: string;
+  stream_sequence: string;
+  subject: string;
+  payload: string;
+  reason: string;
+  deliveries: number;
+  parked_at: Date;
+};
+
+const parkedEventOf = (row: ParkedColumns): ParkedEvent => ({
+  consumer: row.consumer,
+  streamSequence: safeInteger(row.stream_sequence, "stream_sequence"),
+  subject: row.subject,
+  payload: row.payload,
+  reason: row.reason,
+  deliveries: row.deliveries,
+  parkedAt: row.parked_at,
+});
+
+function parkedEventsOver(db: Db): ParkedEventRepository {
+  return {
+    async park(event) {
+      // The conflict clause only fires for the same payload. A different message under one sequence (the stream was made
+      // anew and its sequences restarted) matches no row, so nothing is written and the call fails: the message stays
+      // unacknowledged and the parked one is not lost.
+      const written = await db.query(
+        `INSERT INTO shared.parked_events (consumer, stream_sequence, subject, payload, reason, deliveries, parked_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (consumer, stream_sequence)
+         DO UPDATE SET reason = EXCLUDED.reason, deliveries = EXCLUDED.deliveries, parked_at = EXCLUDED.parked_at
+         WHERE shared.parked_events.payload = EXCLUDED.payload`,
+        [event.consumer, event.streamSequence, event.subject, event.payload, event.reason.slice(0, ERROR_TEXT_LIMIT), event.deliveries, event.parkedAt],
+      );
+      if (affected(written) === 0) throw new Error(`Another event is parked as ${event.consumer} #${String(event.streamSequence)}; deal with it first`);
+    },
+    async list(consumer, limit) {
+      const found = await db.query<ParkedColumns>(
+        `SELECT consumer, stream_sequence, subject, payload, reason, deliveries, parked_at FROM shared.parked_events
+          WHERE $1::text IS NULL OR consumer = $1 ORDER BY parked_at, consumer, stream_sequence LIMIT $2`,
+        [consumer, limit],
+      );
+      return found.rows.map(parkedEventOf);
+    },
+    async remove(consumer, streamSequence) {
+      await db.query("DELETE FROM shared.parked_events WHERE consumer = $1 AND stream_sequence = $2", [consumer, streamSequence]);
+    },
+  };
+}
+
 // --- Tenant registry and the two directories ---
 
 /**
  * `provision` creates a schema under a lock that belongs to the transaction, so it needs a connection inside one: over
  * the pool every statement would run on another connection.
  */
-function registryOver(db: Db, inTransaction: boolean, logger: Logger): TenantRegistry {
+function registryOver(db: Db, inTransaction: boolean, logger: Logger, folders: MigrationFolders): TenantRegistry {
   return {
     async provision(tenantId, when) {
       if (!inTransaction) throw new Error("A tenant schema is provisioned inside a transaction only");
-      await provisionTenantSchema(db, tenantId, when, logger);
+      await provisionTenantSchema(db, tenantId, when, logger, folders);
     },
     async isRegistered(tenantId) {
       if (!isTenantId(tenantId)) return false;
@@ -548,19 +600,20 @@ function idempotencyOver(db: Db, tenantId: string): IdempotencyRepository {
 
 // --- The store ---
 
-function sharedOver(db: Db, inTransaction: boolean, logger: Logger): SharedRepositories {
+function sharedOver(db: Db, inTransaction: boolean, logger: Logger, folders: MigrationFolders): SharedRepositories {
   return {
     outbox: outboxOver(db),
+    parkedEvents: parkedEventsOver(db),
     inbox: inboxOver(db),
-    tenants: registryOver(db, inTransaction, logger),
+    tenants: registryOver(db, inTransaction, logger, folders),
     marketDirectory: marketDirectoryOver(db),
     withdrawalDirectory: withdrawalDirectoryOver(db),
   };
 }
 
-function tenantOver(db: Db, inTransaction: boolean, tenantId: string, logger: Logger): TenantRepositories {
+function tenantOver(db: Db, inTransaction: boolean, tenantId: string, logger: Logger, folders: MigrationFolders): TenantRepositories {
   return {
-    ...sharedOver(db, inTransaction, logger),
+    ...sharedOver(db, inTransaction, logger, folders),
     ledger: ledgerOver(db, tenantId),
     accounts: accountsOver(db, tenantId),
     marketStates: marketStatesOver(db, tenantId),
@@ -595,7 +648,7 @@ export class PostgresStore implements Store {
     private readonly logger: Logger = quiet,
     private readonly folders: MigrationFolders = MIGRATIONS_DIRS,
   ) {
-    this.repositories = sharedOver(pool, false, logger);
+    this.repositories = sharedOver(pool, false, logger, folders);
   }
 
   /** BEGIN, the work and COMMIT on one connection; any throw rolls back. */
@@ -615,16 +668,16 @@ export class PostgresStore implements Store {
   }
 
   transaction<T>(body: (repositories: SharedRepositories) => Promise<T>): Promise<T> {
-    return this.inTransaction((client) => body(sharedOver(client, true, this.logger)));
+    return this.inTransaction((client) => body(sharedOver(client, true, this.logger, this.folders)));
   }
 
   private tenantStore(tenantId: string): TenantStore {
     return {
       tenantId,
-      repositories: tenantOver(this.pool, false, tenantId, this.logger),
+      repositories: tenantOver(this.pool, false, tenantId, this.logger, this.folders),
       transaction: async (body) => {
         try {
-          return await this.inTransaction((client) => body(tenantOver(client, true, tenantId, this.logger)));
+          return await this.inTransaction((client) => body(tenantOver(client, true, tenantId, this.logger, this.folders)));
         } catch (error) {
           throw deadlockAsConflict(error);
         }

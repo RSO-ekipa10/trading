@@ -22,6 +22,7 @@ import type {
   OutboxMessage,
   OutboxRepository,
   OutboxRow,
+  ParkedEvent,
   ReadStreamOptions,
   RecordedLedgerEvent,
   SharedRepositories,
@@ -51,12 +52,15 @@ interface IdempotencyRow {
 /** Everything the store holds. A snapshot is a deep copy of it, for tests to look at. */
 export interface MemorySnapshot {
   tenants: string[];
+  /** Events a consumer gave up on. */
+  parked: ParkedEvent[];
   /** market id -> tenant id */
   directory: Record<string, string>;
   /** withdrawal id -> tenant id */
   withdrawals: Record<string, string>;
   outbox: OutboxRow[];
   inbox: InboxEntry[];
+  /** shared.parked_events */
   tenantData: Record<string, TenantData>;
 }
 
@@ -66,7 +70,7 @@ interface Access {
   run: <T>(operation: () => T) => Promise<T>;
 }
 
-const emptyWorld = (): MemorySnapshot => ({ tenants: [], directory: {}, withdrawals: {}, outbox: [], inbox: [], tenantData: {} });
+const emptyWorld = (): MemorySnapshot => ({ tenants: [], directory: {}, withdrawals: {}, outbox: [], inbox: [], parked: [], tenantData: {} });
 const emptyTenantData = (): TenantData => ({ ledger: [], accounts: [], marketStates: [], botOrders: [], idempotency: [] });
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -118,6 +122,29 @@ function sharedRepositories(access: Access): SharedRepositories {
           row.lastError = error;
         }),
       purgePublished: (olderThan) => run(() => removeWhere(data().outbox, (row) => row.publishedAt !== null && row.publishedAt < olderThan)),
+    },
+    parkedEvents: {
+      park: (event) =>
+        run(() => {
+          const rows = data().parked;
+          const known = rows.find((row) => row.consumer === event.consumer && row.streamSequence === event.streamSequence);
+          // As in the database: the same message is updated, another one under that sequence is refused.
+          if (known === undefined) rows.push({ ...event });
+          else if (known.payload === event.payload) Object.assign(known, { reason: event.reason, deliveries: event.deliveries, parkedAt: event.parkedAt });
+          else throw new Error(`Another event is parked as ${event.consumer} #${String(event.streamSequence)}; deal with it first`);
+        }),
+      list: (consumer, limit) =>
+        run(() =>
+          data()
+            .parked.filter((row) => consumer === null || row.consumer === consumer)
+            .sort((a, b) => a.parkedAt.getTime() - b.parkedAt.getTime() || byText(a.consumer, b.consumer) || a.streamSequence - b.streamSequence)
+            .slice(0, limit)
+            .map((row) => ({ ...row })),
+        ),
+      remove: (consumer, streamSequence) =>
+        run(() => {
+          removeWhere(data().parked, (row) => row.consumer === consumer && row.streamSequence === streamSequence);
+        }),
     },
     inbox: {
       record: (entry) =>

@@ -3,6 +3,10 @@ import type { JWTVerifyGetKey } from "jose";
 import type pg from "pg";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
+import type { ConsumerSpec } from "./adapters/nats/jetstream-consumer.js";
+import { handleMarketMessage, handlePaymentMessage, handleTenantCreatedMessage } from "./adapters/nats/message-handlers.js";
+import type { HandleResult } from "./adapters/nats/message-handlers.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
@@ -22,12 +26,13 @@ import { GetQuote } from "./usecases/get-quote.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import { PlaceOrder } from "./usecases/place-order.js";
-import type { EventPublisher, Logger, Store } from "./usecases/ports.js";
+import type { EventPublisher, Logger, ParkedEvent, Store } from "./usecases/ports.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
 import { RecordMarketEvent } from "./usecases/record-market-event.js";
 import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
 import { ReplaceBotOrders } from "./usecases/replace-bot-orders.js";
 import { requestHash } from "./usecases/support.js";
+import type { ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "./usecases/use-cases.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
 import type { AuthOptions } from "./web/auth.js";
@@ -109,6 +114,23 @@ async function connectDatabase(config: Config, logger: Logger): Promise<pg.Pool 
   }
 }
 
+/** The three durable consumers of the other services' streams; none without a broker. */
+function natsConsumers(
+  url: string | null,
+  store: Store,
+  useCases: { provisionTenant: ProvisionTenantUseCase; recordMarketEvent: RecordMarketEventUseCase; recordPaymentEvent: RecordPaymentEventUseCase },
+  logger: Logger,
+): JetStreamConsumer[] {
+  if (url === null) return [];
+  const park = (event: ParkedEvent): Promise<void> => store.repositories.parkedEvents.park(event);
+  const consumer = (spec: ConsumerSpec, handle: (data: Uint8Array) => Promise<HandleResult>): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
+  return [
+    consumer(TENANTS_CONSUMER, (data) => handleTenantCreatedMessage(data, useCases.provisionTenant, logger)),
+    consumer(MARKETS_CONSUMER, (data) => handleMarketMessage(data, useCases.recordMarketEvent, logger)),
+    consumer(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger)),
+  ];
+}
+
 /** Test credits are seed data of a local run. Each entry is granted once, because its grant id comes from its content. */
 async function grantSeedCredits(config: Config, store: Store, grantCredits: GrantCredits, logger: Logger): Promise<void> {
   for (const entry of config.seedCredits) {
@@ -166,10 +188,10 @@ async function main(): Promise<void> {
     auth: publicAuthOptions(config, getKey),
   });
   // Without a broker nothing consumes the events of the other services, so a local run takes them on the internal port.
-  const local = config.isLocal && nats === null
-    ? { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps) }
-    : null;
+  const events = { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps) };
+  const local = config.isLocal && nats === null ? events : null;
   const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, streamMaxAgeMs: streamMaxAge });
+  const consumers = natsConsumers(config.natsUrl, store, events, logger);
   const internalApp = buildInternalApp({
     logger,
     local,
@@ -191,6 +213,7 @@ async function main(): Promise<void> {
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
   logger.info({ port: config.port, internalPort: config.internalPort }, "Listening");
   relay.start();
+  for (const consumer of consumers) consumer.start();
 
   const shutdown = createShutdown(
     {
@@ -200,6 +223,9 @@ async function main(): Promise<void> {
       closeServer: async () => {
         await Promise.all([publicApp.close(), internalApp.close()]);
         await runtimeConfig?.stop();
+      },
+      stopConsumer: async () => {
+        await Promise.all(consumers.map((consumer) => consumer.stop()));
       },
       stopRelay: () => relay.stop(),
       closeEvents: async () => {

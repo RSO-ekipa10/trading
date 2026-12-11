@@ -364,6 +364,35 @@ describe("shared tables", () => {
     expect(await store.withRelayLock(() => Promise.resolve("again"))).toBe("again");
   });
 
+  it("parks an event once per consumer and sequence, lists oldest first, and refuses another message under a parked sequence", async () => {
+    const { store } = await setup();
+    const parked = store.repositories.parkedEvents;
+    const event = (consumer: string, streamSequence: number, seconds: number, payload = `body-${String(streamSequence)}`) => ({
+      consumer,
+      streamSequence,
+      subject: "chance.markets.MarketOpened.t",
+      payload,
+      reason: "first reason",
+      deliveries: 20,
+      parkedAt: later(seconds),
+    });
+    await parked.park(event("market-events", 5, 30));
+    await parked.park(event("payment-events", 5, 10));
+    await parked.park(event("market-events", 2, 10));
+
+    expect((await parked.list(null, 10)).map((row) => `${row.consumer}#${String(row.streamSequence)}`)).toEqual(["market-events#2", "payment-events#5", "market-events#5"]);
+    expect((await parked.list("market-events", 1)).map((row) => row.streamSequence)).toEqual([2]);
+
+    await parked.park({ ...event("market-events", 5, 60), reason: "second reason", deliveries: 21 });
+    expect((await parked.list("market-events", 10)).at(-1)).toMatchObject({ reason: "second reason", deliveries: 21, parkedAt: later(60), payload: "body-5" });
+    await expect(parked.park(event("market-events", 5, 90, "another body"))).rejects.toThrow("Another event is parked as market-events #5");
+    expect((await parked.list("market-events", 10)).at(-1)?.payload).toBe("body-5");
+
+    await parked.remove("market-events", 5);
+    await parked.remove("market-events", 99);
+    expect((await parked.list(null, 10)).map((row) => `${row.consumer}#${String(row.streamSequence)}`)).toEqual(["market-events#2", "payment-events#5"]);
+  });
+
   it("records an inbox entry once per consumer and event, and purges the old ones", async () => {
     const { store } = await setup();
     const inbox = store.repositories.inbox;
