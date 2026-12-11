@@ -63,7 +63,7 @@ pipeline renders the values in Git again, so a lasting change goes into `helm/va
 The contracts are written first, in [`contracts/`](contracts): [`openapi.yaml`](contracts/openapi.yaml) (public API),
 [`internal.openapi.yaml`](contracts/internal.openapi.yaml) (internal API for markets, payments and the market maker),
 both OpenAPI 3.1, and [`asyncapi.yaml`](contracts/asyncapi.yaml) (the events trading publishes and reads), AsyncAPI 3.0.
-The tests check the code against them; so far the health answers are checked against the public contract.
+The tests check the code against them: every answer of the web tests of both ports is passed through the contract of its port.
 
 ## Units
 

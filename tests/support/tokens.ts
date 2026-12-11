@@ -6,9 +6,24 @@ export const ISSUER = "http://localhost:8081/realms/test";
 /** The audience of the internal port in tests. */
 export const AUDIENCE = "chance-internal-test";
 
+/** The groups of an organization that give a tenant role (token contract v2). */
+export const TRADER_GROUP = "/trader";
+export const TENANT_ADMIN_GROUP = "/tenant-admin";
+
+/** The `organization` claim as Keycloak writes it: one entry per organization alias, with the caller's groups in it. */
+export function organizationClaim(memberships: Record<string, string[]>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(memberships).map(([alias, groups]) => [alias, { id: `org-${alias}`, groups }]));
+}
+
 export interface TokenOptions {
   /** The subject; "service-account" when absent. */
   sub?: string;
+  /** Realm roles (realm_access.roles). Only `platform-admin` means anything to the service. */
+  roles?: string[];
+  /** Organizations of a user token: alias to the caller's groups there. Not together with `organization`. */
+  memberships?: Record<string, string[]>;
+  /** The organization claim as it stands, for the odd shapes: a list of aliases, a string, a mistyped entry. */
+  organization?: string[] | Record<string, unknown> | string;
   /** The client id claim of a client-credentials token (Keycloak: azp). */
   azp?: string;
   /** The key id in the token header. */
@@ -29,7 +44,13 @@ export async function createTestKeys() {
   const getKey: JWTVerifyGetKey = () => Promise.resolve(trusted.publicKey);
 
   const signWith = (key: typeof trusted.privateKey) => async (options: TokenOptions = {}): Promise<string> => {
-    const jwt = new SignJWT(options.azp === undefined ? {} : { azp: options.azp })
+    if (options.memberships !== undefined && options.organization !== undefined) throw new Error("Give memberships or organization, not both");
+    const claims: Record<string, unknown> = {};
+    if (options.azp !== undefined) claims["azp"] = options.azp;
+    if (options.roles !== undefined) claims["realm_access"] = { roles: options.roles };
+    if (options.memberships !== undefined) claims["organization"] = organizationClaim(options.memberships);
+    if (options.organization !== undefined) claims["organization"] = options.organization;
+    const jwt = new SignJWT(claims)
       .setProtectedHeader({ alg: "RS256", kid: options.kid ?? KEY_ID })
       .setSubject(options.sub ?? "service-account")
       .setIssuedAt()

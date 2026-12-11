@@ -7,9 +7,10 @@ import { createLogger } from "../../src/logger.js";
 import { buildInternalApp } from "../../src/web/internal-app.js";
 import { buildPublicApp } from "../../src/web/public-app.js";
 import { createCore } from "../usecases/core.js";
-import type { CoreOptions } from "../usecases/core.js";
+import type { Core, CoreOptions } from "../usecases/core.js";
 import { internalResponseErrors, publicResponseErrors } from "./contracts.js";
-import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
+import { CREATOR, TENANT_A, TRADER } from "./fakes.js";
+import { AUDIENCE, ISSUER, TENANT_ADMIN_GROUP, TRADER_GROUP, createTestKeys } from "./tokens.js";
 import type { TokenOptions } from "./tokens.js";
 
 /** The client id each service has in tests. */
@@ -25,6 +26,11 @@ export const signStranger = (options: TokenOptions = {}): Promise<string> => sha
 export function signService(client: keyof typeof CLIENT_IDS, options: TokenOptions = {}): Promise<string> {
   return sharedKeys.sign({ azp: CLIENT_IDS[client], ...options });
 }
+
+/** Claims of a trader, a tenant admin and a platform admin: the organization alias is the tenant, its group the role. */
+export const asTrader = (sub = TRADER, tenant: string = TENANT_A): TokenOptions => ({ sub, memberships: { [tenant]: [TRADER_GROUP] } });
+export const asTenantAdmin = (sub = CREATOR, tenant: string = TENANT_A): TokenOptions => ({ sub, memberships: { [tenant]: [TENANT_ADMIN_GROUP] } });
+export const asPlatformAdmin = (sub = "platform-1"): TokenOptions => ({ sub, roles: ["platform-admin"] });
 
 export interface HarnessOptions extends CoreOptions {
   /** The audience the internal port expects; default: the one tokens are signed for. */
@@ -50,8 +56,8 @@ export async function createHarness(options: HarnessOptions = {}) {
   const core = await createCore(options);
 
   // State a test flips from outside: the key lookup failing (an identity provider out of reach) and the drain delay.
-  const switches = { keysDown: false, draining: false };
-  const getKey: JWTVerifyGetKey = (header, token) => (switches.keysDown ? Promise.reject(new TypeError("fetch failed")) : sharedKeys.getKey(header, token));
+  const switches: { keyFailure: Error | null; draining: boolean } = { keyFailure: null, draining: false };
+  const getKey: JWTVerifyGetKey = (header, token) => (switches.keyFailure ? Promise.reject(switches.keyFailure) : sharedKeys.getKey(header, token));
 
   const publicApp = buildPublicApp({
     logger,
@@ -77,9 +83,9 @@ export async function createHarness(options: HarnessOptions = {}) {
     setDraining(value: boolean): void {
       switches.draining = value;
     },
-    /** Makes the key lookups fail (or work again). */
-    failKeys(value: boolean): void {
-      switches.keysDown = value;
+    /** Makes the key lookups fail, with a network error or with the error given, or work again (false). */
+    failKeys(value: boolean | Error): void {
+      switches.keyFailure = value === true ? new TypeError("fetch failed") : value === false ? null : value;
     },
     async close(): Promise<void> {
       await Promise.all([publicApp.close(), internalApp.close()]);
@@ -98,6 +104,8 @@ export interface Answer {
 export interface CallOptions {
   headers?: Record<string, string>;
   body?: unknown;
+  /** Claims of the user whose bearer token is sent; without them the request carries none. */
+  user?: TokenOptions;
 }
 
 export function answerOf(response: { statusCode: number; headers: OutgoingHttpHeaders; body: string }): Answer {
@@ -118,8 +126,9 @@ async function send(app: FastifyInstance, method: Method, url: string, headers: 
 }
 
 /** One request through the public application, as a client would send it. */
-export function call(h: Harness, method: Method, url: string, options: CallOptions = {}): Promise<Answer> {
-  return send(h.publicApp, method, url, options.headers, options.body);
+export async function call(h: Harness, method: Method, url: string, options: CallOptions = {}): Promise<Answer> {
+  const bearer: Record<string, string> = options.user === undefined ? {} : { authorization: `Bearer ${await sign(options.user)}` };
+  return send(h.publicApp, method, url, { ...bearer, ...options.headers }, options.body);
 }
 
 export interface InternalCallOptions extends CallOptions {
@@ -132,6 +141,10 @@ export function callInternal(h: Harness, method: Method, url: string, options: I
   const bearer: Record<string, string> = options.token === undefined ? {} : { authorization: `Bearer ${options.token}` };
   return send(h.internalApp, method, url, { ...bearer, ...options.headers }, options.body);
 }
+
+/** A new Idempotency-Key of a valid form, and the headers that carry it. */
+export const newKey = (core: Core): string => `key-${core.ids.newId()}`;
+export const withKey = (key: string): Record<string, string> => ({ "idempotency-key": key });
 
 /** Asserts that a real answer of the public API has the shape written in contracts/openapi.yaml (`path` as written there). */
 export function expectPublicContract(path: string, method: string, answer: Answer): void {
