@@ -2,7 +2,8 @@
 
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
 the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
-tenants and credits in memory, and lets traders quote and buy shares from the market maker's offers.
+tenants and credits in memory, lets traders quote and buy shares from the market maker's offers, and shows each user
+their portfolio.
 
 ## Configuration
 
@@ -86,6 +87,7 @@ token; the contract is [`contracts/openapi.yaml`](contracts/openapi.yaml).
 |---|---|---|
 | `GET /v1/trading/quote?marketId=&side=&amount=` | trader, tenant admin | What `amount` credits would buy now: shares, cost, average and worst price, the fills and the `tradeSequence` the quote was made on. `409 market_not_open`, `409 insufficient_liquidity` with the largest whole `maxAmount` the offers can take |
 | `POST /v1/trading/orders` | trader | Buys `side` (`YES` or `NO`) of `marketId` for exactly `amount` credits from the cheapest offers, all or nothing. `Idempotency-Key` is required (8 to 128 visible ASCII characters). `201` bought, `200` a repeat of a key that completed before |
+| `GET /v1/trading/portfolio?limit=` | trader, tenant admin | The caller's `balanceMicro`, the `withdrawableCredits` a withdrawal could take now, the `positions` with the market's question, status and close time, the `recentTrades` and `payouts` (newest first, at most `limit` each, 1 to 100, default 20) and, for a tenant admin, the `fundedMarkets` with what each returned at settlement (`null` for a trader). A user without an account sees zeros |
 
 The body of an order is `{marketId, side, amount, maxAveragePriceMicro?}`, and unknown fields are `400`. With
 `maxAveragePriceMicro` the order is refused with `409 price_limit_exceeded`, carrying a fresh `quote`, when its average
@@ -264,7 +266,7 @@ npm test             # npm test -- --coverage for the coverage report (80 % thre
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes and buy orders), their errors and helpers | the domain |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders and the portfolio), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

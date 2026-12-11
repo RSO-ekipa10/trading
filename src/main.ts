@@ -10,6 +10,7 @@ import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { FundMarket } from "./usecases/fund-market.js";
 import { GetBotBook } from "./usecases/get-bot-book.js";
+import { GetPortfolio } from "./usecases/get-portfolio.js";
 import { GetQuote } from "./usecases/get-quote.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
@@ -108,7 +109,7 @@ async function main(): Promise<void> {
   const publicApp = buildPublicApp({
     logger,
     health: { ping: () => store.ping(), isDraining: () => draining },
-    useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }) },
+    useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
     auth: publicAuthOptions(config, getKey),
   });
   const internalApp = buildInternalApp({

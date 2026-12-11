@@ -6,6 +6,7 @@ import type { Outcome, Side } from "../../src/domain/units.js";
 import { DebitWithdrawal } from "../../src/usecases/debit-withdrawal.js";
 import { FundMarket } from "../../src/usecases/fund-market.js";
 import { GetBotBook } from "../../src/usecases/get-bot-book.js";
+import { GetPortfolio } from "../../src/usecases/get-portfolio.js";
 import { GetQuote } from "../../src/usecases/get-quote.js";
 import { GrantCredits } from "../../src/usecases/grant-credits.js";
 import { ListOpenMarkets } from "../../src/usecases/list-open-markets.js";
@@ -44,6 +45,7 @@ export async function createCore({ provision = true, autoProvision = false }: Co
   const deps = { store, clock, ids, logger };
   const useCases = {
     getQuote: new GetQuote(deps),
+    getPortfolio: new GetPortfolio(deps),
     placeOrder: new PlaceOrder({ ...deps, rules }),
     provisionTenant: new ProvisionTenant(deps),
     recordMarketEvent: new RecordMarketEvent(deps),

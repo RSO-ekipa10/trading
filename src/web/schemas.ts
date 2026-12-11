@@ -1,7 +1,7 @@
 import { MARKET_STATUSES } from "../domain/market-state.js";
 import { MAX_OFFERS_PER_SIDE_LIMIT } from "../domain/order-book.js";
 import { MAX_PRICE_MICRO, MIN_PRICE_MICRO, PRICE_STEP_MICRO, SIDES } from "../domain/units.js";
-import { MAX_BOT_PAGE_SIZE, MAX_LIMIT_PRICE_MICRO } from "../usecases/support.js";
+import { MAX_BOT_PAGE_SIZE, MAX_LIMIT_PRICE_MICRO, MAX_PORTFOLIO_LIMIT } from "../usecases/support.js";
 
 // Route schemas. Input schemas validate; a response schema also whitelists what leaves, since the serializer drops
 // every member it does not name, and writes the named ones in the order listed here.
@@ -94,6 +94,36 @@ const order = shape({
   position: shape({ marketId: id, yesMicro: whole, noMicro: whole }),
 });
 
+const nullableText = { type: ["string", "null"] } as const;
+const nullableStatus = { type: ["string", "null"], enum: [...MARKET_STATUSES, null] } as const;
+
+const portfolio = shape({
+  balanceMicro: whole,
+  withdrawableCredits: whole,
+  positions: {
+    type: "array",
+    items: shape({ marketId: id, yesMicro: whole, noMicro: whole, question: nullableText, status: nullableStatus, closeTime: nullableText }),
+  },
+  recentTrades: {
+    type: "array",
+    items: shape({ tradeId: text, marketId: id, side, sharesMicro: whole, costMicro: whole, averagePriceMicro: whole, tradeSequence: whole, executedAt: timestamp }),
+  },
+  payouts: {
+    type: "array",
+    items: shape({
+      marketId: id,
+      kind: { type: "string", enum: ["winnings", "returned"] },
+      amountMicro: whole,
+      outcome: { type: ["string", "null"], enum: [...SIDES, null] },
+      paidAt: timestamp,
+    }),
+  },
+  fundedMarkets: {
+    type: ["array", "null"],
+    items: shape({ marketId: id, question: nullableText, status: nullableStatus, fundingMicro: nullableWhole, returnedMicro: nullableWhole, settledAt: nullableText }),
+  },
+});
+
 const marketPath = { type: "object", required: ["marketId"], properties: { marketId: id } } as const;
 
 /** An offer the market maker sends. The domain checks the same grid again; this keeps malformed JSON out. */
@@ -151,5 +181,9 @@ export const schemas = {
       maxAveragePriceMicro: { type: "integer", minimum: 1, maximum: MAX_LIMIT_PRICE_MICRO },
     }),
     response: { 200: order, 201: order, ...failures },
+  },
+  getPortfolio: {
+    querystring: strictBody([], { limit: { type: "integer", minimum: 1, maximum: MAX_PORTFOLIO_LIMIT } }),
+    response: { 200: portfolio, ...failures },
   },
 };
