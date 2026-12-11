@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import type pg from "pg";
-import { tenantSchemaName } from "../../domain/tenant.js";
+import { quoteIdentifier, tenantSchemaName } from "../../domain/tenant.js";
 import type { Logger } from "../../usecases/ports.js";
 import { withClient } from "./connection.js";
 
@@ -39,8 +39,6 @@ export type MigrationReport = {
   tenants: Record<string, string[]>;
 };
 
-const quoted = (name: string): string => `"${name.replaceAll('"', '""')}"`;
-
 /** File names ordered by their number, so `1000_x.sql` follows `999_x.sql` (a text sort would not). */
 export function migrationOrder(names: readonly string[]): string[] {
   const numberOf = (name: string): bigint => BigInt(name.slice(0, name.indexOf("_")));
@@ -68,8 +66,8 @@ export async function readMigrationFiles(folder: URL): Promise<MigrationFile[]> 
  * because an applied file is never edited; the change belongs in a new one. Returns the versions applied.
  */
 async function migrateSchema(db: Db, schema: string, kind: "shared" | "tenant", files: readonly MigrationFile[], logger: Logger): Promise<string[]> {
-  const history = `${quoted(schema)}.schema_migrations`;
-  await db.query(`CREATE SCHEMA IF NOT EXISTS ${quoted(schema)}`);
+  const history = `${quoteIdentifier(schema)}.schema_migrations`;
+  await db.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`);
   await db.query(`CREATE TABLE IF NOT EXISTS ${history} (
     version    text        PRIMARY KEY,
     checksum   text        NOT NULL,
@@ -87,7 +85,7 @@ async function migrateSchema(db: Db, schema: string, kind: "shared" | "tenant", 
       // The setting lasts until the transaction ends; the caller's later statements get their own path back, not a
       // path left over from here. After a failure the transaction is dead anyway.
       const before = (await db.query<{ path: string }>("SELECT current_setting('search_path') AS path")).rows[0]?.path ?? "";
-      await db.query("SELECT set_config('search_path', $1, true)", [quoted(schema)]);
+      await db.query("SELECT set_config('search_path', $1, true)", [quoteIdentifier(schema)]);
       await db.query(file.sql);
       await db.query("SELECT set_config('search_path', $1, true)", [before]);
     } else {

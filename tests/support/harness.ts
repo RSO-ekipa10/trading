@@ -56,12 +56,12 @@ export async function createHarness(options: HarnessOptions = {}) {
   const core = await createCore(options);
 
   // State a test flips from outside: the key lookup failing (an identity provider out of reach) and the drain delay.
-  const switches: { keyFailure: Error | null; draining: boolean } = { keyFailure: null, draining: false };
+  const switches: { keyFailure: Error | null; draining: boolean; started: boolean } = { keyFailure: null, draining: false, started: true };
   const getKey: JWTVerifyGetKey = (header, token) => (switches.keyFailure ? Promise.reject(switches.keyFailure) : sharedKeys.getKey(header, token));
 
   const publicApp = buildPublicApp({
     logger,
-    health: { ping: () => core.store.ping(), isDraining: () => switches.draining },
+    health: { ping: () => core.store.ping(), isDraining: () => switches.draining, isStarted: () => switches.started },
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
   });
@@ -82,6 +82,10 @@ export async function createHarness(options: HarnessOptions = {}) {
     /** Pretends the process got SIGTERM and is in the drain delay (or is running again). */
     setDraining(value: boolean): void {
       switches.draining = value;
+    },
+    /** Pretends the migrations still run (false) or are done. */
+    setStarted(value: boolean): void {
+      switches.started = value;
     },
     /** Makes the key lookups fail, with a network error or with the error given, or work again (false). */
     failKeys(value: boolean | Error): void {

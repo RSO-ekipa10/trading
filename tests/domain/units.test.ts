@@ -16,6 +16,7 @@ import {
   mulDivFloor,
   otherSide,
   parseCreditAmount,
+  parseCreditAmountText,
   parsePriceMicro,
   parseSide,
   sharesForBudget,
@@ -49,6 +50,13 @@ describe("credits and microcredits", () => {
     }
     expect(isCreditAmount(100, 100)).toBe(true);
     expect(() => parseCreditAmount(200, "amount", 100)).toThrow(refusal("invalid_amount"));
+  });
+
+  it("reads an amount typed as text only when it is plain digits within the bound", () => {
+    expect([parseCreditAmountText("1"), parseCreditAmountText("5000")]).toEqual([1, 5000]);
+    for (const bad of ["abc", "", " 5", "1e3", "0x10", "5.5", "-5", "0", "1000001", "99999999999999999"]) {
+      expect(() => parseCreditAmountText(bad, "--amount"), bad).toThrow(expect.objectContaining({ code: "invalid_amount", field: "--amount" }));
+    }
   });
 
   it("tells micro quantities from other numbers", () => {

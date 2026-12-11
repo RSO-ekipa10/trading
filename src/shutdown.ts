@@ -9,7 +9,13 @@ export type ShutdownSteps = {
   drain: () => void;
   /** Stops accepting connections and lets the requests in flight finish. */
   closeServer: () => Promise<void>;
-  /** Ends the database pool, if there is one; after the server, whose requests in flight still use it. */
+  /** Stops the three consumers: the message in hand is finished and acknowledged, the rest stay on their streams. */
+  stopConsumer: () => Promise<void>;
+  /** Lets the outbox relay finish the batch it is publishing and stops it; after the server, whose requests write the outbox. */
+  stopRelay: () => Promise<void>;
+  /** Flushes and closes the connection to the broker, if there is one; after the relay, which publishes through it. */
+  closeEvents: () => Promise<void>;
+  /** Ends the database pool, if there is one; after the server and the relay, whose work in flight still uses it. */
   closeDatabase: () => Promise<void>;
 };
 
@@ -71,6 +77,9 @@ export function createShutdown(
     try {
       if (delayMs > 0) await pause(delayMs);
       await steps.closeServer();
+      await steps.stopConsumer();
+      await steps.stopRelay();
+      await steps.closeEvents();
       await steps.closeDatabase();
       logger.info({}, "Stopped");
     } catch (error) {

@@ -7,10 +7,17 @@ import type { Logger } from "../src/usecases/ports.js";
 const quietLogger: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined };
 const never = (): Promise<void> => new Promise<void>(() => undefined);
 
-/** Steps that note their name in `order`; `closeServer` can be replaced to make the close fail or hang. */
-function stepsWithLog(closeServer?: () => Promise<void>, closeDatabase?: () => Promise<void>) {
+/** Steps that note their name in `order`; `closeServer` and `closeDatabase` can be replaced to make a close fail or hang. */
+function stepsWithLog(closeServer?: () => Promise<void>, closeDatabase?: () => Promise<void>, stopRelay?: () => Promise<void>) {
   const order: string[] = [];
+  const noting = (name: string) => (): Promise<void> => {
+    order.push(name);
+    return Promise.resolve();
+  };
   const steps: ShutdownSteps = {
+    stopConsumer: noting("stopConsumer"),
+    stopRelay: stopRelay ?? noting("stopRelay"),
+    closeEvents: noting("closeEvents"),
     drain: () => {
       order.push("drain");
     },
@@ -50,7 +57,7 @@ describe("shutdown sequence", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await running;
-    expect(order).toEqual(["drain", "closeServer", "closeDatabase"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents", "closeDatabase"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -58,7 +65,7 @@ describe("shutdown sequence", () => {
     const { order, steps } = stepsWithLog();
     const exit = vi.fn();
     await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGINT");
-    expect(order).toEqual(["drain", "closeServer", "closeDatabase"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents", "closeDatabase"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -67,7 +74,7 @@ describe("shutdown sequence", () => {
     const exit = vi.fn();
     const shutdown = createShutdown(steps, { logger: quietLogger, delayMs: 0, exit });
     await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT"), shutdown("SIGTERM")]);
-    expect(order).toEqual(["drain", "closeServer", "closeDatabase"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents", "closeDatabase"]);
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
@@ -84,7 +91,15 @@ describe("shutdown sequence", () => {
     const { order, steps } = stepsWithLog(undefined, () => Promise.reject(new Error("pool stuck")));
     const exit = vi.fn();
     await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGTERM");
-    expect(order).toEqual(["drain", "closeServer"]);
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer", "stopRelay", "closeEvents"]);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("keeps the broker and the database open when the relay does not stop, since it may be mid-publish", async () => {
+    const { order, steps } = stepsWithLog(undefined, undefined, () => Promise.reject(new Error("relay stuck")));
+    const exit = vi.fn();
+    await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGTERM");
+    expect(order).toEqual(["drain", "closeServer", "stopConsumer"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 

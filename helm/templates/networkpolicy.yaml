@@ -1,0 +1,54 @@
+{{- if .Values.networkPolicy.enabled }}
+# Who may reach which port, and where the Pods may go. A NetworkPolicy filters by port and not by path, which is why the
+# public and the internal API listen on ports of their own.
+#   http      the API gateway, and the smoke test Pod of this release
+#   internal  Pods whose label app.kubernetes.io/name is in networkPolicy.internal.allowedApps; never the gateway
+# Out: PostgreSQL, NATS, the identity provider (it serves the signing keys of the tokens) and DNS. Trading calls no other
+# service, so nothing else is open. The smoke test Pod carries the same selector labels but has to reach the Service, so
+# the policy leaves it out. Sources and destinations are Pods of the release's namespace.
+kind: NetworkPolicy
+apiVersion: networking.k8s.io/v1
+metadata:
+  labels:
+    {{- include "trading.labels" . | nindent 4 }}
+  name: {{ include "trading.fullname" . }}
+spec:
+  policyTypes: [Ingress, Egress]
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }
+    matchLabels:
+      {{- include "trading.selectorLabels" . | nindent 6 }}
+  ingress:
+    - ports:
+        - { port: http, protocol: TCP }
+      from:
+        - namespaceSelector: { matchLabels: {{ toJson .Values.networkPolicy.gatewayNamespaceLabels }} }
+          podSelector: { matchLabels: {{ toJson .Values.networkPolicy.gatewayPodLabels }} }
+        - podSelector:
+            matchLabels: { app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: smoke-test }
+    # Funding (markets), debits (payments), the book and its offers (market-maker). Which of them may call which endpoint
+    # the service decides again from the client id in the token.
+    - ports:
+        - { port: internal, protocol: TCP }
+      from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: {{ toJson .Values.networkPolicy.internal.allowedApps }} }
+  egress:
+    {{- range $target := list "postgres" "nats" "keycloak" }}
+    {{- with get $.Values.networkPolicy.egress $target }}
+    # {{ $target }}
+    - ports:
+        - { port: {{ .port }}, protocol: TCP }
+      to:
+        - podSelector: { matchLabels: {{ toJson .podLabels }} }
+    {{- end }}
+    {{- end }}
+    # DNS
+    - ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+      to:
+        - namespaceSelector: { matchLabels: {{ toJson .Values.networkPolicy.egress.dnsNamespaceLabels }} }
+{{- end }}

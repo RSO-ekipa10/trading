@@ -7,6 +7,8 @@ export interface HealthChecks {
   ping(): Promise<void>;
   /** True from the moment the process got SIGTERM: readiness then answers 503 while requests in flight finish. */
   isDraining(): boolean;
+  /** False while the database is still being migrated; the service listens by then, so the probes can say so. */
+  isStarted(): boolean;
 }
 
 const UP = { status: "up" } as const;
@@ -16,14 +18,22 @@ export function registerHealthRoutes(app: FastifyInstance, checks: HealthChecks)
   // The probes fire every few seconds, so only their warnings and errors are logged.
   const probe = { schema: schemas.health, logLevel: "warn" } as const;
 
-  // The service listens, so it has started.
-  app.get("/health/startup", probe, () => UP);
+  // Listening is not starting: the server is up before the migrations ran, and the probe says 503 until they did, so a
+  // slow database costs attempts of the probe instead of a restart of the Pod.
+  const requireStarted = (): void => {
+    if (!checks.isStarted()) throw new HttpError(503, "starting", "The service is still applying migrations");
+  };
+  app.get("/health/startup", probe, () => {
+    requireStarted();
+    return UP;
+  });
 
   // Ready means the own storage answers; no other service is asked, as an outage elsewhere must not take this pod out.
   // While the process shuts down it is not ready, so the load balancer stops sending requests before the server closes.
   // The ping sits inside try/await, so a ping that throws at once is a 503 as well.
   app.get("/health/ready", probe, async (request) => {
     if (checks.isDraining()) throw new HttpError(503, "shutting_down", "The service is shutting down");
+    requireStarted();
     try {
       await checks.ping();
     } catch (error) {

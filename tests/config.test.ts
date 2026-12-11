@@ -12,10 +12,12 @@ function problemsOf(env: NodeJS.ProcessEnv): string[] {
 }
 
 const DATABASE_URL = "postgres://trading:s3cret@db.example.org:5432/trading";
+const NATS_URL = "nats://nats.example.org:4222";
 
 /** The settings a deployed run must give. */
 const DEPLOYED_ENV = {
   DATABASE_URL,
+  NATS_URL,
   AUTH_JWKS_URL: "https://id.example.org/realms/chance/protocol/openid-connect/certs",
   AUTH_ISSUER: "https://id.example.org/realms/chance",
   AUTH_AUDIENCE: "chance",
@@ -36,6 +38,9 @@ describe("loadConfig", () => {
       runtimeConfigPollMs: 10_000,
       databaseUrl: DATABASE_URL,
       databasePoolMax: 5,
+      natsUrl: NATS_URL,
+      outboxPollMs: 300,
+      streamMaxAgeDays: 30,
       shutdownDelayMs: 5000,
       seedCredits: [],
     });
@@ -43,7 +48,7 @@ describe("loadConfig", () => {
 
   it("runs locally with no wait on shutdown, the internal port next to a local identity provider and its settings assumed", () => {
     const config = loadConfig({ APP_ENV: "local" });
-    expect(config).toMatchObject({ appEnv: "local", isLocal: true, databaseUrl: null, shutdownDelayMs: 0, internalPort: LOCAL_INTERNAL_PORT, tradingRules: DEFAULT_RUNTIME_SETTINGS.tradingRules });
+    expect(config).toMatchObject({ appEnv: "local", isLocal: true, databaseUrl: null, natsUrl: null, shutdownDelayMs: 0, internalPort: LOCAL_INTERNAL_PORT, tradingRules: DEFAULT_RUNTIME_SETTINGS.tradingRules });
     expect(config.auth).toEqual({
       jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
       issuer: "http://localhost:8081/realms/chance",
@@ -54,13 +59,14 @@ describe("loadConfig", () => {
     expect(config.internalAuth.audience).toBe("chance");
   });
 
-  it.each(["AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "DATABASE_URL"])("requires %s outside a local run", (name) => {
+  it.each(["AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "DATABASE_URL", "NATS_URL"])("requires %s outside a local run", (name) => {
     const { [name as keyof typeof DEPLOYED_ENV]: _left, ...rest } = DEPLOYED_ENV;
     const what = {
       AUTH_JWKS_URL: "the JWKS URL of the identity provider",
       AUTH_ISSUER: "the issuer of the tokens",
       AUTH_AUDIENCE: "the audience of the tokens",
       DATABASE_URL: "the connection string of the service's PostgreSQL database",
+      NATS_URL: "the NATS server",
     }[name];
     expect(problemsOf(rest)).toEqual([`${name} is required (${what}); only APP_ENV=local may leave it out`]);
   });
@@ -78,6 +84,8 @@ describe("loadConfig", () => {
       RUNTIME_CONFIG_FILE: "/etc/trading/runtime/runtime.env",
       RUNTIME_CONFIG_POLL_MS: "2000",
       DATABASE_POOL_MAX: "12",
+      OUTBOX_POLL_MS: "1000",
+      STREAM_MAX_AGE_DAYS: "7",
       SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS),
       AUTH_ROLES_CLAIM: "roles",
       AUTH_TENANT_CLAIM: "orgs",
@@ -100,6 +108,9 @@ describe("loadConfig", () => {
       runtimeConfigPollMs: 2000,
       databaseUrl: DATABASE_URL,
       databasePoolMax: 12,
+      natsUrl: NATS_URL,
+      outboxPollMs: 1000,
+      streamMaxAgeDays: 7,
       shutdownDelayMs: MAX_SHUTDOWN_DELAY_MS,
       seedCredits: [],
     });
@@ -123,6 +134,23 @@ describe("loadConfig", () => {
   it("takes a postgresql:// URL, also in a local run", () => {
     expect(loadConfig({ ...DEPLOYED_ENV, DATABASE_URL: "postgresql://u:p@db/trading" }).databaseUrl).toBe("postgresql://u:p@db/trading");
     expect(loadConfig({ APP_ENV: "local", DATABASE_URL }).databaseUrl).toBe(DATABASE_URL);
+  });
+
+  it.each(["not a url", "http://nats.example.org:4222", "mysql://root@db/trading"])("refuses NATS_URL=%s", (value) => {
+    expect(problemsOf({ ...DEPLOYED_ENV, NATS_URL: value })).toEqual(["NATS_URL must be a URL starting with nats:// or tls://"]);
+  });
+
+  it("takes a tls:// URL, and a local run may name a broker too", () => {
+    expect(loadConfig({ ...DEPLOYED_ENV, NATS_URL: "tls://nats.example.org:4222" }).natsUrl).toBe("tls://nats.example.org:4222");
+    expect(loadConfig({ APP_ENV: "local", NATS_URL }).natsUrl).toBe(NATS_URL);
+  });
+
+  it("reads STREAM_MAX_AGE_DAYS from 1 to 365 days and defaults to 30", () => {
+    expect(loadConfig(DEPLOYED_ENV).streamMaxAgeDays).toBe(30);
+    expect(loadConfig({ ...DEPLOYED_ENV, STREAM_MAX_AGE_DAYS: "365" }).streamMaxAgeDays).toBe(365);
+    for (const value of ["0", "366", "a month", "1.5"]) {
+      expect(problemsOf({ ...DEPLOYED_ENV, STREAM_MAX_AGE_DAYS: value }), value).toEqual(["STREAM_MAX_AGE_DAYS must be an integer from 1 to 365"]);
+    }
   });
 
   it("ignores blank values", () => {
@@ -157,6 +185,7 @@ describe("loadConfig", () => {
     ["MAX_OFFERS_PER_SIDE", ["0", "51", "ten"], "an integer from 1 to 50"],
     ["RUNTIME_CONFIG_POLL_MS", ["999", "3600001", "soon"], "an integer from 1000 to 3600000"],
     ["DATABASE_POOL_MAX", ["0", "51", "many"], "an integer from 1 to 50"],
+    ["OUTBOX_POLL_MS", ["49", "60001", "often"], "an integer from 50 to 60000"],
   ])("bounds %s", (name, bad, rule) => {
     for (const value of bad) expect(problemsOf({ ...DEPLOYED_ENV, [name]: value }), value).toEqual([`${name} must be ${rule}`]);
   });

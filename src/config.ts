@@ -1,3 +1,4 @@
+import { STREAM_AGE_DAYS } from "./adapters/retention.js";
 import { MAX_OFFERS_PER_SIDE_LIMIT } from "./domain/order-book.js";
 import { CREDIT_AMOUNT_MAX } from "./domain/units.js";
 import type { TradingRules } from "./usecases/ports.js";
@@ -75,6 +76,15 @@ export interface Config {
   databaseUrl: string | null;
   /** Most connections the pool opens. */
   databasePoolMax: number;
+  /** The NATS server; null runs without a broker (local runs only): events are logged and the internal port takes the consumed ones. */
+  natsUrl: string | null;
+  /** Wait between polls of the outbox while it is empty. */
+  outboxPollMs: number;
+  /**
+   * How long the TRADING stream keeps a message, 1 to 365 days. main.ts turns it into the one number the publisher
+   * (the stream's max age) and the relay (its purges) share.
+   */
+  streamMaxAgeDays: number;
   /** Drain time after SIGTERM, see src/shutdown.ts. */
   shutdownDelayMs: number;
   /** Local runs only; empty everywhere else. */
@@ -167,6 +177,14 @@ class Settings {
     if (value === undefined) return null;
     if (URL.canParse(value) && ["postgres:", "postgresql:"].includes(new URL(value).protocol)) return value;
     this.problems.push(`${name} must be a URL starting with postgres:// or postgresql://`);
+    return null;
+  }
+
+  /** `value` when it is a nats:// or tls:// URL; null, with a problem, otherwise. Undefined passes as null. */
+  natsUrl(name: string, value: string | undefined): string | null {
+    if (value === undefined) return null;
+    if (URL.canParse(value) && ["nats:", "tls:"].includes(new URL(value).protocol)) return value;
+    this.problems.push(`${name} must be a URL starting with nats:// or tls://`);
     return null;
   }
 }
@@ -277,6 +295,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const databaseUrl = settings.postgresUrl("DATABASE_URL", rawDatabaseUrl);
   const databasePoolMax = settings.integer("DATABASE_POOL_MAX", 5, 1, 50);
 
+  const rawNatsUrl = settings.string("NATS_URL");
+  if (rawNatsUrl === undefined && !isLocal) problems.push("NATS_URL is required (the NATS server); only APP_ENV=local may leave it out");
+  const natsUrl = settings.natsUrl("NATS_URL", rawNatsUrl);
+  const outboxPollMs = settings.integer("OUTBOX_POLL_MS", 300, 50, 60_000);
+  const streamMaxAgeDays = settings.integer("STREAM_MAX_AGE_DAYS", STREAM_AGE_DAYS.default, STREAM_AGE_DAYS.min, STREAM_AGE_DAYS.max);
+
   const seedCredits = parseSeedCredits(settings.string("SEED_CREDITS"), problems);
   if (seedCredits.length > 0 && !isLocal) problems.push("SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data");
 
@@ -298,6 +322,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     runtimeConfigPollMs,
     databaseUrl,
     databasePoolMax,
+    natsUrl,
+    outboxPollMs,
+    streamMaxAgeDays,
     shutdownDelayMs,
     seedCredits: isLocal ? seedCredits : [],
   };

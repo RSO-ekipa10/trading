@@ -58,7 +58,10 @@ export type OutboxRow = OutboxMessage & {
 
 export interface OutboxRepository {
   add(message: OutboxMessage): Promise<void>;
-  /** The oldest unpublished rows, held by this transaction so that one publisher works at a time. */
+  /**
+   * The oldest unpublished rows in the order they were written. Takes no lock: call it from `Store.withRelayLock`, which
+   * keeps a second relay away from the same rows.
+   */
   claimBatch(max: number): Promise<OutboxRow[]>;
   markPublished(id: string, when: Date): Promise<void>;
   markFailed(id: string, reason: string): Promise<void>;
@@ -77,6 +80,37 @@ export interface InboxRepository {
   /** True when the event is new to the consumer, false when it was processed before. */
   record(entry: InboxEntry): Promise<boolean>;
   purge(before: Date): Promise<number>;
+}
+
+/**
+ * A consumed event that failed PARK_AFTER_DELIVERIES deliveries in a row (shared.parked_events). The consumer stores it
+ * and acknowledges the message, so one failing event does not hold back the rest of its stream; `npm run parked` lists
+ * the rows and runs them again through the same handler.
+ */
+export type ParkedEvent = {
+  /** "tenant-created", "market-events" or "payment-events". */
+  consumer: string;
+  /** The stream sequence of the message: unique per stream, known even when the body is not JSON. */
+  streamSequence: number;
+  subject: string;
+  /** The raw body as UTF-8 text. */
+  payload: string;
+  /** The last error, never a token. */
+  reason: string;
+  deliveries: number;
+  parkedAt: Date;
+};
+
+export interface ParkedEventRepository {
+  /**
+   * Stores the event, or updates reason, deliveries and time when the same message is parked again. A different message
+   * under the same consumer and sequence (a stream made anew restarts its sequences) is refused with an error, so an
+   * event nobody has handled is never overwritten.
+   */
+  park(event: ParkedEvent): Promise<void>;
+  /** Oldest first; `consumer` null lists all of them. */
+  list(consumer: string | null, limit: number): Promise<ParkedEvent[]>;
+  remove(consumer: string, streamSequence: number): Promise<void>;
 }
 
 export interface TenantRegistry {
@@ -109,6 +143,7 @@ export interface SharedRepositories {
   tenants: TenantRegistry;
   inbox: InboxRepository;
   outbox: OutboxRepository;
+  parkedEvents: ParkedEventRepository;
   marketDirectory: MarketDirectory;
   withdrawalDirectory: WithdrawalDirectory;
 }
@@ -283,7 +318,18 @@ export interface Store {
    * we trust, never from a user's token.
    */
   ensureTenant(tenantId: string, when: Date): Promise<TenantStore>;
+  /**
+   * Runs `work` on the outbox while this instance holds the relay lock, with no transaction open, so a slow broker holds
+   * nothing in the database. One instance publishes at a time, which keeps the events of a tenant in order across the
+   * replicas of a rolling update. Resolves to null, without running `work`, while another instance holds the lock.
+   */
+  withRelayLock<T>(work: (outbox: OutboxRepository) => Promise<T>): Promise<T | null>;
   ping(): Promise<void>;
+}
+
+/** Publishes one event to the broker; the outbox relay calls it. */
+export interface EventPublisher {
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
 }
 
 /** What a use case is built from. */

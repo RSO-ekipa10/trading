@@ -200,7 +200,8 @@ paths:
         - Health
       operationId: healthStartup
       summary: Startup probe
-      description: Succeeds when the service is listening on both of its ports.
+      description: |
+        Succeeds once the database migrations have run. The service listens before that, and answers 503 until then.
       security: []
       responses:
         '200':
@@ -209,6 +210,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+        '503':
+          description: The migrations are still running (`starting`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /health/ready:
     get:
       tags:
@@ -216,8 +223,8 @@ paths:
       operationId: healthReady
       summary: Readiness probe
       description: |
-        Checks the service's own database and nothing else. From the moment the process receives SIGTERM until it
-        exits, it answers 503.
+        Checks the service's own database and nothing else. While the migrations run, and from the moment the process
+        receives SIGTERM until it exits, it answers 503.
       security: []
       responses:
         '200':
@@ -227,7 +234,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Health'
         '503':
-          description: The database does not respond (`not_ready`) or the service is shutting down (`shutting_down`).
+          description: The migrations are still running (`starting`), the database does not respond (`not_ready`) or the service is shutting down (`shutting_down`).
           content:
             application/problem+json:
               schema:

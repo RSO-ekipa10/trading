@@ -18,6 +18,16 @@ export const TENANT_CREATED_CONSUMER = "tenant-created";
 export const MARKET_EVENTS_CONSUMER = "market-events";
 export const PAYMENT_EVENTS_CONSUMER = "payment-events";
 
+/**
+ * A consumed event that fails this many deliveries in a row is parked and acknowledged. 20 deliveries at 5 s apart ride
+ * out a lost race or a restarting Pod, and are shorter than an outage of the database, during which parking fails too and
+ * the event stays on the broker (max_deliver is unlimited, the broker never drops it).
+ */
+export const PARK_AFTER_DELIVERIES = 20;
+
+/** How many unacknowledged messages one consumer holds; the version guards (DM-04) make market events order-free. */
+export const CONSUMER_MAX_ACK_PENDING = 10;
+
 /** Idempotency scope of market funding; the key is the market id. */
 export const FUNDING_SCOPE = "funding";
 
@@ -25,7 +35,10 @@ export const FUNDING_SCOPE = "funding";
 export const DEBIT_SCOPE = "debit";
 
 /** An order key belongs to its user, so two users may pick the same one. */
-const ORDER_SCOPE_PREFIX = "order:";
+export const ORDER_SCOPE_PREFIX = "order:";
+
+/** How long the key of an order is kept; funding and debit keys are business keys and stay for good. */
+export const ORDER_KEY_RETENTION_MS = 7 * 24 * 3_600_000;
 
 export const orderScope = (userId: string): string => ORDER_SCOPE_PREFIX + userId;
 

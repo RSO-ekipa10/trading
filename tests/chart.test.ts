@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { MIGRATION_ATTEMPTS, MIGRATION_PAUSE_MS } from "../src/migration-retry.js";
 
 // helm lint and kubeconform accept a chart without the digest, so only these tests notice it being dropped.
 function chartFile(relativePath: string): string {
@@ -38,7 +39,7 @@ describe("image digest in the chart", () => {
 describe("runtime settings in the chart", () => {
   const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
     properties: {
-      env: { properties: Record<"RUNTIME_CONFIG_POLL_MS" | "DATABASE_POOL_MAX", { pattern: string }> };
+      env: { properties: Record<"RUNTIME_CONFIG_POLL_MS" | "DATABASE_POOL_MAX" | "OUTBOX_POLL_MS" | "STREAM_MAX_AGE_DAYS" | "NATS_URL", { pattern: string }> };
       runtime: { properties: Record<"ORDER_AMOUNT_MAX" | "MAX_OFFERS_PER_SIDE", { pattern: string }> };
     };
   };
@@ -48,6 +49,9 @@ describe("runtime settings in the chart", () => {
   it.each([
     ["RUNTIME_CONFIG_POLL_MS", schema.properties.env.properties.RUNTIME_CONFIG_POLL_MS.pattern, ["1000", "9999", "10000", "999999", "1000000", "3599999", "3600000"], ["999", "3600001", "0", "01000", "1e3"]],
     ["DATABASE_POOL_MAX", schema.properties.env.properties.DATABASE_POOL_MAX.pattern, ["1", "5", "9", "10", "49", "50"], ["0", "51", "100", "05", "-1"]],
+    ["OUTBOX_POLL_MS", schema.properties.env.properties.OUTBOX_POLL_MS.pattern, ["50", "99", "100", "9999", "10000", "59999", "60000"], ["49", "60001", "0", "050", "1e3"]],
+    ["STREAM_MAX_AGE_DAYS", schema.properties.env.properties.STREAM_MAX_AGE_DAYS.pattern, ["1", "9", "30", "99", "100", "299", "300", "359", "360", "365"], ["0", "366", "400", "01", "-1"]],
+    ["NATS_URL", schema.properties.env.properties.NATS_URL.pattern, ["nats://nats:4222", "tls://nats.example.org:4222"], ["http://nats:4222", "nats://", "nats://a b", "nats"]],
     ["ORDER_AMOUNT_MAX", schema.properties.runtime.properties.ORDER_AMOUNT_MAX.pattern, ["1", "99999", "100000", "1000000"], ["0", "1000001", "010", "-1"]],
     ["MAX_OFFERS_PER_SIDE", schema.properties.runtime.properties.MAX_OFFERS_PER_SIDE.pattern, ["1", "9", "10", "49", "50"], ["0", "51", "100", "05"]],
   ])("bounds %s like the service does", (_name, pattern, inside, outside) => {
@@ -69,5 +73,61 @@ describe("runtime settings in the chart", () => {
     expect(deployment).not.toMatch(/subPath:/);
     expect(deployment).toContain('"/configmap.yaml") . | sha256sum');
     expect(deployment).not.toContain("runtime-configmap.yaml");
+  });
+});
+
+describe("the startup probe", () => {
+  const CONNECT_TIMEOUT_MS = 3000;
+
+  it("outlasts the attempts to migrate a database that is slow to come up, or the Pod is restarted in the middle of them", () => {
+    const values = chartFile("helm/values.yaml");
+    const startup = /^ {2}startup:\r?\n(?: {4}.*\r?\n)+/m.exec(values)?.[0] ?? "";
+    const threshold = Number(/failureThreshold: (\d+)/.exec(startup)?.[1]);
+    const period = Number(/periodSeconds: (\d+)/.exec(startup)?.[1]);
+    const worstCaseMs = MIGRATION_ATTEMPTS * (CONNECT_TIMEOUT_MS + MIGRATION_PAUSE_MS);
+    expect(threshold * period * 1000).toBeGreaterThan(worstCaseMs);
+  });
+});
+
+describe("the NetworkPolicy", () => {
+  const policy = chartFile("helm/templates/networkpolicy.yaml").replace(/\r\n/g, "\n");
+  const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
+    required: string[];
+    properties: { networkPolicy: { required: string[]; additionalProperties: boolean; properties: { internal: { properties: { allowedApps: { items: { pattern: string } } } } } } };
+  };
+
+  it("is rendered only when networkPolicy.enabled is set, and that is off by default", () => {
+    expect(policy.startsWith("{{- if .Values.networkPolicy.enabled }}")).toBe(true);
+    expect(policy.trimEnd().endsWith("{{- end }}")).toBe(true);
+    expect(chartFile("helm/values.yaml")).toMatch(/^networkPolicy:\r?\n {2}enabled: false$/m);
+  });
+
+  it("admits the gateway and the smoke test to the public port, and the listed apps, not the gateway, to the internal one", () => {
+    const [publicRule = "", internalRule = ""] = policy.split("  ingress:\n")[1]?.split("  egress:\n")[0]?.split("    # Funding") ?? [];
+    expect(publicRule).toContain("{ port: http, protocol: TCP }");
+    expect(publicRule).toContain("gatewayNamespaceLabels");
+    expect(publicRule).toContain("app.kubernetes.io/component: smoke-test");
+    expect(internalRule).toContain("{ port: internal, protocol: TCP }");
+    expect(internalRule).toContain(".Values.networkPolicy.internal.allowedApps");
+    expect(internalRule).not.toContain("gateway");
+  });
+
+  it("opens egress to PostgreSQL, NATS, the identity provider and DNS only, and leaves the smoke test Pod out", () => {
+    expect(policy).toContain('range $target := list "postgres" "nats" "keycloak"');
+    expect(policy).toContain("{ port: 53, protocol: UDP }");
+    expect(policy).toContain("{ key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }");
+    expect(policy).toContain("policyTypes: [Ingress, Egress]");
+  });
+
+  it("is part of the values schema, which asks for every part of it and refuses unknown ones", () => {
+    expect(schema.required).toContain("networkPolicy");
+    expect(schema.properties.networkPolicy.required).toEqual(["enabled", "gatewayNamespaceLabels", "gatewayPodLabels", "internal", "egress"]);
+    expect(schema.properties.networkPolicy.additionalProperties).toBe(false);
+  });
+
+  it("takes label values as the Kubernetes name of an app, not free text", () => {
+    const pattern = new RegExp(schema.properties.networkPolicy.properties.internal.properties.allowedApps.items.pattern);
+    for (const value of ["markets", "market-maker", "a", "app.v1_x"]) expect(pattern.test(value), value).toBe(true);
+    for (const value of ["", "-markets", "markets-", "a b", "a/b"]) expect(pattern.test(value), value).toBe(false);
   });
 });

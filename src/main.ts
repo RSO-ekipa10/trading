@@ -1,14 +1,22 @@
 import { createRemoteJWKSet } from "jose";
 import type { JWTVerifyGetKey } from "jose";
-import type pg from "pg";
+import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
+import type { ConsumerSpec } from "./adapters/nats/jetstream-consumer.js";
+import { handleMarketMessage, handlePaymentMessage, handleTenantCreatedMessage } from "./adapters/nats/message-handlers.js";
+import type { HandleResult } from "./adapters/nats/message-handlers.js";
+import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
+import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
+import { migrateWhenReachable } from "./migration-retry.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { FundMarket } from "./usecases/fund-market.js";
@@ -18,12 +26,13 @@ import { GetQuote } from "./usecases/get-quote.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import { PlaceOrder } from "./usecases/place-order.js";
-import type { Logger, Store } from "./usecases/ports.js";
+import type { EventPublisher, Logger, ParkedEvent, Store } from "./usecases/ports.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
 import { RecordMarketEvent } from "./usecases/record-market-event.js";
 import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
 import { ReplaceBotOrders } from "./usecases/replace-bot-orders.js";
 import { requestHash } from "./usecases/support.js";
+import type { ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "./usecases/use-cases.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
 import type { AuthOptions } from "./web/auth.js";
@@ -32,10 +41,6 @@ import type { ServiceAuthOptions } from "./web/service-auth.js";
 // Composition root: the only place that knows the concrete store, clock and web applications.
 
 const JWKS_TIMEOUT_MS = 3000;
-
-/** A database that is still starting when the Pod does gets this many tries, three seconds apart. */
-const MIGRATION_ATTEMPTS = 10;
-const MIGRATION_RETRY_MS = 3000;
 
 /** The configuration, or the process ends with the list of problems. */
 function readConfigOrExit(): Config {
@@ -86,23 +91,21 @@ function watchRuntimeFile(config: Config, rules: RuntimeSettingsHolder, logger: 
   });
 }
 
-/** The pool of the configured database, migrated; null when none is configured (a local run, which keeps everything in memory). */
-async function connectDatabase(config: Config, logger: Logger): Promise<pg.Pool | null> {
-  if (config.databaseUrl === null) return null;
-  const pool = createPool(config.databaseUrl, config.databasePoolMax, logger);
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await runMigrations(pool, logger);
-      return pool;
-    } catch (error) {
-      if (attempt >= MIGRATION_ATTEMPTS) {
-        await pool.end().catch(() => undefined);
-        throw error;
-      }
-      logger.warn({ attempt, err: error }, "The database is not ready for migrations, trying again");
-      await new Promise((resolve) => setTimeout(resolve, MIGRATION_RETRY_MS));
-    }
-  }
+/** The three durable consumers of the other services' streams; none without a broker. */
+function natsConsumers(
+  url: string | null,
+  store: Store,
+  useCases: { provisionTenant: ProvisionTenantUseCase; recordMarketEvent: RecordMarketEventUseCase; recordPaymentEvent: RecordPaymentEventUseCase },
+  logger: Logger,
+): JetStreamConsumer[] {
+  if (url === null) return [];
+  const park = (event: ParkedEvent): Promise<void> => store.repositories.parkedEvents.park(event);
+  const consumer = (spec: ConsumerSpec, handle: (data: Uint8Array) => Promise<HandleResult>): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
+  return [
+    consumer(TENANTS_CONSUMER, (data) => handleTenantCreatedMessage(data, useCases.provisionTenant, logger)),
+    consumer(MARKETS_CONSUMER, (data) => handleMarketMessage(data, useCases.recordMarketEvent, logger)),
+    consumer(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger)),
+  ];
 }
 
 /** Test credits are seed data of a local run. Each entry is granted once, because its grant id comes from its content. */
@@ -124,8 +127,8 @@ async function main(): Promise<void> {
   const runtimeConfig = watchRuntimeFile(config, rules, logger);
 
   // loadConfig lets only a local run go without a database. Nothing delivers TenantCreated to such a run, so its memory
-  // store registers a tenant on first use.
-  const pool = await connectDatabase(config, logger);
+  // store registers a tenant on first use. The pool connects lazily: nothing touches the database before the migrations.
+  const pool = config.databaseUrl === null ? null : createPool(config.databaseUrl, config.databasePoolMax, logger);
   let store: Store;
   if (pool === null) {
     logger.warn({}, "DATABASE_URL is not set: keeping all data in memory");
@@ -135,22 +138,39 @@ async function main(): Promise<void> {
   }
   const deps = { store, clock: systemClock, ids: randomIds, logger };
 
+  // One max age for the stream and for the relay's purge of published rows, so the two always agree.
+  const streamMaxAge = streamMaxAgeMs(config.streamMaxAgeDays);
+  let publisher: EventPublisher;
+  let nats: NatsEventPublisher | null = null;
+  if (config.natsUrl === null) {
+    logger.warn({}, "NATS_URL is not set: events are only logged");
+    publisher = new MemoryEventPublisher(logger);
+  } else {
+    nats = new NatsEventPublisher(config.natsUrl, logger, streamMaxAge);
+    publisher = nats;
+    // A broker that is down at startup must not keep the service from serving; the events wait in the outbox.
+    nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS is not reachable yet; events wait in the outbox"));
+  }
+
   // Set by the first SIGTERM; the readiness probe reports it.
   let draining = false;
+  // The public port listens before the migrations run, so the probes can answer 503 meanwhile.
+  let started = false;
 
   // Both ports trust the same issuer and keys, so they share one key set and its cache.
   const getKey = createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS });
 
   const publicApp = buildPublicApp({
     logger,
-    health: { ping: () => store.ping(), isDraining: () => draining },
+    health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started },
     useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
     auth: publicAuthOptions(config, getKey),
   });
   // Without a broker nothing consumes the events of the other services, so a local run takes them on the internal port.
-  const local = config.isLocal
-    ? { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps) }
-    : null;
+  const events = { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps) };
+  const local = config.isLocal && nats === null ? events : null;
+  const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, streamMaxAgeMs: streamMaxAge });
+  const consumers = natsConsumers(config.natsUrl, store, events, logger);
   const internalApp = buildInternalApp({
     logger,
     local,
@@ -164,13 +184,18 @@ async function main(): Promise<void> {
     auth: internalAuthOptions(config, getKey),
   });
 
-  await grantSeedCredits(config, store, new GrantCredits(deps), logger);
-
   // The first read comes before the first request, so the startup rules are the file's.
   await runtimeConfig?.start();
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
+  logger.info({ port: config.port }, "Listening");
+  // Callers of the internal port retry, and none of their requests can be served before the schema is there.
+  if (pool !== null) await migrateWhenReachable({ migrate: () => runMigrations(pool, logger), logger });
+  await grantSeedCredits(config, store, new GrantCredits(deps), logger);
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
-  logger.info({ port: config.port, internalPort: config.internalPort }, "Listening");
+  logger.info({ internalPort: config.internalPort }, "Listening on the internal port");
+  started = true;
+  relay.start();
+  for (const consumer of consumers) consumer.start();
 
   const shutdown = createShutdown(
     {
@@ -181,16 +206,24 @@ async function main(): Promise<void> {
         await Promise.all([publicApp.close(), internalApp.close()]);
         await runtimeConfig?.stop();
       },
+      stopConsumer: async () => {
+        await Promise.all(consumers.map((consumer) => consumer.stop()));
+      },
+      stopRelay: () => relay.stop(),
+      closeEvents: async () => {
+        await nats?.close();
+      },
       closeDatabase: async () => {
         await pool?.end();
       },
     },
-    { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
+    { exit: (code) => process.exit(code), delayMs: config.shutdownDelayMs, logger },
   );
   registerShutdownSignals(shutdown);
 }
 
 main().catch((error: unknown) => {
-  console.error("trading failed to start:", error instanceof Error ? error.message : error);
+  const reason = error instanceof Error ? error.message : String(error);
+  console.error(`trading failed to start: ${reason}`);
   process.exit(1);
 });
