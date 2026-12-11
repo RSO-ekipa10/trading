@@ -268,6 +268,11 @@ npm run typecheck
 npm test             # npm test -- --coverage for the coverage report (80 % threshold)
 ```
 
+`npm test` runs the unit tests of every layer, the web tests of both ports (real signed tokens, answers checked against
+the OpenAPI files) and the contract tests: every documented status is provoked and validated, the published events are
+validated against the AsyncAPI file, and the funding and debit calls are checked against the copies of markets' and
+payments' contracts in [`contracts/external`](contracts/external).
+
 ## Layout
 
 | Path | Holds | May import |
