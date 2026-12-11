@@ -329,6 +329,26 @@ describe("the problem of a refused PUT bot-orders", () => {
   });
 });
 
+describe("the offer limit of the bot book", () => {
+  it("is an integer from 1 to 50 that the contract requires, in GET bot-book and in the book PUT bot-orders answers", async () => {
+    const read = await internal(h, "GET", bookUrl(MARKET_1), "market-maker");
+    const book = read.body as Record<string, unknown>;
+    expect(book["maxOffersPerSide"]).toBe(h.core.rules.rules.maxOffersPerSide);
+    expect(responseErrorsIn(internalOpenapi, BOT_BOOK, "GET", 200, book)).toEqual([]);
+
+    const { maxOffersPerSide: _left, ...without } = book;
+    expect(responseErrorsIn(internalOpenapi, BOT_BOOK, "GET", 200, without)).not.toEqual([]);
+    for (const outside of [0, 51, 2.5, "10"]) {
+      expect(responseErrorsIn(internalOpenapi, BOT_BOOK, "GET", 200, { ...book, maxOffersPerSide: outside }), String(outside)).not.toEqual([]);
+    }
+
+    const replaced = await putBook(h, MARKET_1, book["tradeSequence"] as number, DEFAULT_OFFERS);
+    expect(replaced.status).toBe(200);
+    expect(replaced.body?.["maxOffersPerSide"]).toBe(h.core.rules.rules.maxOffersPerSide);
+    expect(responseErrorsIn(internalOpenapi, BOT_ORDERS, "PUT", 200, replaced.body)).toEqual([]);
+  });
+});
+
 describe("the request bodies of the contracts", () => {
   it("are accepted when the contract accepts them and refused with 400 when it does not: one schema, two checks", async () => {
     const own = await createHarness();

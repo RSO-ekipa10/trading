@@ -328,6 +328,8 @@ export type BotBook = {
    * as it was, so after a trade it is behind `tradeSequence`.
    */
   offersPricedOnSequence: number | null;
+  /** The offers per side trading accepts now (`MAX_OFFERS_PER_SIDE`); a replacement with more is refused. */
+  maxOffersPerSide: number;
 };
 
 /** The tenant comes from the market directory. Errors: ValidationFailed, NotFound. */

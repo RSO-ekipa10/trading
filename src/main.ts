@@ -178,7 +178,7 @@ async function main(): Promise<void> {
       fundMarket: new FundMarket(deps),
       debitWithdrawal: new DebitWithdrawal(deps),
       listOpenMarkets: new ListOpenMarkets(deps),
-      getBotBook: new GetBotBook(deps),
+      getBotBook: new GetBotBook({ ...deps, rules }),
       replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
     },
     auth: internalAuthOptions(config, getKey),

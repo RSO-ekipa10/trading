@@ -45,12 +45,14 @@ export class ReplaceBotOrders implements ReplaceBotOrdersUseCase {
     if (input.basedOnSequence !== market.tradeSequence) throw new StaleSequence(market.tradeSequence);
     guardDomain(() => assertOffersAccepted(market, now));
 
-    const offers = guardDomain(() => parseOffers(input.offers, this.deps.rules.current().maxOffersPerSide));
+    // One reading for the check and for the book that goes back, so the two cannot differ.
+    const { maxOffersPerSide } = this.deps.rules.current();
+    const offers = guardDomain(() => parseOffers(input.offers, maxOffersPerSide));
     const bot = await accounts.load(botStreamId(marketId), { lock: true, marketIds: [marketId] });
     if (bot === null) throw new MarketNotOpen("The market has no bot account yet");
     guardDomain(() => assertOffersBacked(offers, bot));
 
     await botOrders.replace(marketId, offers, offers.length === 0 ? null : market.tradeSequence, now);
-    return botBookOf(tenantId, market, bot, await botOrders.get(marketId));
+    return botBookOf(tenantId, market, bot, await botOrders.get(marketId), maxOffersPerSide);
   }
 }

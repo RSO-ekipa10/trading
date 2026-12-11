@@ -139,7 +139,7 @@ keys cannot be fetched.
 | `POST /v1/internal/market-funding` | `markets` | `201` funded, `200` for a repeat, `409 insufficient_credits` or `market_closed`, `422` for a market funded before with other values, `400` |
 | `POST /v1/internal/debits` | `payments` | `200` debited, `409 insufficient_credits`, `422` for a withdrawal id used with other values or for another tenant, `400` |
 | `GET /v1/internal/markets?status=open&limit=&cursor=` | `market-maker` | The open markets of every tenant, by tenant id and then market id; cursor paging, 100 by default and at most 500 |
-| `GET /v1/internal/markets/{marketId}/bot-book` | `market-maker` | The bot account's holdings, its resting offers, `tradeSequence` and `offersPricedOnSequence` |
+| `GET /v1/internal/markets/{marketId}/bot-book` | `market-maker` | The bot account's holdings, its resting offers, `tradeSequence`, `offersPricedOnSequence` and `maxOffersPerSide` (the `MAX_OFFERS_PER_SIDE` in force, so the bot quotes no more levels than trading accepts) |
 | `PUT /v1/internal/markets/{marketId}/bot-orders` | `market-maker` | Replaces the bot's offers, `{basedOnSequence, offers}`. `409 stale_sequence` after a trade (read the book again), `409 market_not_open` (stop quoting), `409 insufficient_holdings`, `400` for an invalid book or `crossed_offers` |
 
 A funding takes `amount` credits from the creator and turns them into pairs held by the market's bot account. The

@@ -264,8 +264,8 @@ paths:
         (otherwise `409 insufficient_holdings`). An empty list cancels every offer.
 
         These cases are `400`: a price outside 0.01 to 0.99 or off the grid, a price repeated on one side, more than
-        `MAX_OFFERS_PER_SIDE` offers on a side, or a cheapest YES plus cheapest NO that costs less than 1 credit
-        (`crossed_offers`).
+        `MAX_OFFERS_PER_SIDE` offers on a side (the book's `maxOffersPerSide`), or a cheapest YES plus cheapest NO that
+        costs less than 1 credit (`crossed_offers`).
       parameters:
         - $ref: '#/components/parameters/MarketId'
       requestBody:
@@ -530,6 +530,7 @@ components:
         - offers
         - tradeSequence
         - offersPricedOnSequence
+        - maxOffersPerSide
       properties:
         market:
           $ref: '#/components/schemas/BotMarket'
@@ -566,6 +567,14 @@ components:
             The trade sequence at which the resting offers were priced, or null when there are no offers. For
             information only. A fill leaves it unchanged, so after a trade it falls behind `tradeSequence`, and a PUT
             that sends it back is answered with `409 stale_sequence`.
+        maxOffersPerSide:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: |
+            The most offers on one side that trading accepts at the moment: its runtime setting `MAX_OFFERS_PER_SIDE`,
+            which can change without a restart. Quote no more levels per side than this; a PUT bot-orders with more is
+            answered with `400`.
     ReplaceBotOrdersRequest:
       type: object
       additionalProperties: false

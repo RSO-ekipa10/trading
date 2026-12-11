@@ -61,6 +61,7 @@ const botBook = shape({
   offers: { type: "array", items: shape({ side, priceMicro: whole, sharesMicro: whole }) },
   tradeSequence: whole,
   offersPricedOnSequence: nullableWhole,
+  maxOffersPerSide: whole,
 });
 
 const fill = shape({ priceMicro: whole, sharesMicro: whole, costMicro: whole });
