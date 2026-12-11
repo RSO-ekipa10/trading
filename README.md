@@ -300,12 +300,22 @@ only would add the rest (DM-07).
 npm run lint         # ESLint, including the layer rules below
 npm run typecheck
 npm test             # npm test -- --coverage for the coverage report (80 % threshold)
+npm run test:integration   # needs Docker: a real PostgreSQL 18 per test file
 ```
 
 `npm test` runs the unit tests of every layer, the web tests of both ports (real signed tokens, answers checked against
 the OpenAPI files) and the contract tests: every documented status is provoked and validated, the published events are
 validated against the AsyncAPI file, and the funding and debit calls are checked against the copies of markets' and
-payments' contracts in [`contracts/external`](contracts/external).
+payments' contracts in [`contracts/external`](contracts/external). The PostgreSQL adapter is left out of the coverage
+threshold, because only a database can run it.
+
+`npm run test:integration` starts PostgreSQL 18 with Testcontainers and is not part of `npm test`. It covers the
+migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
+provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
+transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
+market's events, settlement racing orders, a replay racing appends, repeated money events and the market maker's
+replacement racing orders. After each race the tests check that no balance or holding is negative, that the credits are
+conserved, that the replay finds every projection equal and that the database reported no deadlock.
 
 ## Layout
 
@@ -328,6 +338,9 @@ The lint fails when an inner layer imports an outer one.
 Pull requests run the organization's shared pipeline: workflow lint, lint, type check, tests with coverage, chart checks
 and an image build. A merge to `main` also pushes the image to Docker Hub; the deploy is switched off in the workflow (`deploy: false`). The workflow is
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
+
+The integration tests run in their own workflow, [`.github/workflows/integration.yml`](.github/workflows/integration.yml),
+on every pull request and push to `main`.
 
 The image holds `dist/`, the `migrations` the service applies at start and the production dependencies, exposes ports 8080 and 8081, and runs as a non-root user on a read-only
 file system. `docker build -t trading .` builds it.
