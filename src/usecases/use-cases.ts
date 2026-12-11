@@ -3,7 +3,7 @@ import type { Fill } from "../domain/ledger.js";
 import type { MarketStatus } from "../domain/market-state.js";
 import type { Offer } from "../domain/order-book.js";
 import type { TenantCreatedNotice } from "../domain/tenant.js";
-import type { Side } from "../domain/units.js";
+import type { Outcome, Side } from "../domain/units.js";
 import type { Actor, ServiceCaller } from "./ports.js";
 
 // What callers (the web layer, the consumers, startup code) hold of the use cases. Every use case is a class in its own
@@ -154,10 +154,82 @@ export type PlacedOrder = {
  */
 export type PlaceOrderUseCase = UseCase<PlaceOrderInput, PlacedOrder>;
 
+export type PortfolioInput = {
+  actor: Actor;
+  /** At most this many recent trades and, separately, payouts (1 to 100, default 20). */
+  limit?: number | undefined;
+};
+
+/** A market the caller holds shares in. The market's fields are null while trading knows nothing of the market. */
+export type PortfolioPosition = {
+  marketId: string;
+  yesMicro: number;
+  noMicro: number;
+  question: string | null;
+  status: MarketStatus | null;
+  closeTime: Date | null;
+};
+
+/** A buy of the caller. */
+export type TradeEntry = {
+  tradeId: string;
+  marketId: string;
+  side: Side;
+  sharesMicro: number;
+  costMicro: number;
+  /** What each share cost on average, rounded up. */
+  averagePriceMicro: number;
+  tradeSequence: number;
+  executedAt: Date;
+};
+
+/**
+ * Credits that came back from a settled market: "winnings" for winning shares (also zero for a losing position),
+ * "returned" for what the bot account of a market the caller funded still held. `outcome` is null for "returned".
+ */
+export type PayoutEntry = {
+  marketId: string;
+  kind: "winnings" | "returned";
+  amountMicro: number;
+  outcome: Outcome | null;
+  paidAt: Date;
+};
+
+/** A market the tenant admin funded, from the market copy. */
+export type FundedMarket = {
+  marketId: string;
+  question: string | null;
+  status: MarketStatus | null;
+  fundingMicro: number | null;
+  /** What the bot account handed back at settlement; null until then. */
+  returnedMicro: number | null;
+  settledAt: Date | null;
+};
+
+export type Portfolio = {
+  balanceMicro: number;
+  /** The whole credits a withdrawal could take now. */
+  withdrawableCredits: number;
+  positions: PortfolioPosition[];
+  /** Newest first. */
+  recentTrades: TradeEntry[];
+  /** Newest first. */
+  payouts: PayoutEntry[];
+  /** Null for a trader. */
+  fundedMarkets: FundedMarket[] | null;
+};
+
+/**
+ * The caller's balance, positions, recent trades and payouts, and for a tenant admin the markets funded. A user
+ * without an account gets zeros. Errors: ValidationFailed, TenantNotReady.
+ */
+export type GetPortfolioUseCase = UseCase<PortfolioInput, Portfolio>;
+
 /** What the public web application needs. */
 export interface TradingUseCases {
   getQuote: GetQuoteUseCase;
   placeOrder: PlaceOrderUseCase;
+  getPortfolio: GetPortfolioUseCase;
 }
 
 // --- Internal API (the internal port, services only) ---

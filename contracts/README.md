@@ -12,16 +12,35 @@ drift apart.
 
 ## How they are checked
 
-- `tests/support/contracts.ts` loads the three files and compiles their schemas with Ajv, using JSON Schema 2020-12
-  for the OpenAPI documents and draft-07 for AsyncAPI. String formats such as `uuid` and `date-time` are enforced.
+- `tests/support/contracts.ts` loads the three files and the copies below and compiles their schemas with Ajv, using
+  JSON Schema 2020-12 for the OpenAPI documents and draft-07 for AsyncAPI. String formats such as `uuid` and
+  `date-time` are enforced.
 - The HTTP tests pass every answer of the real applications through `expectPublicContract` or
   `expectInternalContract` (in `tests/support/harness.ts`). An answer fails if its status is not declared for that
   operation or its body does not match the declared schema.
+- `tests/contracts/contracts.test.ts` makes the applications answer every status the two OpenAPI files document and
+  checks each body against its schema. It also writes every event of the outbox through the AsyncAPI file, and calls
+  the funding and the debit endpoints the way markets and payments describe them.
 - `tests/domain/events.test.ts` validates each event the service builds against its schema in `asyncapi.yaml`, and
   confirms that the validation rejects a wrong event.
 
 Run `npm test` to execute all of this. Edits to the contracts that only touch prose (summaries, descriptions, titles)
 cannot change the result.
+
+## Copies of the other services' contracts
+
+`external/` holds the files of the services that call trading or consume its events, so that the tests run in this
+repository alone. They are byte copies of the `main` branch of their repository and are never edited here.
+
+| Copy | Origin | SHA-256 |
+|---|---|---|
+| `external/markets-trading-market-funding.openapi.yaml` | `markets`, `contracts/outgoing/trading-market-funding.openapi.yaml` | `c4ccdacef593ecc60ae95da8dcac40df070a2396a1165733fa46dd3bbb51ced0` |
+| `external/payments-trading-debit.openapi.yaml` | `payments`, `contracts/trading-debit.openapi.yaml` | `370a9ab969581bd1e102a6376d7352f5a7f26a117c4c824025cd1c118f4d9fdb` |
+| `external/payments-asyncapi.yaml` | `payments`, `contracts/asyncapi.yaml` | `10e5ad19d87402ae5e76b39baf8a4d7fed527758f2e774c2130db3152b4a59ea` |
+
+To refresh a copy, download the file again, for example
+`gh api -H "Accept: application/vnd.github.raw" repos/RSO-ekipa10/payments/contents/contracts/trading-debit.openapi.yaml`,
+and replace the checksum. The tests fail when trading and a copy disagree, which is the signal to change one side.
 
 ## Units
 

@@ -39,6 +39,10 @@ export function parseIdempotencyKey(header: string | undefined): string {
 
 // --- Pages ---
 
+/** The entries of the portfolio's trade and payout lists. */
+export const DEFAULT_PORTFOLIO_LIMIT = 20;
+export const MAX_PORTFOLIO_LIMIT = 100;
+
 /** The market maker walks the open markets of every tenant every 30 to 60 seconds (ADR-041), hence larger pages. */
 export const DEFAULT_BOT_PAGE_SIZE = 100;
 export const MAX_BOT_PAGE_SIZE = 500;

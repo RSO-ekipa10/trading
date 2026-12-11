@@ -439,6 +439,14 @@ components:
           type: string
           enum:
             - debited
+    MarketStatus:
+      type: string
+      description: "Status in trading's copy of the market. `funded` means funding arrived but MarketOpened has not been processed."
+      enum:
+        - funded
+        - open
+        - closed
+        - resolved
     BotMarket:
       type: object
       required:
@@ -458,12 +466,7 @@ components:
           type: string
           format: uuid
         status:
-          type: string
-          enum:
-            - funded
-            - open
-            - closed
-            - resolved
+          $ref: '#/components/schemas/MarketStatus'
         version:
           type: integer
           minimum: 0
@@ -621,3 +624,6 @@ components:
         tradeSequence:
           type: integer
           minimum: 0
+        marketStatus:
+          description: Sent with `market_not_open`. Named apart from `status`, which is the HTTP status.
+          $ref: '#/components/schemas/MarketStatus'

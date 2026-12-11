@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Fill } from "../../domain/ledger.js";
-import type { OrderResult, Quote, TradingUseCases } from "../../usecases/use-cases.js";
+import type { FundedMarket, OrderResult, PayoutEntry, Portfolio, PortfolioPosition, Quote, TradeEntry, TradingUseCases } from "../../usecases/use-cases.js";
 import { memberHook, traderHook } from "../auth.js";
 import type { RequestHook } from "../auth.js";
 import { actorOf, idempotencyKeyOf } from "../context.js";
@@ -23,6 +23,20 @@ const quoteBody = (quote: Quote) => ({ ...quote, fills: quote.fills.map(fillBody
 
 /** An executed order as `Order` in contracts/openapi.yaml. */
 const orderBody = (order: OrderResult) => ({ ...order, fills: order.fills.map(fillBody), executedAt: order.executedAt.toISOString() });
+
+const positionBody = (position: PortfolioPosition) => ({ ...position, closeTime: position.closeTime?.toISOString() ?? null });
+const tradeBody = (trade: TradeEntry) => ({ ...trade, executedAt: trade.executedAt.toISOString() });
+const payoutBody = (payout: PayoutEntry) => ({ ...payout, paidAt: payout.paidAt.toISOString() });
+const fundedMarketBody = (market: FundedMarket) => ({ ...market, settledAt: market.settledAt?.toISOString() ?? null });
+
+/** The portfolio as `Portfolio` in contracts/openapi.yaml; `fundedMarkets` stays null for a trader. */
+const portfolioBody = (portfolio: Portfolio) => ({
+  ...portfolio,
+  positions: portfolio.positions.map(positionBody),
+  recentTrades: portfolio.recentTrades.map(tradeBody),
+  payouts: portfolio.payouts.map(payoutBody),
+  fundedMarkets: portfolio.fundedMarkets?.map(fundedMarketBody) ?? null,
+});
 
 /**
  * The routes of the caller's trading. Authentication is an onRequest hook (401 first) and the role check runs before
@@ -55,5 +69,11 @@ export function registerTradingRoutes(app: FastifyInstance, useCases: TradingUse
       });
       return reply.code(replayed ? 200 : 201).send(orderBody(result));
     },
+  );
+
+  app.get<{ Querystring: { limit?: number } }>(
+    "/v1/trading/portfolio",
+    { schema: schemas.getPortfolio, onRequest: authenticate, preValidation: memberHook },
+    async (request) => portfolioBody(await useCases.getPortfolio.execute({ actor: actorOf(request), limit: request.query.limit })),
   );
 }

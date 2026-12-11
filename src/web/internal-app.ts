@@ -3,6 +3,8 @@ import type { Logger as PinoLogger } from "pino";
 import type { InternalUseCases } from "../usecases/use-cases.js";
 import { createBaseApp } from "./context.js";
 import { registerInternalRoutes } from "./routes/internal.js";
+import { registerLocalEventRoutes } from "./routes/local-events.js";
+import type { LocalEventUseCases } from "./routes/local-events.js";
 import { authenticateService, requireClient } from "./service-auth.js";
 import type { ServiceAuthOptions } from "./service-auth.js";
 
@@ -11,6 +13,8 @@ export interface InternalWebDeps {
   useCases: InternalUseCases;
   auth: ServiceAuthOptions;
   logger: PinoLogger;
+  /** Set for a run without a broker: the consumers' use cases behind POST /v1/internal/local/events. */
+  local?: LocalEventUseCases | null;
 }
 
 /** Bodies are small JSON documents. */
@@ -24,5 +28,6 @@ export function buildInternalApp(deps: InternalWebDeps): FastifyInstance {
   const app = createBaseApp({ logger: deps.logger, bodyLimit: MAX_BODY_BYTES });
   const guards = { authenticate: authenticateService(deps.auth), requireClient };
   registerInternalRoutes(app, deps.useCases, guards);
+  if (deps.local) registerLocalEventRoutes(app, deps.local, guards.authenticate);
   return app;
 }

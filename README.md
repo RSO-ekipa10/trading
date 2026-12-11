@@ -2,7 +2,8 @@
 
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
 the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
-tenants and credits in memory, and lets traders quote and buy shares from the market maker's offers.
+tenants and credits in memory, lets traders quote and buy shares from the market maker's offers, and shows each user
+their portfolio.
 
 ## Configuration
 
@@ -62,7 +63,7 @@ pipeline renders the values in Git again, so a lasting change goes into `helm/va
 The contracts are written first, in [`contracts/`](contracts): [`openapi.yaml`](contracts/openapi.yaml) (public API),
 [`internal.openapi.yaml`](contracts/internal.openapi.yaml) (internal API for markets, payments and the market maker),
 both OpenAPI 3.1, and [`asyncapi.yaml`](contracts/asyncapi.yaml) (the events trading publishes and reads), AsyncAPI 3.0.
-The tests check the code against them; so far the health answers are checked against the public contract.
+The tests check the code against them: every answer of the web tests of both ports is passed through the contract of its port.
 
 ## Units
 
@@ -86,6 +87,7 @@ token; the contract is [`contracts/openapi.yaml`](contracts/openapi.yaml).
 |---|---|---|
 | `GET /v1/trading/quote?marketId=&side=&amount=` | trader, tenant admin | What `amount` credits would buy now: shares, cost, average and worst price, the fills and the `tradeSequence` the quote was made on. `409 market_not_open`, `409 insufficient_liquidity` with the largest whole `maxAmount` the offers can take |
 | `POST /v1/trading/orders` | trader | Buys `side` (`YES` or `NO`) of `marketId` for exactly `amount` credits from the cheapest offers, all or nothing. `Idempotency-Key` is required (8 to 128 visible ASCII characters). `201` bought, `200` a repeat of a key that completed before |
+| `GET /v1/trading/portfolio?limit=` | trader, tenant admin | The caller's `balanceMicro`, the `withdrawableCredits` a withdrawal could take now, the `positions` with the market's question, status and close time, the `recentTrades` and `payouts` (newest first, at most `limit` each, 1 to 100, default 20) and, for a tenant admin, the `fundedMarkets` with what each returned at settlement (`null` for a trader). A user without an account sees zeros |
 
 The body of an order is `{marketId, side, amount, maxAveragePriceMicro?}`, and unknown fields are `400`. With
 `maxAveragePriceMicro` the order is refused with `409 price_limit_exceeded`, carrying a fresh `quote`, when its average
@@ -235,6 +237,13 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 `SEED_CREDITS` grants test credits when the process starts; the data is gone when it stops.
 
+Nothing consumes events in this mode, so the internal API also takes them: `POST /v1/internal/local/events` with one
+CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, `MarketResolved`,
+`DepositSucceeded` or `WithdrawalFailed`) applies it as the consumer would and answers `{kind, result}`, for example
+`{"kind":"deposit_succeeded","result":"credited"}`. A token of `markets`, `payments` or `market-maker` is enough. An
+event the consumer would skip is answered `400` with the reason. The route does not exist outside a local run and is
+not in the contracts.
+
 ## What it needs
 
 - An **identity provider** (Keycloak) whose realm issues the user tokens of contract v2 (the organization claim with its
@@ -259,12 +268,17 @@ npm run typecheck
 npm test             # npm test -- --coverage for the coverage report (80 % threshold)
 ```
 
+`npm test` runs the unit tests of every layer, the web tests of both ports (real signed tokens, answers checked against
+the OpenAPI files) and the contract tests: every documented status is provoked and validated, the published events are
+validated against the AsyncAPI file, and the funding and debit calls are checked against the copies of markets' and
+payments' contracts in [`contracts/external`](contracts/external).
+
 ## Layout
 
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes and buy orders), their errors and helpers | the domain |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders and the portfolio), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
