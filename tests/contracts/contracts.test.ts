@@ -186,6 +186,18 @@ const publicScenarios: Scenario[] = [
   ["GET /v1/trading/portfolio", 403, (x) => get(x, "/v1/trading/portfolio", asPlatformAdmin())],
   ["GET /v1/trading/portfolio", 503, (x) => withoutKeys(x, () => get(x, "/v1/trading/portfolio"))],
   ["GET /health/startup", 200, (x) => get(x, "/health/startup", null)],
+  [
+    "GET /health/startup",
+    503,
+    async (x) => {
+      x.setStarted(false);
+      try {
+        return await get(x, "/health/startup", null);
+      } finally {
+        x.setStarted(true);
+      }
+    },
+  ],
   ["GET /health/ready", 200, (x) => get(x, "/health/ready", null)],
   [
     "GET /health/ready",

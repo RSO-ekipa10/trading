@@ -1,6 +1,5 @@
 import { createRemoteJWKSet } from "jose";
 import type { JWTVerifyGetKey } from "jose";
-import type pg from "pg";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
@@ -17,6 +16,7 @@ import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
+import { migrateWhenReachable } from "./migration-retry.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { FundMarket } from "./usecases/fund-market.js";
@@ -41,10 +41,6 @@ import type { ServiceAuthOptions } from "./web/service-auth.js";
 // Composition root: the only place that knows the concrete store, clock and web applications.
 
 const JWKS_TIMEOUT_MS = 3000;
-
-/** A database that is still starting when the Pod does gets this many tries, three seconds apart. */
-const MIGRATION_ATTEMPTS = 10;
-const MIGRATION_RETRY_MS = 3000;
 
 /** The configuration, or the process ends with the list of problems. */
 function readConfigOrExit(): Config {
@@ -95,25 +91,6 @@ function watchRuntimeFile(config: Config, rules: RuntimeSettingsHolder, logger: 
   });
 }
 
-/** The pool of the configured database, migrated; null when none is configured (a local run, which keeps everything in memory). */
-async function connectDatabase(config: Config, logger: Logger): Promise<pg.Pool | null> {
-  if (config.databaseUrl === null) return null;
-  const pool = createPool(config.databaseUrl, config.databasePoolMax, logger);
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await runMigrations(pool, logger);
-      return pool;
-    } catch (error) {
-      if (attempt >= MIGRATION_ATTEMPTS) {
-        await pool.end().catch(() => undefined);
-        throw error;
-      }
-      logger.warn({ attempt, err: error }, "The database is not ready for migrations, trying again");
-      await new Promise((resolve) => setTimeout(resolve, MIGRATION_RETRY_MS));
-    }
-  }
-}
-
 /** The three durable consumers of the other services' streams; none without a broker. */
 function natsConsumers(
   url: string | null,
@@ -150,8 +127,8 @@ async function main(): Promise<void> {
   const runtimeConfig = watchRuntimeFile(config, rules, logger);
 
   // loadConfig lets only a local run go without a database. Nothing delivers TenantCreated to such a run, so its memory
-  // store registers a tenant on first use.
-  const pool = await connectDatabase(config, logger);
+  // store registers a tenant on first use. The pool connects lazily: nothing touches the database before the migrations.
+  const pool = config.databaseUrl === null ? null : createPool(config.databaseUrl, config.databasePoolMax, logger);
   let store: Store;
   if (pool === null) {
     logger.warn({}, "DATABASE_URL is not set: keeping all data in memory");
@@ -177,13 +154,15 @@ async function main(): Promise<void> {
 
   // Set by the first SIGTERM; the readiness probe reports it.
   let draining = false;
+  // The public port listens before the migrations run, so the probes can answer 503 meanwhile.
+  let started = false;
 
   // Both ports trust the same issuer and keys, so they share one key set and its cache.
   const getKey = createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS });
 
   const publicApp = buildPublicApp({
     logger,
-    health: { ping: () => store.ping(), isDraining: () => draining },
+    health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started },
     useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
     auth: publicAuthOptions(config, getKey),
   });
@@ -205,13 +184,16 @@ async function main(): Promise<void> {
     auth: internalAuthOptions(config, getKey),
   });
 
-  await grantSeedCredits(config, store, new GrantCredits(deps), logger);
-
   // The first read comes before the first request, so the startup rules are the file's.
   await runtimeConfig?.start();
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
+  logger.info({ port: config.port }, "Listening");
+  // Callers of the internal port retry, and none of their requests can be served before the schema is there.
+  if (pool !== null) await migrateWhenReachable({ migrate: () => runMigrations(pool, logger), logger });
+  await grantSeedCredits(config, store, new GrantCredits(deps), logger);
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
-  logger.info({ port: config.port, internalPort: config.internalPort }, "Listening");
+  logger.info({ internalPort: config.internalPort }, "Listening on the internal port");
+  started = true;
   relay.start();
   for (const consumer of consumers) consumer.start();
 

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { MIGRATION_ATTEMPTS, MIGRATION_PAUSE_MS } from "../src/migration-retry.js";
 
 // helm lint and kubeconform accept a chart without the digest, so only these tests notice it being dropped.
 function chartFile(relativePath: string): string {
@@ -72,6 +73,19 @@ describe("runtime settings in the chart", () => {
     expect(deployment).not.toMatch(/subPath:/);
     expect(deployment).toContain('"/configmap.yaml") . | sha256sum');
     expect(deployment).not.toContain("runtime-configmap.yaml");
+  });
+});
+
+describe("the startup probe", () => {
+  const CONNECT_TIMEOUT_MS = 3000;
+
+  it("outlasts the attempts to migrate a database that is slow to come up, or the Pod is restarted in the middle of them", () => {
+    const values = chartFile("helm/values.yaml");
+    const startup = /^ {2}startup:\r?\n(?: {4}.*\r?\n)+/m.exec(values)?.[0] ?? "";
+    const threshold = Number(/failureThreshold: (\d+)/.exec(startup)?.[1]);
+    const period = Number(/periodSeconds: (\d+)/.exec(startup)?.[1]);
+    const worstCaseMs = MIGRATION_ATTEMPTS * (CONNECT_TIMEOUT_MS + MIGRATION_PAUSE_MS);
+    expect(threshold * period * 1000).toBeGreaterThan(worstCaseMs);
   });
 });
 

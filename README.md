@@ -203,8 +203,10 @@ numeric order. Nothing runs in an existing file twice: each schema records every
 `schema_migrations` table, and a file that was edited after it ran stops the start. Changes go into a new file.
 
 - **At start** the service migrates `shared` and then every registered tenant schema, all under one advisory lock, so
-  several Pods that start together take turns and the later ones find nothing to do. A database that is not up yet is
-  tried again ten times, three seconds apart.
+  several Pods that start together take turns and the later ones find nothing to do. The public port listens first
+  and the probes answer 503 until the migrations are done; a database that is not up yet is tried again twenty times,
+  three seconds apart (each try waits up to three seconds to connect), and then the start fails. The internal port and
+  the background work (relay, consumers) start after the migrations.
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
@@ -292,8 +294,8 @@ On the public port, without a token:
 
 | Path | Answers 200 when | Otherwise |
 |---|---|---|
-| `GET /health/startup` | the service listens on both ports | |
-| `GET /health/ready` | the service is not shutting down and the store answers | 503 `shutting_down`, or 503 `not_ready` when the readiness check fails |
+| `GET /health/startup` | the migrations are done | 503 `starting` |
+| `GET /health/ready` | the migrations are done, the service is not shutting down and the store answers | 503 `starting`, 503 `shutting_down`, or 503 `not_ready` when the readiness check fails |
 | `GET /health/live` | the process runs | |
 
 Errors are problem details (RFC 9457, `application/problem+json`). Every answer under `/v1/` carries
@@ -447,7 +449,7 @@ conserved, that the replay finds every projection equal and that the database re
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts`, `src/parked.ts`, `src/parked-run.ts` | The three commands (see "Commands"); the `-run` files walk the tenants or the parked events and print the report, so they are tested without a database | everything |
-| `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
+| `src/config.ts`, `src/shutdown.ts`, `src/migration-retry.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers) and the retry of the migrations while the database comes up | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 

@@ -218,6 +218,29 @@ describe("health", () => {
     await own.close();
   });
 
+  it("answers 503 on the startup and readiness probes while the migrations run, and stays alive", async () => {
+    let asked = 0;
+    const own = await createHarness();
+    own.core.store.ping = () => {
+      asked += 1;
+      return Promise.resolve();
+    };
+    own.setStarted(false);
+    for (const probe of ["startup", "ready"]) {
+      const answer = await call(own, "GET", `/health/${probe}`);
+      expect(answer.status, probe).toBe(503);
+      expect(answer.body, probe).toMatchObject({ status: 503, code: "starting" });
+      expectPublicContract(`/health/${probe}`, "GET", answer);
+    }
+    expect((await call(own, "GET", "/health/live")).status).toBe(200);
+    expect(asked).toBe(0);
+    own.setStarted(true);
+    expect((await call(own, "GET", "/health/startup")).status).toBe(200);
+    expect((await call(own, "GET", "/health/ready")).status).toBe(200);
+    expect(asked).toBe(1);
+    await own.close();
+  });
+
   it("does not ask the storage while draining", async () => {
     let asked = 0;
     const own = await createHarness();
