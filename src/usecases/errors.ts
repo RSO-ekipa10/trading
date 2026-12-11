@@ -132,6 +132,13 @@ export class TenantNotReady extends Unavailable {
   }
 }
 
+/** The tenant's organization is suspended: it can read and withdraw, but not trade (HTTP 403). */
+export class TenantSuspended extends UseCaseError {
+  constructor() {
+    super("forbidden", "tenant_suspended", "This organization is suspended; it cannot place orders until it is reactivated");
+  }
+}
+
 /** ORDERS_ENABLED=false pauses new orders (ADR-037); quotes and everything else go on. */
 export class OrdersPaused extends Unavailable {
   constructor(retryAfterSeconds = ORDERS_PAUSED_RETRY_AFTER_SECONDS) {

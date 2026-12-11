@@ -6,7 +6,7 @@ import { decideBuy, quoteBuy } from "../domain/order-book.js";
 import type { BuyDecision } from "../domain/order-book.js";
 import { parseCreditAmount, parseSide } from "../domain/units.js";
 import type { Side } from "../domain/units.js";
-import { IdempotencyKeyReused, MarketNotOpen, NotFound, OrdersPaused, PriceLimitExceeded, TenantNotReady, ValidationFailed, fromDomainError, guardDomain } from "./errors.js";
+import { IdempotencyKeyReused, MarketNotOpen, NotFound, OrdersPaused, PriceLimitExceeded, TenantNotReady, TenantSuspended, ValidationFailed, fromDomainError, guardDomain } from "./errors.js";
 import type { RuleDeps, TenantRepositories } from "./ports.js";
 import { MAX_LIMIT_PRICE_MICRO, eventContext, orderScope, outboxMessage, parseIdempotencyKey, quoteOf, requestHash, requireTrader, userMeta, withConflictRetry } from "./support.js";
 import type { OrderResult, PlaceOrderInput, PlaceOrderUseCase, PlacedOrder } from "./use-cases.js";
@@ -42,8 +42,8 @@ function storedResult(stored: unknown): OrderResult {
  * refused order can be sent again.
  *
  * The checks come in this order: role, the shape of the request, the tenant, the key (a completed one answers with its
- * stored result even after ORDER_AMOUNT_MAX was lowered or orders were paused, REL-03), the runtime rules (for a newly
- * claimed key only), the market.
+ * stored result even after ORDER_AMOUNT_MAX was lowered, orders were paused or the tenant was suspended, REL-03), the
+ * tenant's suspension and the runtime rules (for a newly claimed key only), the market.
  * Lock order: the market row, the bot account, the trader's account.
  */
 export class PlaceOrder implements PlaceOrderUseCase {
@@ -62,8 +62,10 @@ export class PlaceOrder implements PlaceOrderUseCase {
     };
     const tenant = await this.deps.store.forTenant(actor.tenantId);
     if (tenant === null) throw new TenantNotReady();
+    // Read here, not in the transaction: the shared repositories are not part of the tenant's.
+    const suspended = await this.deps.store.repositories.tenants.isSuspended(actor.tenantId);
 
-    const placed = await withConflictRetry(() => tenant.transaction((repositories) => this.place(repositories, order)));
+    const placed = await withConflictRetry(() => tenant.transaction((repositories) => this.place(repositories, order, suspended)));
 
     const { marketId } = order;
     const fields = { tenantId: actor.tenantId, marketId, tradeId: placed.result.tradeId, correlationId: actor.correlationId };
@@ -71,7 +73,7 @@ export class PlaceOrder implements PlaceOrderUseCase {
     return placed;
   }
 
-  private async place(repositories: TenantRepositories, order: Order): Promise<PlacedOrder> {
+  private async place(repositories: TenantRepositories, order: Order, suspended: boolean): Promise<PlacedOrder> {
     const { clock, rules } = this.deps;
     const { input, key, marketId, side, amount, maxAveragePriceMicro } = order;
     const { actor } = input;
@@ -83,6 +85,7 @@ export class PlaceOrder implements PlaceOrderUseCase {
     if (claim.kind === "mismatch") throw new IdempotencyKeyReused();
     if (claim.kind === "replay") return { result: storedResult(claim.result), replayed: true };
 
+    if (suspended) throw new TenantSuspended();
     const { ordersEnabled, orderAmountMax } = rules.current();
     if (!ordersEnabled) throw new OrdersPaused();
     if (amount > orderAmountMax) {

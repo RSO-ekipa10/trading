@@ -27,7 +27,7 @@ info:
     Consuming
     - A durable pull consumer named `trading` reads the events below. Each is applied in the same transaction as its
       inbox record (REL-02).
-    - Stream `TENANTS`: TenantCreated. Stream `MARKETS`: MarketOpened, MarketClosed, MarketResolved. Stream `PAYMENTS`:
+    - Stream `TENANTS`: TenantCreated, TenantSuspended, TenantReactivated. Stream `MARKETS`: MarketOpened, MarketClosed, MarketResolved. Stream `PAYMENTS`:
       DepositSucceeded, WithdrawalFailed.
 defaultContentType: application/json
 servers:
@@ -82,6 +82,26 @@ channels:
     messages:
       TenantCreated:
         $ref: '#/components/messages/TenantCreated'
+  tenantSuspended:
+    address: chance.tenants.TenantSuspended.{tenantId}
+    description: |
+      Read from the stream TENANTS. Trading keeps the tenant's status and refuses new orders while it is suspended. An
+      event applies only when its `data.statusVersion` is above the version trading holds for the tenant.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      TenantSuspended:
+        $ref: '#/components/messages/TenantSuspended'
+  tenantReactivated:
+    address: chance.tenants.TenantReactivated.{tenantId}
+    description: Read from the stream TENANTS. The tenant may place orders again; the same version rule applies.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      TenantReactivated:
+        $ref: '#/components/messages/TenantReactivated'
   marketLifecycle:
     address: chance.markets.{event}.{tenantId}
     description: |
@@ -147,6 +167,14 @@ operations:
     action: receive
     channel:
       $ref: '#/channels/tenantCreated'
+  receiveTenantSuspended:
+    action: receive
+    channel:
+      $ref: '#/channels/tenantSuspended'
+  receiveTenantReactivated:
+    action: receive
+    channel:
+      $ref: '#/channels/tenantReactivated'
   receiveMarketLifecycle:
     action: receive
     channel:
@@ -189,6 +217,18 @@ components:
     TenantCreated:
       name: TenantCreated
       title: Tenant created (consumed)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    TenantSuspended:
+      name: TenantSuspended
+      title: Tenant suspended (consumed; the full schema is in the tenants contract)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    TenantReactivated:
+      name: TenantReactivated
+      title: Tenant reactivated (consumed; the full schema is in the tenants contract)
       contentType: application/json
       payload:
         $ref: '#/components/schemas/ConsumedEvent'
@@ -481,7 +521,7 @@ components:
       type: object
       description: |
         The part of a consumed event that trading uses. The full schema is in the publisher's contract. It covers the
-        envelope below and the data fields named in src/domain/consumed.ts. Unknown fields are ignored. A malformed
+        envelope below and the data fields named in src/domain/consumed.ts and src/domain/tenant.ts. Unknown fields are ignored. A malformed
         event is logged and acknowledged. When `data.tenantId` is present it must equal `tenantid`.
       required:
         - specversion
@@ -500,6 +540,8 @@ components:
           type: string
           enum:
             - si.chance.tenants.TenantCreated.v1
+            - si.chance.tenants.TenantSuspended.v1
+            - si.chance.tenants.TenantReactivated.v1
             - si.chance.markets.MarketOpened.v1
             - si.chance.markets.MarketClosed.v1
             - si.chance.markets.MarketResolved.v1

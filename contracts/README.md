@@ -8,7 +8,7 @@ drift apart.
 |---|---|
 | `openapi.yaml` | OpenAPI 3.1 for the public port, served through the gateway under `/v1/trading`: quotes, orders (with `Idempotency-Key`), the portfolio and the health probes. |
 | `internal.openapi.yaml` | OpenAPI 3.1 for the internal port (8081), which the gateway does not route: market funding for markets, debits for payments, and the book and offers endpoints for the market maker. |
-| `asyncapi.yaml` | AsyncAPI 3.0 for the NATS JetStream events: four published on the stream `TRADING`, six consumed from `TENANTS`, `MARKETS` and `PAYMENTS`. |
+| `asyncapi.yaml` | AsyncAPI 3.0 for the NATS JetStream events: four published on the stream `TRADING`, eight consumed from `TENANTS`, `MARKETS` and `PAYMENTS`. |
 
 ## How they are checked
 
@@ -29,7 +29,7 @@ cannot change the result.
 
 ## Copies of the other services' contracts
 
-`external/` holds the files of the services that call trading or consume its events, so that the tests run in this
+`external/` holds the files of the services that call trading or exchange events with it, so that the tests run in this
 repository alone. They are byte copies of the `main` branch of their repository and are never edited here.
 
 | Copy | Origin | SHA-256 |
@@ -37,6 +37,7 @@ repository alone. They are byte copies of the `main` branch of their repository 
 | `external/markets-trading-market-funding.openapi.yaml` | `markets`, `contracts/outgoing/trading-market-funding.openapi.yaml` | `c4ccdacef593ecc60ae95da8dcac40df070a2396a1165733fa46dd3bbb51ced0` |
 | `external/payments-trading-debit.openapi.yaml` | `payments`, `contracts/trading-debit.openapi.yaml` | `370a9ab969581bd1e102a6376d7352f5a7f26a117c4c824025cd1c118f4d9fdb` |
 | `external/payments-asyncapi.yaml` | `payments`, `contracts/asyncapi.yaml` | `10e5ad19d87402ae5e76b39baf8a4d7fed527758f2e774c2130db3152b4a59ea` |
+| `external/tenants-asyncapi.yaml` | `tenants`, `contracts/asyncapi.yaml` | `6322c5d38f51cc21a485ec9508228761d7d9af036b89bc4d047fedbadeb4d54e` |
 
 To refresh a copy, download the file again, for example
 `gh api -H "Accept: application/vnd.github.raw" repos/RSO-ekipa10/payments/contents/contracts/trading-debit.openapi.yaml`,

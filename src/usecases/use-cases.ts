@@ -2,7 +2,7 @@ import type { MarketEventNotice, PaymentEventNotice } from "../domain/consumed.j
 import type { Fill } from "../domain/ledger.js";
 import type { MarketStatus } from "../domain/market-state.js";
 import type { Offer } from "../domain/order-book.js";
-import type { TenantCreatedNotice } from "../domain/tenant.js";
+import type { TenantCreatedNotice, TenantStatusNotice } from "../domain/tenant.js";
 import type { Outcome, Side } from "../domain/units.js";
 import type { Actor, ServiceCaller } from "./ports.js";
 
@@ -65,6 +65,15 @@ export type ProvisionTenantResult = "provisioned" | "duplicate";
 
 /** TenantCreated: register the tenant and make its tables, once per event. */
 export type ProvisionTenantUseCase = UseCase<TenantCreatedNotice, ProvisionTenantResult>;
+
+/** "duplicate": the event id was in the inbox already. "stale": its version is not above the one the tenant holds. */
+export type ChangeTenantStatusResult = "applied" | "stale" | "duplicate";
+
+/**
+ * TenantSuspended and TenantReactivated: in one transaction record the event in the inbox, register the tenant if its
+ * TenantCreated has not been handled yet, and apply the status when its version is above the stored one (DM-04).
+ */
+export type ChangeTenantStatusUseCase = UseCase<TenantStatusNotice, ChangeTenantStatusResult>;
 
 /** "settled" is "applied" for a MarketResolved that also settled the market. */
 export type MarketEventResult = "applied" | "filled" | "stale" | "settled" | "duplicate";
@@ -148,9 +157,9 @@ export type PlacedOrder = {
 /**
  * A trader's buy for exactly `amount` credits from the cheapest offers, fill or kill, in one transaction; tenant admins
  * are refused. A completed key answers with its stored result before the runtime rules apply (REL-03), so a retry of an
- * executed order still succeeds after ORDER_AMOUNT_MAX was lowered or ORDERS_ENABLED switched off.
+ * executed order still succeeds after ORDER_AMOUNT_MAX was lowered, ORDERS_ENABLED switched off or the tenant suspended.
  * Errors: Forbidden, ValidationFailed, NotFound, MarketNotOpen, InsufficientCredits, Conflict insufficient_liquidity,
- * PriceLimitExceeded, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady.
+ * PriceLimitExceeded, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady, TenantSuspended.
  */
 export type PlaceOrderUseCase = UseCase<PlaceOrderInput, PlacedOrder>;
 

@@ -1,8 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { DEPOSIT_SUCCEEDED_TYPE, MARKET_CLOSED_TYPE, MARKET_OPENED_TYPE, MARKET_RESOLVED_TYPE, WITHDRAWAL_FAILED_TYPE, readMarketEvent, readPaymentEvent } from "../../domain/consumed.js";
-import { TENANT_CREATED_TYPE, readTenantCreated } from "../../domain/tenant.js";
+import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE, readTenantCreated, readTenantReactivated, readTenantSuspended } from "../../domain/tenant.js";
+import type { TenantStatusEvent } from "../../domain/tenant.js";
 import { ValidationFailed } from "../../usecases/errors.js";
-import type { ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "../../usecases/use-cases.js";
+import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "../../usecases/use-cases.js";
 import type { RequestHook } from "../auth.js";
 import { schemas } from "../schemas.js";
 import { requireAnyClient } from "../service-auth.js";
@@ -10,6 +11,7 @@ import { requireAnyClient } from "../service-auth.js";
 /** The use cases of the three consumers, which this route runs without a broker. */
 export interface LocalEventUseCases {
   provisionTenant: ProvisionTenantUseCase;
+  changeTenantStatus: ChangeTenantStatusUseCase;
   recordMarketEvent: RecordMarketEventUseCase;
   recordPaymentEvent: RecordPaymentEventUseCase;
 }
@@ -31,7 +33,14 @@ function handlers(local: LocalEventUseCases): Record<string, (body: Record<strin
     if (read.kind === "ignored") throw refused(read.reason);
     return { kind: read.kind, result: await local.recordPaymentEvent.execute(read) };
   };
+  const tenantStatus = (read: (body: unknown) => TenantStatusEvent) => async (body: Record<string, unknown>): Promise<Applied> => {
+    const event = read(body);
+    if (event.kind === "ignored") throw refused(event.reason);
+    return { kind: event.kind, result: await local.changeTenantStatus.execute(event.notice) };
+  };
   return {
+    [TENANT_SUSPENDED_TYPE]: tenantStatus(readTenantSuspended),
+    [TENANT_REACTIVATED_TYPE]: tenantStatus(readTenantReactivated),
     [TENANT_CREATED_TYPE]: async (body) => {
       const read = readTenantCreated(body);
       if (read.kind === "ignored") throw refused(read.reason);

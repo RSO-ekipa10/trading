@@ -1,10 +1,11 @@
 import { parseArgs } from "node:util";
-import { handleMarketMessage, handlePaymentMessage, handleTenantCreatedMessage } from "./adapters/nats/message-handlers.js";
+import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "./adapters/nats/message-handlers.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { createLogger } from "./logger.js";
 import { reviewParked } from "./parked-run.js";
+import { ChangeTenantStatus } from "./usecases/change-tenant-status.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
 import { RecordMarketEvent } from "./usecases/record-market-event.js";
 import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
@@ -40,7 +41,7 @@ async function main(): Promise<number> {
     const store = new PostgresStore(pool, logger);
     const deps = { store, clock: systemClock, ids: randomIds, logger };
     const handlers = {
-      [TENANT_CREATED_CONSUMER]: (data: Uint8Array) => handleTenantCreatedMessage(data, new ProvisionTenant(deps), logger),
+      [TENANT_CREATED_CONSUMER]: (data: Uint8Array) => handleTenantMessage(data, { provision: new ProvisionTenant(deps), changeStatus: new ChangeTenantStatus(deps) }, logger),
       [MARKET_EVENTS_CONSUMER]: (data: Uint8Array) => handleMarketMessage(data, new RecordMarketEvent(deps), logger),
       [PAYMENT_EVENTS_CONSUMER]: (data: Uint8Array) => handlePaymentMessage(data, new RecordPaymentEvent(deps), logger),
     };

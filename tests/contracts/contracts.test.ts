@@ -2,8 +2,9 @@ import { errors } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { natsSubject } from "../../src/domain/events.js";
 import type { EventName } from "../../src/domain/events.js";
+import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE, readTenantEvent } from "../../src/domain/tenant.js";
 import { DEFAULT_OFFERS, grant, marketClosed, marketResolved, openMarket, order, withdrawalFailed } from "../usecases/core.js";
-import { asyncapi, internalOpenapi, marketsFundingContract, openapi, paymentsAsyncapi, paymentsDebitContract } from "../support/contracts.js";
+import { asyncapi, internalOpenapi, marketsFundingContract, openapi, paymentsAsyncapi, paymentsDebitContract, tenantsAsyncapi } from "../support/contracts.js";
 import { documentedStatuses, eventErrors, eventErrorsIn, requestErrorsIn, responseErrorsIn, schemaErrorsIn } from "../support/contracts.js";
 import { CREATOR, MARKET_1, MARKET_2, TENANT_A, TRADER } from "../support/fakes.js";
 import { asPlatformAdmin, asTenantAdmin, asTrader, call, callInternal, createHarness, newKey, signService, withKey } from "../support/harness.js";
@@ -329,6 +330,23 @@ describe("the problem of a refused PUT bot-orders", () => {
   });
 });
 
+describe("the problem of an order in a suspended organization", () => {
+  it("is a 403 with the code tenant_suspended that the public contract lists, and the internal contract stays as it was", async () => {
+    const own = await createHarness();
+    await openMarket(own.core);
+    await grant(own.core, TRADER, 100);
+    await own.core.useCases.changeTenantStatus.execute({ eventId: "status-1", eventType: TENANT_SUSPENDED_TYPE, tenantId: TENANT_A, correlationId: null, status: "suspended", statusVersion: 1 });
+
+    const answer = await post(own, newKey(own.core), buy());
+
+    expect(answer.status).toBe(403);
+    expect(answer.body).toMatchObject({ code: "tenant_suspended", type: "urn:chance:problem:tenant-suspended" });
+    expect(responseErrorsIn(openapi, "/v1/trading/orders", "POST", 403, answer.body)).toEqual([]);
+    expect(JSON.stringify(internalOpenapi)).not.toContain("tenant_suspended");
+    await own.close();
+  });
+});
+
 describe("the offer limit of the bot book", () => {
   it("is an integer from 1 to 50 that the contract requires, in GET bot-book and in the book PUT bot-orders answers", async () => {
     const read = await internal(h, "GET", bookUrl(MARKET_1), "market-maker");
@@ -409,7 +427,13 @@ describe("contracts/asyncapi.yaml", () => {
   it("is AsyncAPI 3.0 with a channel for each event published and each consumed, and a send or receive for it", () => {
     expect(asyncapi["asyncapi"]).toMatch(/^3\.0\./);
     const published: EventName[] = ["TradeExecuted", "MarketFunded", "MarketSettled", "WithdrawalRefunded"];
-    const consumed = ["chance.tenants.TenantCreated.{tenantId}", "chance.markets.{event}.{tenantId}", "chance.payments.{event}.{tenantId}"];
+    const consumed = [
+      "chance.tenants.TenantCreated.{tenantId}",
+      "chance.tenants.TenantSuspended.{tenantId}",
+      "chance.tenants.TenantReactivated.{tenantId}",
+      "chance.markets.{event}.{tenantId}",
+      "chance.payments.{event}.{tenantId}",
+    ];
 
     const addresses = Object.values(asyncapi["channels"] as Record<string, { address: string }>).map(({ address }) => address);
     expect(addresses.sort()).toEqual([...published.map((name) => natsSubject(name, "{tenantId}")), ...consumed].sort());
@@ -464,7 +488,7 @@ describe("contracts/asyncapi.yaml", () => {
   it("describes the consumed events loosely: what the other services publish passes, an unknown type or no tenant does not", () => {
     const envelope = { specversion: "1.0", id: "018f3c1e-7a00-7000-8000-000000000001", tenantid: TENANT_A, correlationid: "c", data: {} };
     const types = [
-      ...["TenantCreated"].map((name) => `si.chance.tenants.${name}.v1`),
+      ...["TenantCreated", "TenantSuspended", "TenantReactivated"].map((name) => `si.chance.tenants.${name}.v1`),
       ...["MarketOpened", "MarketClosed", "MarketResolved"].map((name) => `si.chance.markets.${name}.v1`),
       ...["DepositSucceeded", "WithdrawalFailed"].map((name) => `si.chance.payments.${name}.v1`),
     ];
@@ -473,6 +497,36 @@ describe("contracts/asyncapi.yaml", () => {
     expect(eventErrors("ConsumedEvent", { ...envelope, type: "si.chance.markets.MarketDeleted.v1" })).not.toEqual([]);
     const { tenantid: _tenant, ...withoutTenant } = { ...envelope, type: types[1] };
     expect(eventErrors("ConsumedEvent", withoutTenant)).not.toEqual([]);
+  });
+
+  it("agrees with the tenants contract on the subjects and types of the events it reads, and reads what that contract allows", () => {
+    for (const name of ["TenantCreated", "TenantSuspended", "TenantReactivated"]) {
+      const channel = Object.values(tenantsAsyncapi["channels"] as Record<string, { address: string }>).find(({ address }) => address === `chance.tenants.${name}.{tenantId}`);
+      expect(channel, name).toBeDefined();
+      expect(Object.values(asyncapi["channels"] as Record<string, { address: string }>).map(({ address }) => address), name).toContain(channel?.address);
+    }
+
+    const common = {
+      specversion: "1.0",
+      source: "/chance/tenants",
+      time: "2026-11-01T10:00:00.000Z",
+      datacontenttype: "application/json",
+      tenantid: TENANT_A,
+      correlationid: "corr-1",
+      causationid: "req-1",
+      subject: `tenant/${TENANT_A}`,
+    };
+    const samples: Array<[string, string, string, Record<string, unknown>]> = [
+      ["TenantCreatedEvent", TENANT_CREATED_TYPE, "018f3c1e-7a00-7000-8000-000000000011", { tenantId: TENANT_A, name: "Acme", slug: "acme", createdAt: common.time }],
+      ["TenantSuspendedEvent", TENANT_SUSPENDED_TYPE, "018f3c1e-7a00-7000-8000-000000000012", { tenantId: TENANT_A, reason: "spam", statusVersion: 1, suspendedAt: common.time }],
+      ["TenantReactivatedEvent", TENANT_REACTIVATED_TYPE, "018f3c1e-7a00-7000-8000-000000000013", { tenantId: TENANT_A, statusVersion: 2, reactivatedAt: common.time }],
+    ];
+    for (const [schema, type, id, data] of samples) {
+      const event = { ...common, id, type, data };
+      expect(eventErrorsIn(tenantsAsyncapi, schema, event), schema).toEqual([]);
+      expect(eventErrors("ConsumedEvent", event), schema).toEqual([]);
+      expect(readTenantEvent(event).kind, schema).not.toBe("ignored");
+    }
   });
 
   it("emits a WithdrawalRefunded that payments' own contract accepts", async () => {

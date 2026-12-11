@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { describeError, handleMarketMessage, handlePaymentMessage, handleTenantCreatedMessage, payloadText, settleMessage } from "../../src/adapters/nats/message-handlers.js";
+import { describeError, handleMarketMessage, handlePaymentMessage, handleTenantMessage, payloadText, settleMessage } from "../../src/adapters/nats/message-handlers.js";
 import type { SettleOptions, SettleableMessage } from "../../src/adapters/nats/message-handlers.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
-import { TENANT_CREATED_TYPE } from "../../src/domain/tenant.js";
+import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE } from "../../src/domain/tenant.js";
 import { DEPOSIT_SUCCEEDED_TYPE, MARKET_OPENED_TYPE } from "../../src/domain/consumed.js";
 import { UseCaseError } from "../../src/usecases/errors.js";
 import type { ParkedEvent } from "../../src/usecases/ports.js";
+import { ChangeTenantStatus } from "../../src/usecases/change-tenant-status.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
 import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
 import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
@@ -23,7 +24,7 @@ function world() {
   const clock = new TestClock();
   const logger = new RecordingLogger();
   const deps = { store, clock, ids: new SequentialIds(), logger };
-  return { store, logger, provision: new ProvisionTenant(deps), market: new RecordMarketEvent(deps), payment: new RecordPaymentEvent(deps) };
+  return { store, logger, provision: new ProvisionTenant(deps), changeStatus: new ChangeTenantStatus(deps), market: new RecordMarketEvent(deps), payment: new RecordPaymentEvent(deps) };
 }
 
 const opened = event(MARKET_OPENED_TYPE, { marketId: MARKET_1, question: "Will it snow?", closeTime: "2026-12-01T12:00:00Z", startingPrice: 0.5, fundingAmount: 30, creatorId: CREATOR, version: 1, openedAt: NOW });
@@ -31,7 +32,7 @@ const deposit = event(DEPOSIT_SUCCEEDED_TYPE, { depositId: "018f3c1e-7a00-7000-8
 
 describe("a message that is not an event trading acts on", () => {
   const handlers = {
-    TENANTS: (data: Uint8Array, w: ReturnType<typeof world>) => handleTenantCreatedMessage(data, w.provision, w.logger),
+    TENANTS: (data: Uint8Array, w: ReturnType<typeof world>) => handleTenantMessage(data, w, w.logger),
     MARKETS: (data: Uint8Array, w: ReturnType<typeof world>) => handleMarketMessage(data, w.market, w.logger),
     PAYMENTS: (data: Uint8Array, w: ReturnType<typeof world>) => handlePaymentMessage(data, w.payment, w.logger),
   };
@@ -64,26 +65,65 @@ describe("a message that is not an event trading acts on", () => {
   });
 });
 
-describe("TenantCreated", () => {
+describe("tenant events", () => {
   it("provisions the tenant, acknowledges, and acknowledges a redelivery without doing it twice", async () => {
     const w = world();
     const body = encode(event(TENANT_CREATED_TYPE, {}));
 
-    expect(await handleTenantCreatedMessage(body, w.provision, w.logger)).toEqual({ kind: "ack" });
-    expect(await handleTenantCreatedMessage(body, w.provision, w.logger)).toEqual({ kind: "ack" });
+    expect(await handleTenantMessage(body, w, w.logger)).toEqual({ kind: "ack" });
+    expect(await handleTenantMessage(body, w, w.logger)).toEqual({ kind: "ack" });
 
     expect(w.store.snapshot().tenants).toEqual([TENANT_A]);
-    expect(w.logger.lines.filter((line) => line.message === "TenantCreated handled").map((line) => line.fields)).toMatchObject([{ result: "provisioned" }, { result: "duplicate" }]);
+    expect(w.logger.lines.filter((line) => line.message === "A tenant event was handled").map((line) => line.fields)).toMatchObject([
+      { eventType: TENANT_CREATED_TYPE, result: "provisioned" },
+      { eventType: TENANT_CREATED_TYPE, result: "duplicate" },
+    ]);
+  });
+
+  it("applies a suspension and a reactivation in the order of their versions, and acknowledges an older one as stale", async () => {
+    const w = world();
+    const suspended = encode(event(TENANT_SUSPENDED_TYPE, { reason: "spam", statusVersion: 1 }, "018f3c1e-7a00-7000-8000-00000000e002"));
+    const reactivated = encode(event(TENANT_REACTIVATED_TYPE, { statusVersion: 2 }, "018f3c1e-7a00-7000-8000-00000000e003"));
+
+    for (const body of [reactivated, suspended, suspended]) expect(await handleTenantMessage(body, w, w.logger)).toEqual({ kind: "ack" });
+
+    expect(w.store.snapshot().tenantStatuses).toEqual({ [TENANT_A]: { status: "active", statusVersion: 2 } });
+    expect(w.logger.lines.filter((line) => line.message === "A tenant event was handled").map((line) => line.fields)).toMatchObject([
+      { eventType: TENANT_REACTIVATED_TYPE, result: "applied" },
+      { eventType: TENANT_SUSPENDED_TYPE, result: "stale" },
+      { eventType: TENANT_SUSPENDED_TYPE, result: "duplicate" },
+    ]);
+  });
+
+  it("acknowledges a status event without a usable version at warn level, and changes nothing", async () => {
+    const w = world();
+
+    for (const data of [{}, { statusVersion: 0 }, { statusVersion: "2" }]) {
+      expect(await handleTenantMessage(encode(event(TENANT_SUSPENDED_TYPE, data)), w, w.logger)).toEqual({ kind: "ack" });
+    }
+
+    expect(w.logger.lines.map((line) => line.level)).toEqual(["warn", "warn", "warn"]);
+    expect(w.store.snapshot()).toMatchObject({ tenants: [], tenantStatuses: {} });
   });
 
   it("asks for another delivery with the error's code when provisioning fails, and logs the ids, not the body", async () => {
     const w = world();
     const failing = { execute: () => Promise.reject(new UseCaseError("unavailable", "database_down", "The database is down")) };
 
-    const result = await handleTenantCreatedMessage(encode(event(TENANT_CREATED_TYPE, {})), failing, w.logger);
+    const result = await handleTenantMessage(encode(event(TENANT_CREATED_TYPE, {})), { ...w, provision: failing }, w.logger);
 
     expect(result).toEqual({ kind: "nak", reason: "database_down: The database is down" });
     expect(w.logger.lines[0]).toMatchObject({ level: "error", fields: { tenantId: TENANT_A, eventId: "018f3c1e-7a00-7000-8000-00000000e001", correlationId: "corr-1" } });
+  });
+
+  it("asks for another delivery when the status change fails", async () => {
+    const w = world();
+    const failing = { execute: () => Promise.reject(new Error("connection reset")) };
+
+    const result = await handleTenantMessage(encode(event(TENANT_REACTIVATED_TYPE, { statusVersion: 2 })), { ...w, changeStatus: failing }, w.logger);
+
+    expect(result).toEqual({ kind: "nak", reason: "Error: connection reset" });
+    expect(w.logger.lines[0]).toMatchObject({ level: "error", message: "A tenant event could not be processed; it will be delivered again" });
   });
 });
 
