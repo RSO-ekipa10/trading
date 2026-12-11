@@ -3,6 +3,9 @@ import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { DomainError } from "./domain/errors.js";
+import { parseTenantId } from "./domain/tenant.js";
+import { parseCreditAmountText } from "./domain/units.js";
+import { parseUserId } from "./domain/ledger.js";
 import { createLogger } from "./logger.js";
 import { UseCaseError } from "./usecases/errors.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
@@ -31,6 +34,18 @@ async function main(): Promise<number> {
     console.error(USAGE);
     return 2;
   }
+  // Refuse bad input before the database is touched: ensureTenant below creates a schema.
+  let credits: number;
+  try {
+    parseTenantId(tenant);
+    parseUserId(user);
+    credits = parseCreditAmountText(amount, "--amount");
+  } catch (error) {
+    if (!(error instanceof DomainError)) throw error;
+    console.error(error.message);
+    console.error(USAGE);
+    return 2;
+  }
   const url = process.env["DATABASE_URL"];
   if (!url) {
     console.error("DATABASE_URL is not set");
@@ -48,7 +63,7 @@ async function main(): Promise<number> {
     const result = await new GrantCredits({ store, clock: systemClock, ids: randomIds, logger }).execute({
       tenantId: tenant,
       userId: user,
-      amount: Number(amount),
+      amount: credits,
       grantId,
       reason: "seed",
     });

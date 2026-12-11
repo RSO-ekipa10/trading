@@ -114,6 +114,11 @@ export function parseCreditAmount(value: unknown, field = "amount", max = CREDIT
   return value;
 }
 
+/** An amount typed on a command line: plain digits only, so "abc", "1e3", "0x10" and "5.5" are not read as numbers. */
+export function parseCreditAmountText(text: string, field = "amount", max = CREDIT_AMOUNT_MAX): number {
+  return parseCreditAmount(/^\d{1,16}$/.test(text) ? Number(text) : Number.NaN, field, max);
+}
+
 /** Whole credits to microcredits (exact). */
 export function creditsToMicro(credits: number): number {
   if (!Number.isSafeInteger(credits) || credits < 0) throw new DomainError("amount_out_of_range", "Credits must be a non-negative integer");

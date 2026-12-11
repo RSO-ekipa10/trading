@@ -372,7 +372,7 @@ npm run parked -- --consumer payment-events --retry
 
 `seed:credits` grants once per grant id, so repeating a command with the same `--grant-id` prints `duplicate` and changes
 nothing; without `--grant-id` every run grants again. It exits `0` when done and `2` for a bad argument or an invalid
-tenant, user or amount.
+tenant, user or amount (an amount is plain digits, and a bad one is refused before the database is touched).
 
 `parked` prints one entry per parked event (consumer, stream sequence, subject, deliveries and the last error), or `No parked
 events.`. With `--retry` each event runs through the handler of its consumer again and its row is deleted once the handler
