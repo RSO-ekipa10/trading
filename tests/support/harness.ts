@@ -29,6 +29,8 @@ export function signService(client: keyof typeof CLIENT_IDS, options: TokenOptio
 export interface HarnessOptions extends CoreOptions {
   /** The audience the internal port expects; default: the one tokens are signed for. */
   internalAudience?: string;
+  /** Build the internal application with the local events route, as a run without a broker does. */
+  local?: boolean;
 }
 
 /** A log destination that keeps what pino writes, one entry per line. */
@@ -60,6 +62,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const internalApp = buildInternalApp({
     logger,
     useCases: core.useCases,
+    local: options.local ? core.useCases : null,
     auth: { jwks: getKey, issuer: ISSUER, audience: options.internalAudience ?? AUDIENCE, clientClaim: "azp", clients: { ...CLIENT_IDS } },
   });
   await Promise.all([internalApp.ready(), publicApp.ready()]);

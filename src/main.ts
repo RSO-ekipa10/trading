@@ -16,6 +16,9 @@ import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import { PlaceOrder } from "./usecases/place-order.js";
 import type { Logger } from "./usecases/ports.js";
+import { ProvisionTenant } from "./usecases/provision-tenant.js";
+import { RecordMarketEvent } from "./usecases/record-market-event.js";
+import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
 import { ReplaceBotOrders } from "./usecases/replace-bot-orders.js";
 import { requestHash } from "./usecases/support.js";
 import { buildInternalApp } from "./web/internal-app.js";
@@ -112,8 +115,13 @@ async function main(): Promise<void> {
     useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
     auth: publicAuthOptions(config, getKey),
   });
+  // Without a broker nothing consumes the events of the other services, so a local run takes them on the internal port.
+  const local = config.isLocal
+    ? { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps) }
+    : null;
   const internalApp = buildInternalApp({
     logger,
+    local,
     useCases: {
       fundMarket: new FundMarket(deps),
       debitWithdrawal: new DebitWithdrawal(deps),

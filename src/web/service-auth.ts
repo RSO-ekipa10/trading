@@ -70,6 +70,12 @@ export function requireClient(client: ServiceClient): RequestHook {
   };
 }
 
+/** preValidation hook of the local events route: any of the three services, but not a user or an unknown client. */
+export const requireAnyClient: RequestHook = async (request) => {
+  await Promise.resolve();
+  if (callerOf(request).client === null) throw new HttpError(403, "forbidden", "The token does not belong to a known service");
+};
+
 /** The caller of a use case, with the ids that tie the events it writes to this request. */
 export function serviceCallerOf(request: FastifyRequest): ServiceCaller {
   const { client } = callerOf(request);

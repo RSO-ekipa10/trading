@@ -237,6 +237,13 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 `SEED_CREDITS` grants test credits when the process starts; the data is gone when it stops.
 
+Nothing consumes events in this mode, so the internal API also takes them: `POST /v1/internal/local/events` with one
+CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, `MarketResolved`,
+`DepositSucceeded` or `WithdrawalFailed`) applies it as the consumer would and answers `{kind, result}`, for example
+`{"kind":"deposit_succeeded","result":"credited"}`. A token of `markets`, `payments` or `market-maker` is enough. An
+event the consumer would skip is answered `400` with the reason. The route does not exist outside a local run and is
+not in the contracts.
+
 ## What it needs
 
 - An **identity provider** (Keycloak) whose realm issues the user tokens of contract v2 (the organization claim with its

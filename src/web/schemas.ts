@@ -182,6 +182,10 @@ export const schemas = {
     }),
     response: { 200: order, 201: order, ...failures },
   },
+  localEvent: {
+    body: { type: "object" },
+    response: { 200: shape({ kind: text, result: text }), ...failures },
+  },
   getPortfolio: {
     querystring: strictBody([], { limit: { type: "integer", minimum: 1, maximum: MAX_PORTFOLIO_LIMIT } }),
     response: { 200: portfolio, ...failures },
