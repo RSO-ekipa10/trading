@@ -25,6 +25,7 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 # The migrator reads the SQL files at start, from next to dist/.
 COPY migrations ./migrations
+# `node dist/seed-credits.js` and `node dist/replay.js` run from inside the image, against the same DATABASE_URL.
 
 # The unprivileged user of the base image; the chart also requires non-root and a read-only file system.
 USER node

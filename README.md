@@ -183,7 +183,7 @@ and positions are a projection of those events that can be rebuilt from them.
   offer twice or overdraw an account. A refused order leaves nothing behind, its `Idempotency-Key` included.
 - **Replay.** Folding the events of a stream gives its balance and positions; the stored projections must equal that.
   `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
-  every scenario.
+  every scenario. `npm run replay` does it for the database (see "Commands").
 
 ## Storage
 
@@ -274,6 +274,31 @@ CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, 
 event the consumer would skip is answered `400` with the reason. The route does not exist outside a local run and is
 not in the contracts.
 
+## Commands
+
+Two commands work on the database named by `DATABASE_URL`, the same one the service uses. They migrate it first, so they
+run against a fresh database too. After `npm run build`, `npm run seed:credits` and `npm run replay` run on the
+compiled code; inside the image the same commands are `node dist/seed-credits.js` and `node dist/replay.js`.
+
+```bash
+# Test credits for one user. The tenant's schema is made if it does not exist yet.
+npm run seed:credits -- --tenant 018f3c1e-7a00-7000-8000-0000000000aa --user user-1 --amount 5000 --grant-id first-grant
+
+# Compare every tenant's balances and positions with a replay of its ledger; --tenant limits it to one tenant,
+# --rebuild replaces the stored projections with the replayed ones.
+npm run replay
+npm run replay -- --tenant 018f3c1e-7a00-7000-8000-0000000000aa --rebuild
+```
+
+`seed:credits` grants once per grant id, so repeating a command with the same `--grant-id` prints `duplicate` and changes
+nothing; without `--grant-id` every run grants again. It exits `0` when done and `2` for a bad argument or an invalid
+tenant, user or amount.
+
+`replay` prints one line per tenant (`tenant <id>: <events> events, <streams> streams, <n> differences`) and one line for
+each difference. It exits `0` when every projection equals its replay and `1` when one differs or a tenant could not be
+replayed, so it can run as a check. A difference is reported even when `--rebuild` then repairs it. While a stream's
+events cannot be folded, nothing is rebuilt.
+
 ## What it needs
 
 - An **identity provider** (Keycloak) whose realm issues the user tokens of contract v2 (the organization claim with its
@@ -307,7 +332,7 @@ npm run test:integration   # needs Docker: a real PostgreSQL 18 per test file
 the OpenAPI files) and the contract tests: every documented status is provoked and validated, the published events are
 validated against the AsyncAPI file, and the funding and debit calls are checked against the copies of markets' and
 payments' contracts in [`contracts/external`](contracts/external). The PostgreSQL adapter is left out of the coverage
-threshold, because only a database can run it.
+threshold, because only a database can run it; so are the two command line entry points, which only read their arguments.
 
 `npm run test:integration` starts PostgreSQL 18 with Testcontainers and is not part of `npm test`. It covers the
 migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
@@ -327,6 +352,7 @@ conserved, that the replay finds every projection equal and that the database re
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
+| `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts` | The two commands (see "Commands"); `replay-run.ts` walks the tenants and prints the report, so it is tested without a database | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
