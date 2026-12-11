@@ -91,6 +91,21 @@ describe("RuntimeConfigWatcher", () => {
     expect(holder.current()).toEqual(DEFAULT_RUNTIME_SETTINGS.tradingRules);
   });
 
+  it("pauses orders when the first read of the file has an invalid ORDERS_ENABLED, and logs it", async () => {
+    const holder = new RuntimeSettingsHolder(DEFAULT_RUNTIME_SETTINGS);
+    const watcher = new RuntimeConfigWatcher({ path: file, intervalMs: 60_000, defaults: DEFAULT_RUNTIME_SETTINGS, current: () => holder.settings(), logger, onChange: (settings) => holder.replace(settings) });
+
+    await writeFile(file, "ORDERS_ENABLED=flase\n");
+    await watcher.checkNow();
+
+    expect(holder.current().ordersEnabled).toBe(false);
+    expect(logger.lines.filter((line) => line.level === "warn").map((line) => line.fields)).toContainEqual({ file, problem: "ORDERS_ENABLED counts as false until the file holds a valid value" });
+
+    await writeFile(file, "ORDERS_ENABLED=true\n");
+    await watcher.checkNow();
+    expect(holder.current().ordersEnabled).toBe(true);
+  });
+
   it("lets a key of the environment win over the file", async () => {
     const holder = new RuntimeSettingsHolder(DEFAULT_RUNTIME_SETTINGS);
     const watcher = new RuntimeConfigWatcher({ path: file, intervalMs: 60_000, defaults: DEFAULT_RUNTIME_SETTINGS, envKeys: ["ORDER_AMOUNT_MAX"], logger, onChange: (settings) => holder.replace(settings) });

@@ -50,6 +50,7 @@ export interface RuntimeConfigWatcherOptions {
  */
 export class RuntimeConfigWatcher {
   private seen: string | null = null;
+  private applied = false;
   private readFailed = false;
   private timer: NodeJS.Timeout | null = null;
 
@@ -92,7 +93,10 @@ export class RuntimeConfigWatcher {
 
   private apply(content: string): void {
     const { path, defaults, envKeys, current, logger, onChange } = this.options;
-    const { settings, problems } = parseRuntimeFile(content, defaults, envKeys, current?.() ?? defaults);
+    // The first read has nothing from the file in force yet: a typo in ORDERS_ENABLED then pauses instead of resuming.
+    const inForce = this.applied ? (current?.() ?? defaults) : null;
+    const { settings, problems } = parseRuntimeFile(content, defaults, envKeys, inForce);
+    this.applied = true;
     for (const problem of problems) logger.warn({ file: path, problem }, "Ignored a setting of the runtime configuration file");
     onChange(settings);
     logger.info({ file: path, logLevel: settings.logLevel, tradingRules: settings.tradingRules }, "Applied the runtime configuration");
