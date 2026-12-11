@@ -134,7 +134,18 @@ describe("GetBotBook", () => {
       offers: DEFAULT_OFFERS,
       tradeSequence: 0,
       offersPricedOnSequence: 0,
+      maxOffersPerSide: core.rules.rules.maxOffersPerSide,
     });
+  });
+
+  it("tells the limit the rules have at that moment, not the one at start", async () => {
+    const core = await createCore();
+    await openMarket(core);
+
+    core.rules.rules = { ...core.rules.rules, maxOffersPerSide: 4 };
+    expect((await bookOf(core)).maxOffersPerSide).toBe(4);
+    core.rules.rules = { ...core.rules.rules, maxOffersPerSide: 7 };
+    expect((await bookOf(core)).maxOffersPerSide).toBe(7);
   });
 
   it("keeps the sequence the offers were priced on when a trade moves the market's own", async () => {
@@ -160,7 +171,7 @@ describe("GetBotBook", () => {
 
     await expect(bookOf(core, MARKET_2)).rejects.toMatchObject({ kind: "not_found" });
     await expect(bookOf(core, MARKET_3)).rejects.toMatchObject({ kind: "not_found" });
-    await expect(new GetBotBook({ store: withoutTenantStores(core) }).execute({ caller, marketId: MARKET_1 })).rejects.toMatchObject({ kind: "not_found" });
+    await expect(new GetBotBook({ store: withoutTenantStores(core), rules: core.rules }).execute({ caller, marketId: MARKET_1 })).rejects.toMatchObject({ kind: "not_found" });
   });
 
   it("refuses a market id that is not a UUID", async () => {
@@ -211,6 +222,17 @@ describe("ReplaceBotOrders", () => {
     await expect(replaceOffers(core, 0, three)).rejects.toMatchObject({ kind: "validation", fields: [{ field: "offers" }] });
     core.rules.rules = { ...core.rules.rules, maxOffersPerSide: 3 };
     expect((await replaceOffers(core, 0, three)).offers).toHaveLength(3);
+  });
+
+  it("answers the limit it checked the offers against, and the book that follows tells the same", async () => {
+    const core = await createCore();
+    await openMarket(core);
+    core.rules.rules = { ...core.rules.rules, maxOffersPerSide: 2 };
+
+    const book = await replaceOffers(core, 0, [yesAt(300_000), yesAt(310_000)]);
+
+    expect(book.maxOffersPerSide).toBe(2);
+    expect((await bookOf(core)).maxOffersPerSide).toBe(2);
   });
 
   it("measures the close time after it got the lock on the market row", async () => {

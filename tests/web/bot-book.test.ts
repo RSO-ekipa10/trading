@@ -75,6 +75,7 @@ describe("GET bot-book", () => {
       offers: [],
       tradeSequence: 0,
       offersPricedOnSequence: null,
+      maxOffersPerSide: h.core.rules.rules.maxOffersPerSide,
     });
     expectInternalContract(BOOK_PATH, "GET", answer);
   });
@@ -101,8 +102,8 @@ describe("PUT bot-orders", () => {
       { side: "YES", priceMicro: 450_000, sharesMicro: 200 * CREDIT },
       { side: "NO", priceMicro: 600_000, sharesMicro: CREDIT },
     ]);
-    expect(answer.body).toMatchObject({ tradeSequence: 0, offersPricedOnSequence: 0 });
-    expect(Object.keys(answer.body ?? {})).toEqual(["market", "holdings", "offers", "tradeSequence", "offersPricedOnSequence"]);
+    expect(answer.body).toMatchObject({ tradeSequence: 0, offersPricedOnSequence: 0, maxOffersPerSide: h.core.rules.rules.maxOffersPerSide });
+    expect(Object.keys(answer.body ?? {})).toEqual(["market", "holdings", "offers", "tradeSequence", "offersPricedOnSequence", "maxOffersPerSide"]);
     expectInternalContract(ORDERS_PATH, "PUT", answer);
     expect((await getAs(BOOK(MARKET_1))).body?.["offers"]).toHaveLength(3);
   });

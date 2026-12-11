@@ -49,7 +49,7 @@ function buildUseCases() {
     placeOrder: new PlaceOrder({ ...deps, rules }),
     fundMarket: new FundMarket(deps),
     debitWithdrawal: new DebitWithdrawal(deps),
-    getBotBook: new GetBotBook(deps),
+    getBotBook: new GetBotBook({ ...deps, rules }),
     replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
     recordMarketEvent: new RecordMarketEvent(deps),
     recordPaymentEvent: new RecordPaymentEvent(deps),
