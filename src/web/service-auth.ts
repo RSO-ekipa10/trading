@@ -1,7 +1,7 @@
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyRequest } from "fastify";
 import type { ServiceCaller, ServiceClient } from "../usecases/ports.js";
-import { bearerTokenVerifier, readPath, unauthorized } from "./auth.js";
+import { bearerTokenVerifier, checkingHook, readPath, unauthorized } from "./auth.js";
 import type { RequestHook } from "./auth.js";
 import { HttpError } from "./problems.js";
 
@@ -63,18 +63,15 @@ function callerOf(request: FastifyRequest): CallingService {
 
 /** preValidation hook for the one service an endpoint admits: any other client, or a user's token, is a 403 before validation. */
 export function requireClient(client: ServiceClient): RequestHook {
-  return async (request) => {
-    await Promise.resolve();
-    if (callerOf(request).client === client) return;
-    throw new HttpError(403, "forbidden", "The token belongs to another client than this endpoint admits");
-  };
+  return checkingHook((request) => {
+    if (callerOf(request).client !== client) throw new HttpError(403, "forbidden", "The token belongs to another client than this endpoint admits");
+  });
 }
 
 /** preValidation hook of the local events route: any of the three services, but not a user or an unknown client. */
-export const requireAnyClient: RequestHook = async (request) => {
-  await Promise.resolve();
+export const requireAnyClient: RequestHook = checkingHook((request) => {
   if (callerOf(request).client === null) throw new HttpError(403, "forbidden", "The token does not belong to a known service");
-};
+});
 
 /** The caller of a use case, with the ids that tie the events it writes to this request. */
 export function serviceCallerOf(request: FastifyRequest): ServiceCaller {

@@ -15,7 +15,8 @@ export default defineConfig({
       reporter: ["text", "lcov", "json-summary"],
       include: ["src/**/*.ts"],
       // main.ts only wires things together and the tests build the applications themselves; ports.ts holds interfaces.
-      exclude: ["src/main.ts", "src/usecases/ports.ts"],
+      // The PostgreSQL adapter needs a database and is covered by the integration tests.
+      exclude: ["src/main.ts", "src/usecases/ports.ts", "src/adapters/postgres/**"],
       thresholds: { statements: 80, functions: 80, lines: 80 },
     },
   },

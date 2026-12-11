@@ -14,19 +14,19 @@ export interface LocalEventUseCases {
   recordPaymentEvent: RecordPaymentEventUseCase;
 }
 
-type Outcome = { kind: string; result: string };
+type Applied = { kind: string; result: string };
 
 /** A consumer would log and acknowledge an event it cannot use; the caller of this route is told why. */
 const refused = (reason: string) => new ValidationFailed([{ field: "event", message: reason }], `The event is not accepted: ${reason}`);
 
 /** What each consumed type does with its message: read it, then run the use case of the consumer that owns the type. */
-function handlers(local: LocalEventUseCases): Record<string, (body: Record<string, unknown>) => Promise<Outcome>> {
-  const market = async (body: Record<string, unknown>): Promise<Outcome> => {
+function handlers(local: LocalEventUseCases): Record<string, (body: Record<string, unknown>) => Promise<Applied>> {
+  const market = async (body: Record<string, unknown>): Promise<Applied> => {
     const read = readMarketEvent(body);
     if (read.kind === "ignored") throw refused(read.reason);
     return { kind: read.kind, result: await local.recordMarketEvent.execute(read) };
   };
-  const payment = async (body: Record<string, unknown>): Promise<Outcome> => {
+  const payment = async (body: Record<string, unknown>): Promise<Applied> => {
     const read = readPaymentEvent(body);
     if (read.kind === "ignored") throw refused(read.reason);
     return { kind: read.kind, result: await local.recordPaymentEvent.execute(read) };

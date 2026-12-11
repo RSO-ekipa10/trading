@@ -42,6 +42,18 @@ export interface VerifyLog {
 /** A hook that Fastify awaits; whatever it throws becomes the answer. */
 export type RequestHook = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
+/** A hook for a check that needs no await: what the check throws comes out as a rejection, as Fastify expects. */
+export function checkingHook(check: (request: FastifyRequest) => void): RequestHook {
+  return (request) => {
+    try {
+      check(request);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    return Promise.resolve();
+  };
+}
+
 declare module "fastify" {
   interface FastifyRequest {
     /** Set by `authenticate` on the public port once the token is verified. */
@@ -223,13 +235,11 @@ export function requireMember(request: FastifyRequest): Member {
 }
 
 /** preValidation hook of the read routes: a caller without rights is told so before the query is validated. */
-export const memberHook: RequestHook = async (request) => {
-  await Promise.resolve();
+export const memberHook: RequestHook = checkingHook((request) => {
   requireMember(request);
-};
+});
 
 /** preValidation hook of the order route: only traders place orders; tenant admins are refused before the body is read. */
-export const traderHook: RequestHook = async (request) => {
-  await Promise.resolve();
+export const traderHook: RequestHook = checkingHook((request) => {
   if (requireMember(request).role !== "trader") throw new HttpError(403, "forbidden", TRADERS_ONLY_MESSAGE);
-};
+});
