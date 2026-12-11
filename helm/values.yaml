@@ -96,6 +96,41 @@ resources:
     cpu: 50m
     memory: 96Mi
 
+# Network rules of the Pods. The public port admits only the API gateway (and the smoke test of this release), the internal
+# port only Pods whose label app.kubernetes.io/name is in internal.allowedApps (markets, payments, market-maker), and the
+# Pods reach PostgreSQL, NATS, the identity provider (it serves the signing keys) and DNS, nothing else.
+# Needs a network policy engine in the cluster. Sources and destinations are Pods of the release's own namespace, picked by
+# the labels below: check them against the Pods of the other services and the shared PostgreSQL, NATS and identity
+# before switching this on, because a label that matches nothing blocks the service. A managed PostgreSQL outside the
+# cluster would need an ipBlock rule instead.
+networkPolicy:
+  enabled: false
+  gatewayNamespaceLabels:
+    kubernetes.io/metadata.name: gateway
+  gatewayPodLabels:
+    app.kubernetes.io/name: traefik
+  internal:
+    allowedApps:
+      - markets
+      - payments
+      - market-maker
+  egress:
+    dnsNamespaceLabels:
+      kubernetes.io/metadata.name: kube-system
+    # The identity provider serves the keys that verify the tokens.
+    keycloak:
+      port: 8080
+      podLabels:
+        app.kubernetes.io/name: identity
+    nats:
+      port: 4222
+      podLabels:
+        app.kubernetes.io/name: nats
+    postgres:
+      port: 5432
+      podLabels:
+        app.kubernetes.io/name: postgres
+
 # Pod of "helm test": asks the readiness endpoint through the Service.
 smokeTest:
   image: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4

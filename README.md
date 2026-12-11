@@ -406,6 +406,11 @@ Follow-ups outside this repository: create the three clients in the identity pro
 what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
 only would add the rest (DM-07).
 
+Before `networkPolicy.enabled` is switched on in a cluster, check the labels it selects by against the real Pods
+(`networkPolicy.gatewayNamespaceLabels`, `gatewayPodLabels`, `internal.allowedApps` and the `egress` block for PostgreSQL,
+NATS, the identity provider and DNS): a label that matches nothing cuts the service off from what it needs. A managed
+PostgreSQL outside the cluster needs an `ipBlock` rule instead of a pod selector.
+
 ## Tests
 
 ```bash
@@ -471,9 +476,16 @@ schema bounds `SHUTDOWN_DELAY_MS`, `RUNTIME_CONFIG_POLL_MS` and the runtime keys
 `helm lint` and not the rollout. The chart takes `image.digest`; with it the
 Pod pulls the image by digest.
 
+With `networkPolicy.enabled` the chart also creates a NetworkPolicy, which is off by default. The public port admits the
+API gateway (and the smoke test of the release) and the internal port the Pods whose label `app.kubernetes.io/name` is
+`markets`, `payments` or `market-maker`; the gateway never reaches it. The Pods may open connections to PostgreSQL, NATS
+and the identity provider (which serves the signing keys) and to DNS, and to nothing else. A policy filters by port and not
+by path, hence the two ports. It needs a network policy engine in the cluster.
+
 The chart is checked with `helm lint` and `kubeconform` on the dev and the prod values:
 
 ```bash
 helm lint helm -f helm/values-prod.yaml
 helm template trading helm -f helm/values-prod.yaml | kubeconform -strict -summary -ignore-missing-schemas -
+helm template trading helm -f helm/values-prod.yaml --set networkPolicy.enabled=true | kubeconform -strict -summary -ignore-missing-schemas -
 ```

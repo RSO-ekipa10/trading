@@ -74,3 +74,46 @@ describe("runtime settings in the chart", () => {
     expect(deployment).not.toContain("runtime-configmap.yaml");
   });
 });
+
+describe("the NetworkPolicy", () => {
+  const policy = chartFile("helm/templates/networkpolicy.yaml").replace(/\r\n/g, "\n");
+  const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
+    required: string[];
+    properties: { networkPolicy: { required: string[]; additionalProperties: boolean; properties: { internal: { properties: { allowedApps: { items: { pattern: string } } } } } } };
+  };
+
+  it("is rendered only when networkPolicy.enabled is set, and that is off by default", () => {
+    expect(policy.startsWith("{{- if .Values.networkPolicy.enabled }}")).toBe(true);
+    expect(policy.trimEnd().endsWith("{{- end }}")).toBe(true);
+    expect(chartFile("helm/values.yaml")).toMatch(/^networkPolicy:\r?\n {2}enabled: false$/m);
+  });
+
+  it("admits the gateway and the smoke test to the public port, and the listed apps, not the gateway, to the internal one", () => {
+    const [publicRule = "", internalRule = ""] = policy.split("  ingress:\n")[1]?.split("  egress:\n")[0]?.split("    # Funding") ?? [];
+    expect(publicRule).toContain("{ port: http, protocol: TCP }");
+    expect(publicRule).toContain("gatewayNamespaceLabels");
+    expect(publicRule).toContain("app.kubernetes.io/component: smoke-test");
+    expect(internalRule).toContain("{ port: internal, protocol: TCP }");
+    expect(internalRule).toContain(".Values.networkPolicy.internal.allowedApps");
+    expect(internalRule).not.toContain("gateway");
+  });
+
+  it("opens egress to PostgreSQL, NATS, the identity provider and DNS only, and leaves the smoke test Pod out", () => {
+    expect(policy).toContain('range $target := list "postgres" "nats" "keycloak"');
+    expect(policy).toContain("{ port: 53, protocol: UDP }");
+    expect(policy).toContain("{ key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }");
+    expect(policy).toContain("policyTypes: [Ingress, Egress]");
+  });
+
+  it("is part of the values schema, which asks for every part of it and refuses unknown ones", () => {
+    expect(schema.required).toContain("networkPolicy");
+    expect(schema.properties.networkPolicy.required).toEqual(["enabled", "gatewayNamespaceLabels", "gatewayPodLabels", "internal", "egress"]);
+    expect(schema.properties.networkPolicy.additionalProperties).toBe(false);
+  });
+
+  it("takes label values as the Kubernetes name of an app, not free text", () => {
+    const pattern = new RegExp(schema.properties.networkPolicy.properties.internal.properties.allowedApps.items.pattern);
+    for (const value of ["markets", "market-maker", "a", "app.v1_x"]) expect(pattern.test(value), value).toBe(true);
+    for (const value of ["", "-markets", "markets-", "a b", "a/b"]) expect(pattern.test(value), value).toBe(false);
+  });
+});
