@@ -23,6 +23,8 @@ WORKDIR /app
 COPY package.json ./
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The migrator reads the SQL files at start, from next to dist/.
+COPY migrations ./migrations
 
 # The unprivileged user of the base image; the chart also requires non-root and a read-only file system.
 USER node

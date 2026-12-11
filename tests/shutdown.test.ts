@@ -8,7 +8,7 @@ const quietLogger: Logger = { info: () => undefined, warn: () => undefined, erro
 const never = (): Promise<void> => new Promise<void>(() => undefined);
 
 /** Steps that note their name in `order`; `closeServer` can be replaced to make the close fail or hang. */
-function stepsWithLog(closeServer?: () => Promise<void>) {
+function stepsWithLog(closeServer?: () => Promise<void>, closeDatabase?: () => Promise<void>) {
   const order: string[] = [];
   const steps: ShutdownSteps = {
     drain: () => {
@@ -18,6 +18,12 @@ function stepsWithLog(closeServer?: () => Promise<void>) {
       closeServer ??
       (() => {
         order.push("closeServer");
+        return Promise.resolve();
+      }),
+    closeDatabase:
+      closeDatabase ??
+      (() => {
+        order.push("closeDatabase");
         return Promise.resolve();
       }),
   };
@@ -44,7 +50,7 @@ describe("shutdown sequence", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await running;
-    expect(order).toEqual(["drain", "closeServer"]);
+    expect(order).toEqual(["drain", "closeServer", "closeDatabase"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -52,7 +58,7 @@ describe("shutdown sequence", () => {
     const { order, steps } = stepsWithLog();
     const exit = vi.fn();
     await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGINT");
-    expect(order).toEqual(["drain", "closeServer"]);
+    expect(order).toEqual(["drain", "closeServer", "closeDatabase"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -61,7 +67,7 @@ describe("shutdown sequence", () => {
     const exit = vi.fn();
     const shutdown = createShutdown(steps, { logger: quietLogger, delayMs: 0, exit });
     await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT"), shutdown("SIGTERM")]);
-    expect(order).toEqual(["drain", "closeServer"]);
+    expect(order).toEqual(["drain", "closeServer", "closeDatabase"]);
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
@@ -72,6 +78,21 @@ describe("shutdown sequence", () => {
     await createShutdown(steps, { logger: { ...quietLogger, error }, delayMs: 0, exit })("SIGTERM");
     expect(error).toHaveBeenCalledWith({ err: expect.objectContaining({ message: "stuck" }) }, "Shutdown failed");
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("exits with 1 when the database pool does not close", async () => {
+    const { order, steps } = stepsWithLog(undefined, () => Promise.reject(new Error("pool stuck")));
+    const exit = vi.fn();
+    await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit })("SIGTERM");
+    expect(order).toEqual(["drain", "closeServer"]);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("leaves the database alone when the server does not close", async () => {
+    const closeDatabase = vi.fn(() => Promise.resolve());
+    const { steps } = stepsWithLog(() => Promise.reject(new Error("stuck")), closeDatabase);
+    await createShutdown(steps, { logger: quietLogger, delayMs: 0, exit: vi.fn() })("SIGTERM");
+    expect(closeDatabase).not.toHaveBeenCalled();
   });
 
   describe("watchdog", () => {

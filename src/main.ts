@@ -1,6 +1,9 @@
 import { createRemoteJWKSet } from "jose";
 import type { JWTVerifyGetKey } from "jose";
+import type pg from "pg";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { runMigrations } from "./adapters/postgres/migrate.js";
+import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
@@ -15,7 +18,7 @@ import { GetQuote } from "./usecases/get-quote.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import { PlaceOrder } from "./usecases/place-order.js";
-import type { Logger } from "./usecases/ports.js";
+import type { Logger, Store } from "./usecases/ports.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
 import { RecordMarketEvent } from "./usecases/record-market-event.js";
 import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
@@ -29,6 +32,10 @@ import type { ServiceAuthOptions } from "./web/service-auth.js";
 // Composition root: the only place that knows the concrete store, clock and web applications.
 
 const JWKS_TIMEOUT_MS = 3000;
+
+/** A database that is still starting when the Pod does gets this many tries, three seconds apart. */
+const MIGRATION_ATTEMPTS = 10;
+const MIGRATION_RETRY_MS = 3000;
 
 /** The configuration, or the process ends with the list of problems. */
 function readConfigOrExit(): Config {
@@ -79,8 +86,27 @@ function watchRuntimeFile(config: Config, rules: RuntimeSettingsHolder, logger: 
   });
 }
 
+/** The pool of the configured database, migrated; null when none is configured (a local run, which keeps everything in memory). */
+async function connectDatabase(config: Config, logger: Logger): Promise<pg.Pool | null> {
+  if (config.databaseUrl === null) return null;
+  const pool = createPool(config.databaseUrl, config.databasePoolMax, logger);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await runMigrations(pool, logger);
+      return pool;
+    } catch (error) {
+      if (attempt >= MIGRATION_ATTEMPTS) {
+        await pool.end().catch(() => undefined);
+        throw error;
+      }
+      logger.warn({ attempt, err: error }, "The database is not ready for migrations, trying again");
+      await new Promise((resolve) => setTimeout(resolve, MIGRATION_RETRY_MS));
+    }
+  }
+}
+
 /** Test credits are seed data of a local run. Each entry is granted once, because its grant id comes from its content. */
-async function grantSeedCredits(config: Config, store: MemoryStore, grantCredits: GrantCredits, logger: Logger): Promise<void> {
+async function grantSeedCredits(config: Config, store: Store, grantCredits: GrantCredits, logger: Logger): Promise<void> {
   for (const entry of config.seedCredits) {
     await store.ensureTenant(entry.tenantId, systemClock.now());
     const grantId = `seed-${requestHash(entry).slice(0, 32)}`;
@@ -97,10 +123,16 @@ async function main(): Promise<void> {
   const rules = new RuntimeSettingsHolder(runtimeSettingsOf(config));
   const runtimeConfig = watchRuntimeFile(config, rules, logger);
 
-  // Until a database exists everything lives in memory. No TenantCreated event arrives to register a tenant, so the
-  // store registers it on first use.
-  logger.warn({}, "Keeping all data in memory");
-  const store = new MemoryStore({ autoProvision: true, logger });
+  // loadConfig lets only a local run go without a database. Nothing delivers TenantCreated to such a run, so its memory
+  // store registers a tenant on first use.
+  const pool = await connectDatabase(config, logger);
+  let store: Store;
+  if (pool === null) {
+    logger.warn({}, "DATABASE_URL is not set: keeping all data in memory");
+    store = new MemoryStore({ autoProvision: true, logger });
+  } else {
+    store = new PostgresStore(pool, logger);
+  }
   const deps = { store, clock: systemClock, ids: randomIds, logger };
 
   // Set by the first SIGTERM; the readiness probe reports it.
@@ -148,6 +180,9 @@ async function main(): Promise<void> {
       closeServer: async () => {
         await Promise.all([publicApp.close(), internalApp.close()]);
         await runtimeConfig?.stop();
+      },
+      closeDatabase: async () => {
+        await pool?.end();
       },
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },

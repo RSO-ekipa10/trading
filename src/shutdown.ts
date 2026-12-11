@@ -9,6 +9,8 @@ export type ShutdownSteps = {
   drain: () => void;
   /** Stops accepting connections and lets the requests in flight finish. */
   closeServer: () => Promise<void>;
+  /** Ends the database pool, if there is one; after the server, whose requests in flight still use it. */
+  closeDatabase: () => Promise<void>;
 };
 
 /** Takes the name of the signal that asked for the shutdown. */
@@ -69,6 +71,7 @@ export function createShutdown(
     try {
       if (delayMs > 0) await pause(delayMs);
       await steps.closeServer();
+      await steps.closeDatabase();
       logger.info({}, "Stopped");
     } catch (error) {
       logger.error({ err: error }, "Shutdown failed");

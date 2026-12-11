@@ -38,6 +38,7 @@ spec:
             {{- end }}
           envFrom:
             - configMapRef: { name: {{ $fullname }} }
+            - secretRef: { name: {{ .Values.existingSecret }}, optional: true }
           {{- range $kind := list "startup" "readiness" "liveness" }}
           {{ $kind }}Probe:
             {{- include "trading.httpProbe" (get $probes $kind) | nindent 12 }}
