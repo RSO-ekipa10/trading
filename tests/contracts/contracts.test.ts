@@ -330,6 +330,23 @@ describe("the problem of a refused PUT bot-orders", () => {
   });
 });
 
+describe("the problem of an order in a suspended organization", () => {
+  it("is a 403 with the code tenant_suspended that the public contract lists, and the internal contract stays as it was", async () => {
+    const own = await createHarness();
+    await openMarket(own.core);
+    await grant(own.core, TRADER, 100);
+    await own.core.useCases.changeTenantStatus.execute({ eventId: "status-1", eventType: TENANT_SUSPENDED_TYPE, tenantId: TENANT_A, correlationId: null, status: "suspended", statusVersion: 1 });
+
+    const answer = await post(own, newKey(own.core), buy());
+
+    expect(answer.status).toBe(403);
+    expect(answer.body).toMatchObject({ code: "tenant_suspended", type: "urn:chance:problem:tenant-suspended" });
+    expect(responseErrorsIn(openapi, "/v1/trading/orders", "POST", 403, answer.body)).toEqual([]);
+    expect(JSON.stringify(internalOpenapi)).not.toContain("tenant_suspended");
+    await own.close();
+  });
+});
+
 describe("the offer limit of the bot book", () => {
   it("is an integer from 1 to 50 that the contract requires, in GET bot-book and in the book PUT bot-orders answers", async () => {
     const read = await internal(h, "GET", bookUrl(MARKET_1), "market-maker");

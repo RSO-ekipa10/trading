@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ConcurrentUpdate } from "../../src/usecases/errors.js";
+import { TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE } from "../../src/domain/tenant.js";
 import { CREDIT, fundInput, grant, marketClosed, openMarket } from "../usecases/core.js";
-import { CREATOR, MARKET_1, MARKET_2, TENANT_B, TRADER } from "../support/fakes.js";
-import { asTenantAdmin, asTrader, call, createHarness, expectPublicContract, newKey, withKey } from "../support/harness.js";
+import { CREATOR, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER } from "../support/fakes.js";
+import { asTenantAdmin, asTrader, call, callInternal, createHarness, expectPublicContract, newKey, signService, withKey } from "../support/harness.js";
 import type { Answer, Harness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
@@ -403,5 +404,54 @@ describe("GET /v1/trading/portfolio", () => {
     expect(answer.status).toBe(503);
     expect(answer.headers["retry-after"]).toBe("5");
     expectPublicContract(PORTFOLIO, "GET", answer);
+  });
+});
+
+describe("a suspended organization", () => {
+  let h: Harness;
+  const setStatus = (status: "suspended" | "active", statusVersion: number) =>
+    h.core.useCases.changeTenantStatus.execute({
+      eventId: `status-${String(statusVersion)}`,
+      eventType: status === "suspended" ? TENANT_SUSPENDED_TYPE : TENANT_REACTIVATED_TYPE,
+      tenantId: TENANT_A,
+      correlationId: null,
+      status,
+      statusVersion,
+    });
+  beforeAll(async () => {
+    h = await createHarness();
+    await openMarket(h.core);
+    await grant(h.core, TRADER, 500);
+  });
+  afterAll(() => h.close());
+
+  it("is refused an order with 403 tenant_suspended, and buys nothing, until it is reactivated", async () => {
+    await setStatus("suspended", 1);
+    const key = newKey(h.core);
+    const place = () => call(h, "POST", ORDERS, { user: asTrader(), body: orderBody(MARKET_1), headers: withKey(key) });
+
+    const refused = await place();
+
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ type: "urn:chance:problem:tenant-suspended", status: 403, code: "tenant_suspended", instance: ORDERS });
+    expect(refused.headers["cache-control"]).toBe("private, no-store");
+    expectPublicContract(ORDERS, "POST", refused);
+    expect(h.core.store.snapshot().outbox.filter((row) => row.type.endsWith(".TradeExecuted.v1"))).toEqual([]);
+
+    await setStatus("active", 2);
+    expect((await place()).status).toBe(201);
+  });
+
+  it("still quotes and shows the portfolio, and the market maker still reads and quotes the book", async () => {
+    await setStatus("suspended", 3);
+
+    const quote = await call(h, "GET", quoteUrl(MARKET_1), { user: asTrader() });
+    const portfolio = await call(h, "GET", PORTFOLIO, { user: asTrader() });
+    const book = await callInternal(h, "GET", `/v1/internal/markets/${MARKET_1}/bot-book`, { token: await signService("market-maker") });
+
+    expect([quote.status, portfolio.status, book.status]).toEqual([200, 200, 200]);
+    expectPublicContract(QUOTE, "GET", quote);
+    expectPublicContract(PORTFOLIO, "GET", portfolio);
+    await setStatus("active", 4);
   });
 });

@@ -157,9 +157,9 @@ export type PlacedOrder = {
 /**
  * A trader's buy for exactly `amount` credits from the cheapest offers, fill or kill, in one transaction; tenant admins
  * are refused. A completed key answers with its stored result before the runtime rules apply (REL-03), so a retry of an
- * executed order still succeeds after ORDER_AMOUNT_MAX was lowered or ORDERS_ENABLED switched off.
+ * executed order still succeeds after ORDER_AMOUNT_MAX was lowered, ORDERS_ENABLED switched off or the tenant suspended.
  * Errors: Forbidden, ValidationFailed, NotFound, MarketNotOpen, InsufficientCredits, Conflict insufficient_liquidity,
- * PriceLimitExceeded, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady.
+ * PriceLimitExceeded, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady, TenantSuspended.
  */
 export type PlaceOrderUseCase = UseCase<PlaceOrderInput, PlacedOrder>;
 

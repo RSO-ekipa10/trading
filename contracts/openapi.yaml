@@ -17,6 +17,11 @@ info:
       `trader` or `tenant-admin`, or the realm role `platform-admin` (which sees no tenant data at all).
     - Only traders may place orders. Tenant admins settle markets, so their orders get `403`.
 
+    Suspended organizations
+    - The platform admin can suspend an organization. Until it is reactivated, `POST /v1/trading/orders` answers `403`
+      with the code `tenant_suspended`. Quotes and the portfolio work as before, and so do deposits and withdrawals, so
+      members can still see and withdraw their credits.
+
     Units
     - `amount` is a whole number of credits (1 credit = 1 EUR cent, the unit payments uses).
     - Every other quantity is an exact integer in micro-units. Fields ending in `Micro` hold microcredits
@@ -142,7 +147,15 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          description: |
+            The token does not allow orders (code `forbidden`: it is not a trader's, or it belongs to a platform admin or
+            names no tenant), or the caller's organization is suspended (code `tenant_suspended`). Nothing is bought and
+            the `Idempotency-Key` is not remembered, so the order can be sent again once the organization is reactivated.
+            A key that completed before still answers `200` with its stored result.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -720,6 +733,7 @@ components:
             - market_not_open
             - price_limit_exceeded
             - tenant_not_ready
+            - tenant_suspended
         errors:
           type: array
           items:

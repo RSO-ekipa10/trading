@@ -116,12 +116,28 @@ request.
 - `409` on an order: `market_not_open` (not open, not funded or past its close time), `insufficient_credits`,
   `insufficient_liquidity`, `price_limit_exceeded`. A refused order is not stored under its key, so the key can be used
   again once the cause is gone.
+- `403 tenant_suspended` on an order: the organization is suspended (see "Suspended organizations").
 - `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
 - `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
   (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
   changing under the order (`concurrent_update`) or orders are paused (`orders_paused`, runtime key `ORDERS_ENABLED`).
 - An amount above `ORDER_AMOUNT_MAX` is `400`. A retry of an order that already went through answers `200` with the
-  stored result, even after the maximum was lowered or orders were paused.
+  stored result, even after the maximum was lowered, orders were paused or the organization was suspended.
+
+## Suspended organizations
+
+The platform admin can suspend an organization. The tenants service then publishes `TenantSuspended`, and
+`TenantReactivated` when it works again; trading keeps each tenant's status from them (see "Consumed events").
+
+While a tenant is suspended, `POST /v1/trading/orders` answers `403` with the code `tenant_suspended`
+(`urn:chance:problem:tenant-suspended`) and nothing is bought. The refused order stores no key, so the same order can be
+sent again after the reactivation. A key that completed before still answers `200` with its stored result: nothing is
+bought a second time.
+
+Everything else keeps working, so members can still see their credits and withdraw them: quotes and the portfolio,
+deposits, the debit and the refund of a withdrawal, settlement of a resolved market, funding a market, and the market
+maker's routes on the internal port. The status is read when an order arrives, so a suspension holds from the next
+request on and a reactivation lifts it the same way.
 
 ## Internal API
 
