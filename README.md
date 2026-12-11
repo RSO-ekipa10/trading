@@ -327,6 +327,20 @@ APP_ENV=local SEED_CREDITS=018f3c1e-7a00-7000-8000-0000000000aa/user-1=5000 npm 
 
 `SEED_CREDITS` grants test credits when the process starts; the data is gone when it stops.
 
+To run against the real dependencies, [`compose.yaml`](compose.yaml) starts PostgreSQL 18 and NATS with JetStream, both on
+the loopback address, with their data in volumes:
+
+```bash
+docker compose up -d
+npm run build
+APP_ENV=local DATABASE_URL=postgres://trading@localhost:5432/trading NATS_URL=nats://localhost:4222 npm start
+docker compose --profile app up --build   # or the service itself in a container, on 8080 and 8091
+```
+
+With a database a tenant's schema appears when its `TenantCreated` event arrives, so run the tenants service against the
+same NATS, or give `SEED_CREDITS` (or `npm run seed:credits`), which make the schema themselves. A user of a tenant that is
+not there yet gets `503 tenant_not_ready`. The compose database has no password and is not published beyond the host.
+
 Without `NATS_URL` the events trading writes are only logged and nothing consumes the events of other services, so the internal API takes them (with a broker the consumers do, and the route is gone): `POST /v1/internal/local/events` with one
 CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, `MarketResolved`,
 `DepositSucceeded` or `WithdrawalFailed`) applies it as the consumer would and answers `{kind, result}`, for example
