@@ -161,16 +161,24 @@ class Settings {
 
 /**
  * The runtime keys on top of `startup`, which stands in for a key that is not set. A key that is set but invalid takes
- * its value from `inForce`, the settings now running, so a typo never undoes an override.
+ * its value from `inForce`, the settings now running, so a typo never undoes an override. With `inForce` null nothing
+ * is running yet: a key falls back to `startup`, except ORDERS_ENABLED, which then counts as false so that a typo
+ * never lifts a pause after a restart.
  */
-function readRuntime(settings: Settings, startup: RuntimeSettings, inForce: RuntimeSettings = startup): RuntimeSettings {
-  const [from, now] = [startup.tradingRules, inForce.tradingRules];
+function readRuntime(settings: Settings, startup: RuntimeSettings, inForce: RuntimeSettings | null = startup): RuntimeSettings {
+  const [from, now] = [startup.tradingRules, (inForce ?? startup).tradingRules];
+  const ordersEnabled = (): boolean => {
+    const problemsBefore = settings.problems.length;
+    const value = settings.flag("ORDERS_ENABLED", from.ordersEnabled, inForce === null ? false : now.ordersEnabled);
+    if (inForce === null && settings.problems.length > problemsBefore) settings.problems.push("ORDERS_ENABLED counts as false until the file holds a valid value");
+    return value;
+  };
   return {
-    logLevel: settings.oneOf("LOG_LEVEL", LOG_LEVELS, startup.logLevel, inForce.logLevel),
+    logLevel: settings.oneOf("LOG_LEVEL", LOG_LEVELS, startup.logLevel, (inForce ?? startup).logLevel),
     tradingRules: {
       orderAmountMax: settings.integer("ORDER_AMOUNT_MAX", from.orderAmountMax, 1, CREDIT_AMOUNT_MAX, now.orderAmountMax),
       maxOffersPerSide: settings.integer("MAX_OFFERS_PER_SIDE", from.maxOffersPerSide, 1, MAX_OFFERS_PER_SIDE_LIMIT, now.maxOffersPerSide),
-      ordersEnabled: settings.flag("ORDERS_ENABLED", from.ordersEnabled, now.ordersEnabled),
+      ordersEnabled: ordersEnabled(),
     },
   };
 }
@@ -310,11 +318,12 @@ function runtimeFileValues(content: string, problems: string[]): Map<string, str
 
 /**
  * Reads the runtime file. A key the file leaves out takes its `startup` value, so deleting a line undoes an override.
- * A key with an invalid value keeps the one in `inForce` (default `startup`): a typo such as ORDERS_ENABLED=flase must
- * not lift a pause. A key in `setInEnv` keeps its environment value (ADR-037). Never throws: a running service keeps
- * working with what it has.
+ * A key with an invalid value keeps the one in `inForce`: a typo such as ORDERS_ENABLED=flase must not lift a pause.
+ * Without `inForce` (the first read, nothing running from the file yet) such a key takes its `startup` value, and
+ * ORDERS_ENABLED takes false. A key in `setInEnv` keeps its environment value (ADR-037). Never throws: a running
+ * service keeps working with what it has.
  */
-export function parseRuntimeFile(content: string, startup: RuntimeSettings, setInEnv: readonly string[] = [], inForce: RuntimeSettings = startup): RuntimeFileResult {
+export function parseRuntimeFile(content: string, startup: RuntimeSettings, setInEnv: readonly string[] = [], inForce: RuntimeSettings | null = null): RuntimeFileResult {
   const problems: string[] = [];
   const values = runtimeFileValues(content, problems);
   for (const key of setInEnv) {

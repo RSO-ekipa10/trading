@@ -208,4 +208,21 @@ describe("runtime file (ADR-037)", () => {
     expect(parseRuntimeFile("ORDER_AMOUNT_MAX=300", startup, [], running).settings).toEqual({ ...startup, tradingRules: { ...startup.tradingRules, orderAmountMax: 300 } });
     expect(parseRuntimeFile("", startup, [], running).settings).toEqual(startup);
   });
+
+  it("counts an invalid ORDERS_ENABLED as false at startup, when nothing from the file is running yet, and logs it", () => {
+    expect(startup.tradingRules.ordersEnabled).toBe(true);
+
+    const { settings, problems } = parseRuntimeFile("ORDERS_ENABLED=flase\nORDER_AMOUNT_MAX=5O", startup);
+
+    expect(settings).toEqual({ ...startup, tradingRules: { ...startup.tradingRules, ordersEnabled: false } });
+    expect(problems).toEqual([
+      "ORDER_AMOUNT_MAX must be an integer from 1 to 1000000",
+      "ORDERS_ENABLED must be true or false",
+      "ORDERS_ENABLED counts as false until the file holds a valid value",
+    ]);
+  });
+
+  it("keeps the environment's invalid ORDERS_ENABLED a startup problem", () => {
+    expect(problemsOf({ ...AUTH_ENV, ORDERS_ENABLED: "flase" })).toEqual(["ORDERS_ENABLED must be true or false"]);
+  });
 });

@@ -51,6 +51,8 @@ function compare(streamId: string, replayed: AccountState | undefined, stored: A
   const found: ProjectionDifference[] = [];
   if (replayed.balanceMicro !== stored.balanceMicro) found.push({ streamId, what: "balance", expected: replayed.balanceMicro, actual: stored.balanceMicro });
   if (replayed.version !== stored.version) found.push({ streamId, what: "version", expected: replayed.version, actual: stored.version });
+  // Settlement pays the owner found in the projection.
+  if (replayed.ownerId !== stored.ownerId) found.push({ streamId, what: "owner", expected: replayed.ownerId, actual: stored.ownerId });
   const want = nonEmptyPositions(replayed);
   const have = nonEmptyPositions(stored);
   for (const marketId of new Set([...Object.keys(want), ...Object.keys(have)])) {

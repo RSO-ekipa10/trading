@@ -77,15 +77,19 @@ describe("ListOpenMarkets", () => {
   });
 
   it("pages with a cursor that continues after the last market, from one tenant into the next", async () => {
-    const core = await threeOpenMarkets();
+    // Tenant B's market id sorts before both of tenant A's, so a cursor that ordered by market id alone would skip it.
+    const core = await createCore();
+    await openMarket(core, { marketId: MARKET_3, offers: [] });
+    await openMarket(core, { marketId: MARKET_4, offers: [], creatorId: "admin-2" });
+    await openMarket(core, { marketId: MARKET_1, offers: [], tenantId: TENANT_B });
 
     const first = await list(core, { limit: 2 });
     const second = await list(core, { limit: 2, cursor: first.nextCursor });
-    expect([marketIds(first), marketIds(second)]).toEqual([[MARKET_1, MARKET_2], [MARKET_3]]);
-    expect([first.nextCursor, second.nextCursor]).toEqual([encodeMarketCursor({ tenantId: TENANT_A, marketId: MARKET_2 }), null]);
+    expect([marketIds(first), marketIds(second)]).toEqual([[MARKET_3, MARKET_4], [MARKET_1]]);
+    expect([first.nextCursor, second.nextCursor]).toEqual([encodeMarketCursor({ tenantId: TENANT_A, marketId: MARKET_4 }), null]);
 
     const single = await list(core, { limit: 1 });
-    expect(marketIds(await list(core, { limit: 1, cursor: single.nextCursor }))).toEqual([MARKET_2]);
+    expect(marketIds(await list(core, { limit: 1, cursor: single.nextCursor }))).toEqual([MARKET_4]);
     expect((await list(core, { limit: 3 })).nextCursor).toBeNull();
   });
 
@@ -257,7 +261,7 @@ describe("ReplaceBotOrders", () => {
       await openMarket(core);
       await core.useCases.recordMarketEvent.execute(event(core));
 
-      await expect(replaceOffers(core, 0, DEFAULT_OFFERS)).rejects.toMatchObject({ code: "market_not_open", details: { status } });
+      await expect(replaceOffers(core, 0, DEFAULT_OFFERS)).rejects.toMatchObject({ code: "market_not_open", details: { marketStatus: status } });
     });
   });
 

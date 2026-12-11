@@ -41,7 +41,9 @@ file's value for it is ignored and logged.
   counts. The service reads it at start and then every `RUNTIME_CONFIG_POLL_MS`.
 - A key the file leaves out takes its startup value, so deleting a line undoes an override.
 - A value that is invalid (`ORDERS_ENABLED=flase`, `ORDER_AMOUNT_MAX=5O`) keeps the value in force, not the startup
-  value, so a typo never lifts a pause. A misspelled key name is only logged.
+  value, so a typo never lifts a pause. At startup nothing is in force yet: an invalid `ORDERS_ENABLED` then counts as
+  `false` and is logged, and the other keys take their startup value. In the environment an invalid value stops the
+  start. A misspelled key name is only logged.
 - A missing or unreadable file never stops the service: it keeps its settings and logs the problem once.
 
 In the chart the four keys are the `runtime` block of the values. They are rendered into a second ConfigMap,
@@ -49,6 +51,11 @@ In the chart the four keys are the `runtime` block of the values. They are rende
 update). The Deployment's checksum annotation leaves it out on purpose: a change reaches the running Pods within about a
 minute and does not restart them. The four keys live only there, so a value never has two sources.
 `ORDERS_ENABLED=false` pauses trading in an incident without a deploy.
+
+**Changing a runtime key in the cluster.** The default way is a release:
+`helm upgrade trading ./helm -n prod --reuse-values --set-string runtime.<KEY>=<value>`, previewed first with
+`--dry-run=server`. Editing the ConfigMap `trading-runtime` by hand is only the incident path. The next deploy from the
+pipeline renders the values in Git again, so a lasting change goes into `helm/values-prod.yaml` through a pull request.
 
 ## API
 

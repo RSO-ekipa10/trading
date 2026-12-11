@@ -293,7 +293,7 @@ paths:
           description: |
             The set was not applied. The `code` is one of:
             `stale_sequence` (`tradeSequence` holds the current value),
-            `market_not_open` (with `status`; MarketClosed has already cancelled every offer), or
+            `market_not_open` (with `marketStatus`; MarketClosed has already cancelled every offer), or
             `insufficient_holdings` (with `side`, `offeredMicro` and `availableMicro`).
           content:
             application/problem+json:

@@ -59,6 +59,19 @@ describe("ReplayLedger", () => {
     expect((await repos.accounts.load(`account:${TRADER}`))?.balanceMicro).toBe(1);
   });
 
+  it("names a stored projection whose owner differs from the replayed one, and rebuilds it", async () => {
+    const core = await createCore();
+    await grant(core, TRADER, 10);
+    const repos = await tenantRepos(core);
+    const account = await repos.accounts.load(`account:${TRADER}`);
+    await repos.accounts.save({ ...account!, ownerId: "someone-else" }, core.clock.now());
+
+    const report = await core.useCases.replayLedger.execute({ tenantId: TENANT_A, rebuild: true });
+
+    expect(report.differences).toEqual([{ streamId: `account:${TRADER}`, what: "owner", expected: TRADER, actual: "someone-else" }]);
+    expect((await repos.accounts.load(`account:${TRADER}`))?.ownerId).toBe(TRADER);
+  });
+
   it("rebuilds the projections from the ledger when asked, and still reports what it found", async () => {
     const core = await createCore();
     await grant(core, TRADER, 10);
