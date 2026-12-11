@@ -3,6 +3,8 @@ import type { AccountState, Holding } from "../../domain/ledger.js";
 import { MARKET_STATUSES } from "../../domain/market-state.js";
 import type { MarketState } from "../../domain/market-state.js";
 import { sortOffers } from "../../domain/order-book.js";
+import { INITIAL_STATUS_VERSION } from "../../domain/tenant.js";
+import type { TenantStatus } from "../../domain/tenant.js";
 import { isMicroQuantity, isOutcome, isPriceMicro, isSide } from "../../domain/units.js";
 import { LedgerConflict } from "../../usecases/errors.js";
 import type {
@@ -52,6 +54,8 @@ interface IdempotencyRow {
 /** Everything the store holds. A snapshot is a deep copy of it, for tests to look at. */
 export interface MemorySnapshot {
   tenants: string[];
+  /** The status of the tenants an event has changed; a tenant that is absent is active at version 0. */
+  tenantStatuses: Record<string, { status: TenantStatus; statusVersion: number }>;
   /** Events a consumer gave up on. */
   parked: ParkedEvent[];
   /** market id -> tenant id */
@@ -70,7 +74,7 @@ interface Access {
   run: <T>(operation: () => T) => Promise<T>;
 }
 
-const emptyWorld = (): MemorySnapshot => ({ tenants: [], directory: {}, withdrawals: {}, outbox: [], inbox: [], parked: [], tenantData: {} });
+const emptyWorld = (): MemorySnapshot => ({ tenants: [], tenantStatuses: {}, directory: {}, withdrawals: {}, outbox: [], inbox: [], parked: [], tenantData: {} });
 const emptyTenantData = (): TenantData => ({ ledger: [], accounts: [], marketStates: [], botOrders: [], idempotency: [] });
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -165,6 +169,15 @@ function sharedRepositories(access: Access): SharedRepositories {
         }),
       isRegistered: (tenantId) => run(() => data().tenants.includes(tenantId)),
       list: () => run(() => [...data().tenants]),
+      applyStatus: (tenantId, status, statusVersion) =>
+        run(() => {
+          const world = data();
+          if (!world.tenants.includes(tenantId)) throw new Error(`The tenant ${tenantId} is not registered`);
+          if (statusVersion <= (world.tenantStatuses[tenantId]?.statusVersion ?? INITIAL_STATUS_VERSION)) return false;
+          world.tenantStatuses[tenantId] = { status, statusVersion };
+          return true;
+        }),
+      isSuspended: (tenantId) => run(() => data().tenantStatuses[tenantId.toLowerCase()]?.status === "suspended"),
     },
     marketDirectory: {
       register: (marketId, tenantId) =>

@@ -1,0 +1,354 @@
+asyncapi: 3.0.0
+info:
+  title: Chance tenants events
+  version: 0.1.0
+  description: |
+    The integration events that the tenants service publishes to NATS JetStream. It consumes none itself.
+
+    - Every message body is a whole CloudEvent 1.0 in structured JSON mode.
+    - Stream `TENANTS` holds the subjects `chance.tenants.>`, on file storage with limits retention; it keeps a message
+      30 days and drops a repeated `Nats-Msg-Id` within 2 minutes. That header carries the event `id`.
+    - A message goes to the subject `chance.tenants.<Event>.<tenantId>`.
+    - Delivery is at least once, and the events of one tenant arrive in the order they were written. A consumer drops
+      repeats by the event `id`, takes the tenant from `tenantid` and ignores fields it does not know.
+    - People appear by id only, never by name or e-mail. The name and slug of a tenant are organization data and
+      travel in TenantCreated.
+    - A membership is the pair of `tenantid` and `data.userId`. The user id alone does not name it: `subject`
+      (`member/<userId>`) is unique only within the tenant of `tenantid`, and a user may become a member of further
+      tenants, each with a role of its own.
+defaultContentType: application/json
+servers:
+  nats:
+    host: nats:4222
+    protocol: nats
+    description: NATS with JetStream behind its Kubernetes Service name; localhost:4222 when run locally
+
+channels:
+  tenantCreated:
+    address: chance.tenants.TenantCreated.{tenantId}
+    description: A user created a tenant and became its first tenant admin
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      TenantCreated:
+        $ref: '#/components/messages/TenantCreated'
+  memberJoined:
+    address: chance.tenants.MemberJoined.{tenantId}
+    description: A user joined a tenant (created it, accepted an invite or used a share link)
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      MemberJoined:
+        $ref: '#/components/messages/MemberJoined'
+  memberRoleChanged:
+    address: chance.tenants.MemberRoleChanged.{tenantId}
+    description: A tenant admin gave a member the other role
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      MemberRoleChanged:
+        $ref: '#/components/messages/MemberRoleChanged'
+  tenantSuspended:
+    address: chance.tenants.TenantSuspended.{tenantId}
+    description: |
+      The platform admin froze the tenant. Consumers refuse its changes from now on (403 `tenant_suspended`) and keep
+      serving reads; an event whose `statusVersion` is not above the one a consumer has changes nothing.
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      TenantSuspended:
+        $ref: '#/components/messages/TenantSuspended'
+  tenantReactivated:
+    address: chance.tenants.TenantReactivated.{tenantId}
+    description: The tenant works again; the same version rule applies
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      TenantReactivated:
+        $ref: '#/components/messages/TenantReactivated'
+
+operations:
+  publishTenantCreated:
+    action: send
+    channel:
+      $ref: '#/channels/tenantCreated'
+    summary: Written in the same transaction as the new tenant
+  publishMemberJoined:
+    action: send
+    channel:
+      $ref: '#/channels/memberJoined'
+    summary: Written in the same transaction as the new membership
+  publishMemberRoleChanged:
+    action: send
+    channel:
+      $ref: '#/channels/memberRoleChanged'
+    summary: Written in the same transaction as the role change
+  publishTenantSuspended:
+    action: send
+    channel:
+      $ref: '#/channels/tenantSuspended'
+    summary: Written in the same transaction as the status change
+  publishTenantReactivated:
+    action: send
+    channel:
+      $ref: '#/channels/tenantReactivated'
+    summary: Written in the same transaction as the status change
+
+components:
+  messages:
+    TenantCreated:
+      name: TenantCreated
+      title: Tenant created
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/TenantCreatedEvent'
+    MemberJoined:
+      name: MemberJoined
+      title: Member joined
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/MemberJoinedEvent'
+    MemberRoleChanged:
+      name: MemberRoleChanged
+      title: Member role changed, in the tenant of `tenantid` and nowhere else
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/MemberRoleChangedEvent'
+    TenantSuspended:
+      name: TenantSuspended
+      title: Tenant suspended
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/TenantSuspendedEvent'
+    TenantReactivated:
+      name: TenantReactivated
+      title: Tenant reactivated
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/TenantReactivatedEvent'
+
+  schemas:
+    NatsHeaders:
+      type: object
+      required: [Nats-Msg-Id]
+      properties:
+        Nats-Msg-Id:
+          type: string
+          format: uuid
+          description: The CloudEvent id; JetStream stores a message with an id it has seen within the window only once
+    Role:
+      type: string
+      enum: [trader, tenant-admin]
+    CloudEventEnvelope:
+      type: object
+      description: The CloudEvents 1.0 attributes that every event of this service has
+      required:
+        - specversion
+        - id
+        - source
+        - type
+        - subject
+        - time
+        - datacontenttype
+        - tenantid
+        - correlationid
+        - causationid
+        - data
+      properties:
+        specversion:
+          type: string
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+          description: A UUIDv7; consumers drop repeats by it
+        source:
+          type: string
+          const: /chance/tenants
+        type:
+          type: string
+          pattern: '^si\.chance\.tenants\.[A-Za-z]+\.v[0-9]+$'
+        subject:
+          type: string
+          description: '`tenant/<tenantId>` or `member/<userId>`'
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          type: string
+          const: application/json
+        tenantid:
+          type: string
+          format: uuid
+          description: Extension attribute; the tenant the event belongs to
+        correlationid:
+          type: string
+          minLength: 1
+          description: Extension attribute; shared by all events of one business operation
+        causationid:
+          type: string
+          minLength: 1
+          description: Extension attribute; the id of the request that caused the event
+        data:
+          type: object
+    TenantCreatedData:
+      type: object
+      additionalProperties: false
+      required: [tenantId, name, slug, createdAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    TenantSuspendedData:
+      type: object
+      additionalProperties: false
+      required: [tenantId, reason, statusVersion, suspendedAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        statusVersion:
+          type: integer
+          minimum: 1
+          description: Counts the tenant's status changes; apply only one above the version already known
+        suspendedAt:
+          type: string
+          format: date-time
+    TenantReactivatedData:
+      type: object
+      additionalProperties: false
+      required: [tenantId, statusVersion, reactivatedAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        statusVersion:
+          type: integer
+          minimum: 2
+        reactivatedAt:
+          type: string
+          format: date-time
+    MemberJoinedData:
+      type: object
+      additionalProperties: false
+      required: [tenantId, userId, role, joinedAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        joinedAt:
+          type: string
+          format: date-time
+        via:
+          type: string
+          enum: [invite, share_link, created]
+          description: How the user joined; `created` is the creator of the tenant, its first tenant admin. Optional; events written before it existed lack it.
+        marketId:
+          type: string
+          format: uuid
+          description: The market whose share link was used; only with `via` `share_link`.
+    MemberRoleChangedData:
+      type: object
+      additionalProperties: false
+      required: [tenantId, userId, oldRole, newRole, changedBy, changedAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        oldRole:
+          $ref: '#/components/schemas/Role'
+        newRole:
+          $ref: '#/components/schemas/Role'
+        changedBy:
+          type: string
+          description: The subject of the tenant admin who changed the role
+        changedAt:
+          type: string
+          format: date-time
+    TenantCreatedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.TenantCreated.v1
+            subject:
+              pattern: '^tenant/'
+            data:
+              $ref: '#/components/schemas/TenantCreatedData'
+    MemberJoinedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.MemberJoined.v1
+            subject:
+              pattern: '^member/'
+            data:
+              $ref: '#/components/schemas/MemberJoinedData'
+    MemberRoleChangedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.MemberRoleChanged.v1
+            subject:
+              pattern: '^member/'
+            data:
+              $ref: '#/components/schemas/MemberRoleChangedData'
+    TenantSuspendedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.TenantSuspended.v1
+            subject:
+              pattern: '^tenant/'
+            data:
+              $ref: '#/components/schemas/TenantSuspendedData'
+    TenantReactivatedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.TenantReactivated.v1
+            subject:
+              pattern: '^tenant/'
+            data:
+              $ref: '#/components/schemas/TenantReactivatedData'

@@ -271,12 +271,17 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
 
 | Stream | Subjects | What trading does |
 |---|---|---|
-| `TENANTS` | `chance.tenants.TenantCreated.*` | Registers the tenant and creates and migrates its schema |
+| `TENANTS` | `chance.tenants.TenantCreated.*`, `chance.tenants.TenantSuspended.*`, `chance.tenants.TenantReactivated.*` | `TenantCreated` registers the tenant and creates and migrates its schema; the other two set its status |
 | `MARKETS` | `chance.markets.>` | `MarketOpened`, `MarketClosed` and `MarketResolved` update the market copy; a resolution also settles the market. Other types are acknowledged and skipped |
 | `PAYMENTS` | `chance.payments.DepositSucceeded.*`, `chance.payments.WithdrawalFailed.*` | A deposit credits the user once, a failed withdrawal refunds the debit once |
 
 - **Unknown tenants.** The senders are trusted services, so an event for a tenant trading has not seen provisions it on
   the spot, whether or not `TenantCreated` came first. `TenantCreated` later finds it provisioned.
+- **Tenant status.** `TenantSuspended` and `TenantReactivated` carry `data.statusVersion`, which counts the tenant's status
+  changes. The registry (`shared.tenant_registry`) keeps `status` and `status_version`, and an event applies only when
+  its version is above the stored one, so a late or repeated event changes nothing. A tenant no event has touched is
+  `active` at version 0. The event is noted in the inbox under the name `tenant-status`. One without a whole
+  `statusVersion` above 0 is skipped as malformed.
 - **Poison messages.** A body that is not JSON, not a CloudEvent 1.0 or not usable is logged and acknowledged; a second
   delivery would change nothing.
 - **Failures.** A use case that fails is delivered again after five seconds. The broker never drops a message (no
@@ -285,6 +290,9 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
   down parking fails too and the message stays on the broker.
 - **Parked events.** `npm run parked` lists them and `npm run parked -- --retry` runs each again through the handler of its
   consumer, deleting the ones that are then acknowledged (see "Commands").
+- **Consumer settings.** The consumer is declared again at every connect, so a durable consumer that an older version made
+  with fewer subjects gets all of them. It keeps its position, though: run this version before the first suspension, or
+  a `TenantSuspended` published while an older one was running is not delivered.
 - **Start order.** The service serves without the broker. A stream that does not exist yet (its owner starts later), a
   refused connection or a consumer that cannot be made is logged and tried again every five seconds.
 
@@ -344,7 +352,7 @@ same NATS, or give `SEED_CREDITS` (or `npm run seed:credits`), which make the sc
 not there yet gets `503 tenant_not_ready`. The compose database has no password and is not published beyond the host.
 
 Without `NATS_URL` the events trading writes are only logged and nothing consumes the events of other services, so the internal API takes them (with a broker the consumers do, and the route is gone): `POST /v1/internal/local/events` with one
-CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, `MarketResolved`,
+CloudEvent in structured JSON (`TenantCreated`, `TenantSuspended`, `TenantReactivated`, `MarketOpened`, `MarketClosed`, `MarketResolved`,
 `DepositSucceeded` or `WithdrawalFailed`) applies it as the consumer would and answers `{kind, result}`, for example
 `{"kind":"deposit_succeeded","result":"credited"}`. A token of `markets`, `payments` or `market-maker` is enough. An
 event the consumer would skip is answered `400` with the reason. The route does not exist outside a local run and is
@@ -394,7 +402,7 @@ events cannot be folded, nothing is rebuilt.
 - **Markets**, which funds each market on the internal port and announces `MarketOpened`, `MarketClosed` and
   `MarketResolved` on its stream `MARKETS`.
 - **Payments**, which calls the debit endpoint of the internal port and announces `DepositSucceeded` and `WithdrawalFailed` on `PAYMENTS`.
-- **Tenants**, whose stream `TENANTS` carries `TenantCreated`.
+- **Tenants**, whose stream `TENANTS` carries `TenantCreated`, `TenantSuspended` and `TenantReactivated`.
 - The **market maker**, which lists the open markets and reads and replaces the bot's book.
 - **NATS** with JetStream, whose address is `NATS_URL`. Trading creates its stream `TRADING` itself.
 - **PostgreSQL 18** with a database `trading` and a role that owns it, whose connection string is `DATABASE_URL`.

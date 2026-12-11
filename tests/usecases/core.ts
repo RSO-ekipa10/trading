@@ -12,6 +12,7 @@ import { GrantCredits } from "../../src/usecases/grant-credits.js";
 import { ListOpenMarkets } from "../../src/usecases/list-open-markets.js";
 import { PlaceOrder } from "../../src/usecases/place-order.js";
 import type { Actor, Store, TenantRepositories } from "../../src/usecases/ports.js";
+import { ChangeTenantStatus } from "../../src/usecases/change-tenant-status.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
 import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
 import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
@@ -48,6 +49,7 @@ export async function createCore({ provision = true, autoProvision = false }: Co
     getPortfolio: new GetPortfolio(deps),
     placeOrder: new PlaceOrder({ ...deps, rules }),
     provisionTenant: new ProvisionTenant(deps),
+    changeTenantStatus: new ChangeTenantStatus(deps),
     recordMarketEvent: new RecordMarketEvent(deps),
     recordPaymentEvent: new RecordPaymentEvent(deps),
     fundMarket: new FundMarket(deps),

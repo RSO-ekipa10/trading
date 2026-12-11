@@ -1,10 +1,10 @@
 import { readMarketEvent, readPaymentEvent } from "../../domain/consumed.js";
 import type { MarketEventNotice, PaymentEventNotice } from "../../domain/consumed.js";
 import type { Envelope, IgnoredEvent } from "../../domain/envelope.js";
-import { readTenantCreated } from "../../domain/tenant.js";
-import type { TenantCreatedNotice } from "../../domain/tenant.js";
+import { readTenantEvent } from "../../domain/tenant.js";
+import type { TenantCreatedNotice, TenantStatusNotice } from "../../domain/tenant.js";
 import type { Logger, ParkedEvent } from "../../usecases/ports.js";
-import type { ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "../../usecases/use-cases.js";
+import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "../../usecases/use-cases.js";
 
 // What a consumer does with one message, written without any NATS type so that the rules are tested on their own. A
 // message is acknowledged only after the use case's transaction committed; an error asks for another delivery, and the
@@ -86,24 +86,28 @@ async function handleWith<Notice extends Envelope>(
   }
 }
 
+/** The use cases a message of the TENANTS stream can reach. */
+export type TenantEventUseCases = { provision: ProvisionTenantUseCase; changeStatus: ChangeTenantStatusUseCase };
+
 /**
  * A message of the TENANTS stream. TenantCreated registers the tenant and makes its schema in one transaction with the
- * inbox entry, so "provisioned" and a redelivery's "duplicate" both end in an ack; a failure rolled everything back and
- * is delivered again.
+ * inbox entry; TenantSuspended and TenantReactivated set its status in the same way. "duplicate" and "stale" are
+ * acknowledged like "provisioned" and "applied": a second delivery would change nothing. A failure rolled everything
+ * back and is delivered again.
  */
-export function handleTenantCreatedMessage(data: Uint8Array, provision: ProvisionTenantUseCase, logger: Logger): Promise<HandleResult> {
-  return handleWith<TenantCreatedNotice>(
+export function handleTenantMessage(data: Uint8Array, useCases: TenantEventUseCases, logger: Logger): Promise<HandleResult> {
+  return handleWith<TenantCreatedNotice | TenantStatusNotice>(
     data,
     {
       stream: "TENANTS",
       read: (body) => {
-        const event = readTenantCreated(body);
+        const event = readTenantEvent(body);
         return event.kind === "ignored" ? event : { notice: event.notice };
       },
-      apply: (notice) => provision.execute(notice),
-      fieldsOf: () => ({}),
-      handled: "TenantCreated handled",
-      failed: "TenantCreated could not be processed; it will be delivered again",
+      apply: (notice) => ("statusVersion" in notice ? useCases.changeStatus.execute(notice) : useCases.provision.execute(notice)),
+      fieldsOf: (notice) => ({ eventType: notice.eventType }),
+      handled: "A tenant event was handled",
+      failed: "A tenant event could not be processed; it will be delivered again",
     },
     logger,
   );

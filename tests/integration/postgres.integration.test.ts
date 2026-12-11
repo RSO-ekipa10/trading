@@ -17,10 +17,12 @@ import type { AccountState, LedgerEvent, LedgerMeta } from "../../src/domain/led
 import { applyOpened, newFundedMarket } from "../../src/domain/market-state.js";
 import type { MarketState } from "../../src/domain/market-state.js";
 import type { Offer } from "../../src/domain/order-book.js";
-import { tenantSchemaIdentifier, tenantSchemaName } from "../../src/domain/tenant.js";
+import { TENANT_CREATED_TYPE, TENANT_SUSPENDED_TYPE, tenantSchemaIdentifier, tenantSchemaName } from "../../src/domain/tenant.js";
+import { ChangeTenantStatus } from "../../src/usecases/change-tenant-status.js";
 import { LedgerConflict } from "../../src/usecases/errors.js";
 import type { OutboxMessage, TenantStore } from "../../src/usecases/ports.js";
-import { RecordingLogger } from "../support/fakes.js";
+import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
+import { RecordingLogger, TestClock } from "../support/fakes.js";
 
 // Needs a Docker daemon (npm run test:integration); "npm test" leaves this folder out. One PostgreSQL 18 container serves
 // the file and every test that writes rows uses a tenant, so a schema, of its own: tests never see each other's data.
@@ -133,13 +135,27 @@ const message = (id: string, seq: number, aggregateId = "agg-1"): OutboxMessage 
 describe("shared migrations", () => {
   it("create the shared tables, record each file with its checksum and apply nothing on a second run", async () => {
     const first = await runMigrations(pool, logger);
-    expect(first).toEqual({ shared: ["001_init.sql"], tenants: {} });
+    expect(first).toEqual({ shared: ["001_init.sql", "002_tenant_status.sql"], tenants: {} });
     expect(await tablesOf("shared")).toEqual(["inbox", "market_directory", "outbox", "parked_events", "schema_migrations", "tenant_registry", "withdrawal_directory"]);
 
     expect(await runMigrations(pool, logger)).toEqual({ shared: [], tenants: {} });
     const recorded = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations");
-    expect(recorded.rows).toHaveLength(1);
+    expect(recorded.rows).toHaveLength(2);
     expect(recorded.rows[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("add the tenant status to a registry that holds tenants already: each is active at version 0", async () => {
+    const before = await foldersWith("before-status");
+    await rm(join(fileURLToPath(before.shared), "002_tenant_status.sql"));
+    await pool.query("DROP SCHEMA shared CASCADE");
+    await runMigrations(pool, logger, before);
+    await pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [tenantId(94), tenantSchemaName(tenantId(94)), now]);
+
+    expect((await runMigrations(pool, logger)).shared).toEqual(["002_tenant_status.sql"]);
+
+    const row = await pool.query("SELECT status, status_version FROM shared.tenant_registry WHERE tenant_id = $1", [tenantId(94)]);
+    expect(row.rows).toEqual([{ status: "active", status_version: 0 }]);
+    expect(await store.repositories.tenants.isSuspended(tenantId(94))).toBe(false);
   });
 
   it("guard the tables with constraints", async () => {
@@ -147,6 +163,11 @@ describe("shared migrations", () => {
     const registry = (id: string, schema: string): Promise<unknown> => pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [id, schema, now]);
     expect(await violation(registry(tenantId(90), "public"))).toBe("23514:tenant_registry_schema_format");
     expect(await violation(registry(tenantId(90), `tenant_${"0".repeat(32)}`))).toBe("23514:tenant_registry_schema_matches_id");
+    expect(await violation(registry(tenantId(92), tenantSchemaName(tenantId(92))))).toBe("none");
+    const status = (value: string, version: number): Promise<unknown> => pool.query("UPDATE shared.tenant_registry SET status = $2, status_version = $3 WHERE tenant_id = $1", [tenantId(92), value, version]);
+    expect(await violation(status("frozen", 1))).toBe("23514:tenant_registry_status_valid");
+    expect(await violation(status("suspended", -1))).toBe("23514:tenant_registry_status_version_nonnegative");
+    expect(await violation(status("suspended", 1))).toBe("none");
 
     const inbox = (consumer: string, eventId: string): Promise<unknown> => pool.query("INSERT INTO shared.inbox (consumer, event_id, event_type, processed_at) VALUES ($1, $2, 'T', $3)", [consumer, eventId, now]);
     expect(await violation(inbox("", "e1"))).toBe("23514:inbox_consumer_length");
@@ -936,6 +957,45 @@ describe("the shared repositories", () => {
     // Many registrations at once end in one owner.
     const owners = await Promise.all([a, b, a, b].map((tenant) => store.transaction((r) => r.marketDirectory.register(marketId(503), tenant, now))));
     expect(new Set(owners).size).toBe(1);
+  });
+
+  it("registry: moves a tenant to a status only with a higher version, and a repeat or older one changes nothing", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(54);
+    await tenantStore(tenant);
+    const { tenants } = store.repositories;
+    expect(await tenants.isSuspended(tenant)).toBe(false);
+
+    expect(await tenants.applyStatus(tenant, "suspended", 2)).toBe(true);
+    expect(await tenants.isSuspended(tenant.toUpperCase())).toBe(true);
+    expect(await tenants.applyStatus(tenant, "active", 2)).toBe(false);
+    expect(await tenants.applyStatus(tenant, "active", 1)).toBe(false);
+    expect(await tenants.isSuspended(tenant)).toBe(true);
+    expect(await tenants.applyStatus(tenant, "active", 3)).toBe(true);
+    expect(await tenants.isSuspended(tenant)).toBe(false);
+
+    const row = await pool.query("SELECT status, status_version FROM shared.tenant_registry WHERE tenant_id = $1", [tenant]);
+    expect(row.rows).toEqual([{ status: "active", status_version: 3 }]);
+    await expect(tenants.applyStatus(tenantId(55), "suspended", 1)).rejects.toThrow("is not registered");
+    expect(await tenants.isSuspended(tenantId(55))).toBe(false);
+    expect(await tenants.isSuspended("not-a-tenant")).toBe(false);
+  });
+
+  it("ChangeTenantStatus: a suspension that arrives before TenantCreated registers the tenant with its schema, and the later TenantCreated keeps the status", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(56);
+    const changeStatus = new ChangeTenantStatus({ store, clock: new TestClock(), logger });
+    const notice = { eventId: "status-ev-1", eventType: TENANT_SUSPENDED_TYPE, tenantId: tenant, correlationId: null, status: "suspended" as const, statusVersion: 1 };
+
+    expect(await changeStatus.execute(notice)).toBe("applied");
+    expect(await changeStatus.execute(notice)).toBe("duplicate");
+    expect(await store.forTenant(tenant)).not.toBeNull();
+    expect(await store.repositories.tenants.isSuspended(tenant)).toBe(true);
+
+    await new ProvisionTenant({ store, clock: new TestClock(), logger }).execute({ eventId: "created-ev-1", eventType: TENANT_CREATED_TYPE, tenantId: tenant, correlationId: null });
+    expect(await store.repositories.tenants.isSuspended(tenant)).toBe(true);
+    const inbox = await pool.query("SELECT consumer FROM shared.inbox WHERE event_id = 'status-ev-1'");
+    expect(inbox.rows).toEqual([{ consumer: "tenant-status" }]);
   });
 
   it("registry: knows only valid, provisioned tenants and lists them by id", async () => {

@@ -180,7 +180,7 @@ function parkedEventsOver(db: Db): ParkedEventRepository {
  * the pool every statement would run on another connection.
  */
 function registryOver(db: Db, inTransaction: boolean, logger: Logger, folders: MigrationFolders): TenantRegistry {
-  return {
+  const registry: TenantRegistry = {
     async provision(tenantId, when) {
       if (!inTransaction) throw new Error("A tenant schema is provisioned inside a transaction only");
       await provisionTenantSchema(db, tenantId, when, logger, folders);
@@ -193,7 +193,21 @@ function registryOver(db: Db, inTransaction: boolean, logger: Logger, folders: M
       const found = await db.query<{ tenant_id: string }>("SELECT tenant_id FROM shared.tenant_registry ORDER BY tenant_id");
       return found.rows.map((row) => row.tenant_id);
     },
+    async applyStatus(tenantId, status, statusVersion) {
+      const id = tenantId.toLowerCase();
+      const changed = await db.query("UPDATE shared.tenant_registry SET status = $2, status_version = $3 WHERE tenant_id = $1 AND status_version < $3", [id, status, statusVersion]);
+      if (affected(changed) === 1) return true;
+      // Nothing matched: an older version, or a tenant that is not registered, which the caller rules out.
+      if (!(await registry.isRegistered(id))) throw new Error(`The tenant ${id} is not registered`);
+      return false;
+    },
+    async isSuspended(tenantId) {
+      if (!isTenantId(tenantId)) return false;
+      const found = await db.query<{ status: string }>("SELECT status FROM shared.tenant_registry WHERE tenant_id = $1", [tenantId.toLowerCase()]);
+      return found.rows[0]?.status === "suspended";
+    },
   };
+  return registry;
 }
 
 /**

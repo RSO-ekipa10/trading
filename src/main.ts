@@ -4,7 +4,7 @@ import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
 import type { ConsumerSpec } from "./adapters/nats/jetstream-consumer.js";
-import { handleMarketMessage, handlePaymentMessage, handleTenantCreatedMessage } from "./adapters/nats/message-handlers.js";
+import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "./adapters/nats/message-handlers.js";
 import type { HandleResult } from "./adapters/nats/message-handlers.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
@@ -27,12 +27,13 @@ import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import { PlaceOrder } from "./usecases/place-order.js";
 import type { EventPublisher, Logger, ParkedEvent, Store } from "./usecases/ports.js";
+import { ChangeTenantStatus } from "./usecases/change-tenant-status.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
 import { RecordMarketEvent } from "./usecases/record-market-event.js";
 import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
 import { ReplaceBotOrders } from "./usecases/replace-bot-orders.js";
 import { requestHash } from "./usecases/support.js";
-import type { ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "./usecases/use-cases.js";
+import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "./usecases/use-cases.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
 import type { AuthOptions } from "./web/auth.js";
@@ -95,14 +96,14 @@ function watchRuntimeFile(config: Config, rules: RuntimeSettingsHolder, logger: 
 function natsConsumers(
   url: string | null,
   store: Store,
-  useCases: { provisionTenant: ProvisionTenantUseCase; recordMarketEvent: RecordMarketEventUseCase; recordPaymentEvent: RecordPaymentEventUseCase },
+  useCases: { provisionTenant: ProvisionTenantUseCase; changeTenantStatus: ChangeTenantStatusUseCase; recordMarketEvent: RecordMarketEventUseCase; recordPaymentEvent: RecordPaymentEventUseCase },
   logger: Logger,
 ): JetStreamConsumer[] {
   if (url === null) return [];
   const park = (event: ParkedEvent): Promise<void> => store.repositories.parkedEvents.park(event);
   const consumer = (spec: ConsumerSpec, handle: (data: Uint8Array) => Promise<HandleResult>): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
   return [
-    consumer(TENANTS_CONSUMER, (data) => handleTenantCreatedMessage(data, useCases.provisionTenant, logger)),
+    consumer(TENANTS_CONSUMER, (data) => handleTenantMessage(data, { provision: useCases.provisionTenant, changeStatus: useCases.changeTenantStatus }, logger)),
     consumer(MARKETS_CONSUMER, (data) => handleMarketMessage(data, useCases.recordMarketEvent, logger)),
     consumer(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger)),
   ];
@@ -126,7 +127,7 @@ async function main(): Promise<void> {
   const rules = new RuntimeSettingsHolder(runtimeSettingsOf(config));
   const runtimeConfig = watchRuntimeFile(config, rules, logger);
 
-  // loadConfig lets only a local run go without a database. Nothing delivers TenantCreated to such a run, so its memory
+  // loadConfig lets only a local run go without a database. Nothing delivers tenant events to such a run, so its memory
   // store registers a tenant on first use. The pool connects lazily: nothing touches the database before the migrations.
   const pool = config.databaseUrl === null ? null : createPool(config.databaseUrl, config.databasePoolMax, logger);
   let store: Store;
@@ -167,7 +168,7 @@ async function main(): Promise<void> {
     auth: publicAuthOptions(config, getKey),
   });
   // Without a broker nothing consumes the events of the other services, so a local run takes them on the internal port.
-  const events = { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps) };
+  const events = { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps), changeTenantStatus: new ChangeTenantStatus(deps) };
   const local = config.isLocal && nats === null ? events : null;
   const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, streamMaxAgeMs: streamMaxAge });
   const consumers = natsConsumers(config.natsUrl, store, events, logger);

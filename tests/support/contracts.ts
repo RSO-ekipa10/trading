@@ -25,6 +25,8 @@ export const marketsFundingContract = loadContract("external/markets-trading-mar
 export const paymentsDebitContract = loadContract("external/payments-trading-debit.openapi.yaml");
 /** The events of payments, among them the WithdrawalRefunded it consumes from trading. */
 export const paymentsAsyncapi = loadContract("external/payments-asyncapi.yaml");
+/** The events of tenants, three of which trading consumes. */
+export const tenantsAsyncapi = loadContract("external/tenants-asyncapi.yaml");
 
 // OpenAPI 3.1 uses JSON Schema 2020-12; AsyncAPI 3.0 schemas default to a draft-07 superset. Formats such as uuid
 // and date-time are enforced in both.

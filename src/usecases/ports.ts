@@ -2,6 +2,7 @@ import type { CloudEvent } from "../domain/events.js";
 import type { AccountState, LedgerEvent, LedgerEventType, LedgerMeta } from "../domain/ledger.js";
 import type { MarketState, MarketStatus } from "../domain/market-state.js";
 import type { Offer } from "../domain/order-book.js";
+import type { TenantStatus } from "../domain/tenant.js";
 
 // What the use cases ask of the outside world. Adapters implement these interfaces (ADR-001); a use case never sees
 // a driver.
@@ -69,7 +70,7 @@ export interface OutboxRepository {
 }
 
 export type InboxEntry = {
-  /** One consumer per kind of event: "tenant-created", "market-events" or "payment-events". */
+  /** One consumer per kind of event: "tenant-created", "tenant-status", "market-events" or "payment-events". */
   consumer: string;
   eventId: string;
   eventType: string;
@@ -118,6 +119,14 @@ export interface TenantRegistry {
   list(): Promise<string[]>;
   /** Makes the tenant's tables and registers it; safe to repeat, and part of the surrounding transaction. */
   provision(tenantId: string, when: Date): Promise<void>;
+  /**
+   * Moves the tenant to `status` only when `statusVersion` is above the version it holds (DM-04); a late or repeated
+   * event changes nothing. True if it was applied. The tenant must be registered. A tenant no event has changed is
+   * active at version 0.
+   */
+  applyStatus(tenantId: string, status: TenantStatus, statusVersion: number): Promise<boolean>;
+  /** True while the tenant is suspended. A tenant that is not registered is not suspended. */
+  isSuspended(tenantId: string): Promise<boolean>;
 }
 
 /**

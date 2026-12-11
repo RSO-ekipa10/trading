@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { JetStreamConsumer, MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER } from "../../src/adapters/nats/jetstream-consumer.js";
 import type { ConsumerSpec, JetStreamConsumerOptions } from "../../src/adapters/nats/jetstream-consumer.js";
-import { handleMarketMessage, handlePaymentMessage, handleTenantCreatedMessage } from "../../src/adapters/nats/message-handlers.js";
+import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "../../src/adapters/nats/message-handlers.js";
 import type { HandleResult } from "../../src/adapters/nats/message-handlers.js";
 import { NatsEventPublisher, STREAM_NAME } from "../../src/adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
@@ -17,10 +17,10 @@ import { DEPOSIT_SUCCEEDED_TYPE, MARKET_CLOSED_TYPE, WITHDRAWAL_FAILED_TYPE } fr
 import type { MarketEventNotice, PaymentEventNotice } from "../../src/domain/consumed.js";
 import { EVENT_SOURCE, eventType, marketSubject, natsSubject } from "../../src/domain/events.js";
 import type { CloudEvent } from "../../src/domain/events.js";
-import { TENANT_CREATED_TYPE } from "../../src/domain/tenant.js";
-import type { TenantCreatedNotice } from "../../src/domain/tenant.js";
+import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE } from "../../src/domain/tenant.js";
+import type { TenantCreatedNotice, TenantStatusNotice } from "../../src/domain/tenant.js";
 import type { EventPublisher, ParkedEvent } from "../../src/usecases/ports.js";
-import type { MarketEventResult, PaymentEventResult, ProvisionTenantResult } from "../../src/usecases/use-cases.js";
+import type { ChangeTenantStatusResult, MarketEventResult, PaymentEventResult, ProvisionTenantResult } from "../../src/usecases/use-cases.js";
 import { MARKET_1, RecordingLogger, TENANT_A, TENANT_B, TestClock } from "../support/fakes.js";
 
 // Needs a Docker daemon (npm run test:integration). The adapters in src/adapters/nats are calls to the broker's stream
@@ -284,7 +284,10 @@ describe("JetStreamConsumer", () => {
     const byStream = Object.fromEntries(ALL_SPECS.map((spec) => [spec.stream, spec]));
     expect(Object.keys(byStream)).toEqual(["TENANTS", "MARKETS", "PAYMENTS"]);
     for (const spec of ALL_SPECS) expect(spec).toMatchObject({ durable: "trading", maxAckPending: 10 });
-    expect(byStream["TENANTS"]).toMatchObject({ consumer: "tenant-created", filterSubjects: ["chance.tenants.TenantCreated.*"] });
+    expect(byStream["TENANTS"]).toMatchObject({
+      consumer: "tenant-created",
+      filterSubjects: ["chance.tenants.TenantCreated.*", "chance.tenants.TenantSuspended.*", "chance.tenants.TenantReactivated.*"],
+    });
     expect(byStream["MARKETS"]).toMatchObject({ consumer: "market-events", filterSubjects: ["chance.markets.>"] });
     expect(byStream["PAYMENTS"]).toMatchObject({
       consumer: "payment-events",
@@ -325,6 +328,31 @@ describe("JetStreamConsumer", () => {
     expect(config).toMatchObject({ ack_wait: nanos(20_000), max_ack_pending: 10 });
     expect([...(config.filter_subjects ?? [])].sort()).toEqual([...PAYMENTS_CONSUMER.filterSubjects].sort());
     expect(config.filter_subject).toBeUndefined();
+  });
+
+  it("brings the TENANTS consumer of an earlier version, which reads TenantCreated only, to the three filters, and then receives the status events", async () => {
+    await makeStream(TENANTS_CONSUMER, "chance.tenants.>");
+    await jsm.consumers.add(TENANTS_CONSUMER.stream, {
+      durable_name: TENANTS_CONSUMER.durable,
+      ack_policy: AckPolicy.Explicit,
+      deliver_policy: DeliverPolicy.All,
+      filter_subject: "chance.tenants.TenantCreated.*",
+      ack_wait: nanos(30_000),
+      max_ack_pending: 10,
+    });
+
+    run(TENANTS_CONSUMER);
+    await until(async () => (await stored(TENANTS_CONSUMER)).config.filter_subjects?.length === 3);
+    await until(drained(TENANTS_CONSUMER));
+    expect((await stored(TENANTS_CONSUMER)).config.filter_subject).toBeUndefined();
+
+    await send(`chance.tenants.TenantSuspended.${TENANT_A}`, "suspended");
+    await send(`chance.tenants.MemberJoined.${TENANT_A}`, "not ours");
+    await send(`chance.tenants.TenantReactivated.${TENANT_A}`, "reactivated");
+    await until(() => handler.bodies.length === 2);
+    await until(drained(TENANTS_CONSUMER));
+
+    expect(handler.bodies).toEqual(["suspended", "reactivated"]);
   });
 
   it("hands over only the subjects of its filter, in order, starting with the first message of the stream", async () => {
@@ -467,11 +495,44 @@ describe("the message handlers on the consumers", () => {
         return Promise.resolve("provisioned");
       },
     };
-    wire(TENANTS_CONSUMER, (data) => handleTenantCreatedMessage(data, provision, logger));
+    wire(TENANTS_CONSUMER, (data) => handleTenantMessage(data, { provision, changeStatus: { execute: () => Promise.reject(new Error("not expected")) } }, logger));
     await send(`chance.tenants.TenantCreated.${TENANT_A}`, cloudEvent(TENANT_CREATED_TYPE, 1, TENANT_A, { tenantId: TENANT_A, slug: "acme" }));
 
     await until(() => notices.length === 1);
     expect(notices[0]).toEqual({ eventId: eventId(1), eventType: TENANT_CREATED_TYPE, tenantId: TENANT_A, correlationId: "corr-1" });
+  });
+
+  it("hand TenantSuspended and TenantReactivated to the status use case, in order with TenantCreated, and acknowledge another type of the stream without it", async () => {
+    await jsm.streams.add({ name: "TENANTS", subjects: ["chance.tenants.>"] });
+    const created: TenantCreatedNotice[] = [];
+    const statuses: TenantStatusNotice[] = [];
+    const useCases = {
+      provision: {
+        execute: (notice: TenantCreatedNotice): Promise<ProvisionTenantResult> => {
+          created.push(notice);
+          return Promise.resolve("provisioned");
+        },
+      },
+      changeStatus: {
+        execute: (notice: TenantStatusNotice): Promise<ChangeTenantStatusResult> => {
+          statuses.push(notice);
+          return Promise.resolve("applied");
+        },
+      },
+    };
+    wire(TENANTS_CONSUMER, (data) => handleTenantMessage(data, useCases, logger));
+    await send(`chance.tenants.TenantCreated.${TENANT_A}`, cloudEvent(TENANT_CREATED_TYPE, 1, TENANT_A, { tenantId: TENANT_A, slug: "acme" }));
+    await send(`chance.tenants.TenantSuspended.${TENANT_A}`, cloudEvent(TENANT_SUSPENDED_TYPE, 2, TENANT_A, { tenantId: TENANT_A, reason: "spam", statusVersion: 1 }));
+    await send(`chance.tenants.MemberJoined.${TENANT_A}`, cloudEvent("si.chance.tenants.MemberJoined.v1", 3, TENANT_A, { userId: "u-1" }));
+    await send(`chance.tenants.TenantReactivated.${TENANT_A}`, cloudEvent(TENANT_REACTIVATED_TYPE, 4, TENANT_A, { tenantId: TENANT_A, statusVersion: 2 }));
+
+    await until(() => statuses.length === 2);
+    await until(async () => (await ackFloor("TENANTS")) === 4);
+    expect(created).toHaveLength(1);
+    expect(statuses).toEqual([
+      { eventId: eventId(2), eventType: TENANT_SUSPENDED_TYPE, tenantId: TENANT_A, correlationId: "corr-2", status: "suspended", statusVersion: 1 },
+      { eventId: eventId(4), eventType: TENANT_REACTIVATED_TYPE, tenantId: TENANT_A, correlationId: "corr-4", status: "active", statusVersion: 2 },
+    ]);
   });
 
   it("hand market events to their use case and acknowledge another type of the wide filter without it", async () => {

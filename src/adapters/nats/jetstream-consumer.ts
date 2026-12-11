@@ -9,7 +9,7 @@ import type { HandleResult } from "./message-handlers.js";
 
 /** One durable consumer of another service's stream. */
 export interface ConsumerSpec {
-  /** Its name in shared.inbox and in the parked events. */
+  /** Its name in the parked events, and in shared.inbox for the event it is named after. */
   consumer: string;
   /** TENANTS, MARKETS or PAYMENTS. */
   stream: string;
@@ -33,7 +33,13 @@ const specFor = (stream: string, consumer: string, ...filterSubjects: string[]):
 // Durable pull consumers with explicit acks, delivering everything the stream still holds (an event from before trading
 // existed is not missed while the stream keeps it), and no limit on deliveries: the broker never drops an event, and
 // parking is what gets a stuck one out of the way.
-export const TENANTS_CONSUMER = specFor("TENANTS", TENANT_CREATED_CONSUMER, "chance.tenants.TenantCreated.*");
+export const TENANTS_CONSUMER = specFor(
+  "TENANTS",
+  TENANT_CREATED_CONSUMER,
+  "chance.tenants.TenantCreated.*",
+  "chance.tenants.TenantSuspended.*",
+  "chance.tenants.TenantReactivated.*",
+);
 
 /** The whole stream: the version guards (DM-04) make the events independent of order, and other types are acknowledged. */
 export const MARKETS_CONSUMER = specFor("MARKETS", MARKET_EVENTS_CONSUMER, "chance.markets.>");

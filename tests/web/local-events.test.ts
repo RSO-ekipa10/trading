@@ -82,6 +82,18 @@ describe("POST /v1/internal/local/events", () => {
     expect((await post(failed("018f3c1e-7a00-7000-8000-0000000000d8", 1), "payments")).body).toMatchObject({ result: "no_debit" });
   });
 
+  it("applies TenantSuspended and TenantReactivated by their version, and answers what the consumer would have done", async () => {
+    const status = (type: string, statusVersion: number) => event(type, TENANT_C, { statusVersion }, { id: h.core.ids.newId() });
+    const suspend = status("si.chance.tenants.TenantSuspended.v1", 1);
+    expect((await post(suspend)).body).toEqual({ kind: "tenant_status", result: "applied" });
+    expect(await h.core.store.repositories.tenants.isSuspended(TENANT_C)).toBe(true);
+    expect((await post(suspend)).body).toEqual({ kind: "tenant_status", result: "duplicate" });
+    expect((await post(status("si.chance.tenants.TenantReactivated.v1", 1))).body).toEqual({ kind: "tenant_status", result: "stale" });
+
+    expect((await post(status("si.chance.tenants.TenantReactivated.v1", 2))).body).toEqual({ kind: "tenant_status", result: "applied" });
+    expect(await h.core.store.repositories.tenants.isSuspended(TENANT_C)).toBe(false);
+  });
+
   it("admits each of the three services, and no user and no token", async () => {
     for (const service of ["markets", "payments", "market-maker"] as const) {
       const answer = await post(event("si.chance.tenants.TenantCreated.v1", TENANT_C, {}), service);
@@ -100,6 +112,8 @@ describe("POST /v1/internal/local/events", () => {
       ["no type", { ...good, type: undefined }, "type"],
       ["no tenant", { ...good, tenantid: undefined }, "event"],
       ["an amount of zero", event("si.chance.payments.DepositSucceeded.v1", TENANT_A, { depositId: h.core.ids.newId(), userId: TRADER, amount: 0 }), "event"],
+      ["a suspension without a version", event("si.chance.tenants.TenantSuspended.v1", TENANT_A, { reason: "spam" }), "event"],
+      ["a reactivation of a tenant in the data that differs", event("si.chance.tenants.TenantReactivated.v1", TENANT_A, { tenantId: TENANT_C, statusVersion: 2 }), "event"],
       ["a tenant in the data that differs", event("si.chance.markets.MarketClosed.v1", TENANT_A, { tenantId: TENANT_C, marketId: MARKET_1, version: 9, closedAt: h.core.clock.now().toISOString(), closedBy: CREATOR }), "event"],
     ];
     for (const [name, body, field] of bad) {

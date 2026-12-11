@@ -60,6 +60,29 @@ describe("tenants", () => {
     expect(await store.repositories.tenants.list()).toEqual([TENANT_A, TENANT_B]);
   });
 
+  it("keeps a tenant's status with the version of the event that set it, and applies only a higher version", async () => {
+    const store = new MemoryStore();
+    const { tenants } = store.repositories;
+    await tenants.provision(TENANT_A, T0);
+    expect(await tenants.isSuspended(TENANT_A)).toBe(false);
+
+    expect(await tenants.applyStatus(TENANT_A, "suspended", 3)).toBe(true);
+    expect(await tenants.isSuspended(TENANT_A)).toBe(true);
+    expect(await tenants.isSuspended(TENANT_A.toUpperCase())).toBe(true);
+    expect(await tenants.applyStatus(TENANT_A, "active", 2)).toBe(false);
+    expect(await tenants.applyStatus(TENANT_A, "active", 3)).toBe(false);
+    expect(await tenants.isSuspended(TENANT_A)).toBe(true);
+    expect(await tenants.applyStatus(TENANT_A, "active", 4)).toBe(true);
+    expect(await tenants.isSuspended(TENANT_A)).toBe(false);
+    expect(store.snapshot().tenantStatuses).toEqual({ [TENANT_A]: { status: "active", statusVersion: 4 } });
+  });
+
+  it("refuses a status for a tenant that is not registered, and calls an unknown tenant not suspended", async () => {
+    const { tenants } = new MemoryStore().repositories;
+    await expect(tenants.applyStatus(TENANT_B, "suspended", 1)).rejects.toThrow("is not registered");
+    expect(await tenants.isSuspended(TENANT_B)).toBe(false);
+  });
+
   it("registers an unknown tenant when asked to ensure it", async () => {
     const store = new MemoryStore();
     const tenant = await store.ensureTenant(TENANT_B, T0);

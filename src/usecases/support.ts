@@ -15,6 +15,8 @@ import type { BotMarket, Quote } from "./use-cases.js";
 
 /** One inbox consumer name per kind of consumed event. */
 export const TENANT_CREATED_CONSUMER = "tenant-created";
+/** TenantSuspended and TenantReactivated; their event ids are UUIDs, so one name serves both. */
+export const TENANT_STATUS_CONSUMER = "tenant-status";
 export const MARKET_EVENTS_CONSUMER = "market-events";
 export const PAYMENT_EVENTS_CONSUMER = "payment-events";
 

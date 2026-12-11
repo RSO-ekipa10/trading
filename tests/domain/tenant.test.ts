@@ -1,6 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { DomainError } from "../../src/domain/errors.js";
-import { TENANT_CREATED_TYPE, TENANT_SCHEMA_PATTERN, isTenantId, parseTenantId, quoteIdentifier, readTenantCreated, tenantSchemaIdentifier, tenantSchemaName } from "../../src/domain/tenant.js";
+import {
+  MAX_STATUS_VERSION,
+  TENANT_CREATED_TYPE,
+  TENANT_REACTIVATED_TYPE,
+  TENANT_SCHEMA_PATTERN,
+  TENANT_SUSPENDED_TYPE,
+  isTenantId,
+  parseTenantId,
+  quoteIdentifier,
+  readTenantCreated,
+  readTenantEvent,
+  readTenantReactivated,
+  readTenantSuspended,
+  tenantSchemaIdentifier,
+  tenantSchemaName,
+} from "../../src/domain/tenant.js";
 
 const TENANT_UPPER = "018F3C1E-7A00-7000-8000-0000000000AA";
 const TENANT = TENANT_UPPER.toLowerCase();
@@ -127,5 +142,71 @@ describe("readTenantCreated", () => {
     for (const claimed of [OTHER_TENANT, 7]) {
       expect(ignoreOf({ ...message, data: { tenantId: claimed } }).reason).toBe("data.tenantId differs from the tenantid attribute");
     }
+  });
+});
+
+describe("readTenantSuspended and readTenantReactivated", () => {
+  const base = {
+    specversion: "1.0",
+    id: EVENT_ID,
+    source: "/chance/tenants",
+    subject: `tenant/${TENANT_UPPER}`,
+    time: "2026-11-01T10:00:00.000Z",
+    datacontenttype: "application/json",
+    tenantid: TENANT_UPPER,
+    correlationid: "corr-1",
+    causationid: "req-1",
+  };
+  const suspended = { ...base, type: TENANT_SUSPENDED_TYPE, data: { tenantId: TENANT_UPPER, reason: "spam", statusVersion: 1, suspendedAt: base.time } };
+  const reactivated = { ...base, type: TENANT_REACTIVATED_TYPE, data: { tenantId: TENANT_UPPER, statusVersion: 2, reactivatedAt: base.time } };
+
+  function ignoreOf(read: ReturnType<typeof readTenantSuspended>): { reason: string; eventId: string | null } {
+    if (read.kind !== "ignored") throw new Error(`expected the event to be ignored, got ${read.kind}`);
+    return read;
+  }
+
+  it("take the status the type stands for, with the version, the event id, the lower-cased tenant and the correlation id", () => {
+    expect(readTenantSuspended(suspended)).toEqual({
+      kind: "tenant_status",
+      notice: { eventId: EVENT_ID, eventType: TENANT_SUSPENDED_TYPE, tenantId: TENANT, correlationId: "corr-1", status: "suspended", statusVersion: 1 },
+    });
+    expect(readTenantReactivated(reactivated)).toEqual({
+      kind: "tenant_status",
+      notice: { eventId: EVENT_ID, eventType: TENANT_REACTIVATED_TYPE, tenantId: TENANT, correlationId: "corr-1", status: "active", statusVersion: 2 },
+    });
+  });
+
+  it("accept the highest version the registry's column holds", () => {
+    expect(readTenantSuspended({ ...suspended, data: { statusVersion: MAX_STATUS_VERSION } })).toMatchObject({ notice: { statusVersion: MAX_STATUS_VERSION } });
+  });
+
+  it.each([[undefined], [0], [-1], [1.5], ["2"], [null], [MAX_STATUS_VERSION + 1], [Number.POSITIVE_INFINITY]])("ignore the version %j, and report the event id", (statusVersion) => {
+    const read = ignoreOf(readTenantSuspended({ ...suspended, data: { statusVersion } }));
+    expect(read).toMatchObject({ reason: "data.statusVersion is missing or not a whole number above 0", eventId: EVENT_ID });
+  });
+
+  it("ignore an event without a data object, since the version is in it", () => {
+    const { data: _data, ...without } = suspended;
+    expect(ignoreOf(readTenantSuspended(without)).reason).toBe("The event has no data object");
+  });
+
+  it("ignore the type of the other reader, another tenant in the data and a tenantid that is no UUID", () => {
+    expect(ignoreOf(readTenantSuspended(reactivated)).reason).toBe(`Unknown event type ${TENANT_REACTIVATED_TYPE}`);
+    expect(ignoreOf(readTenantReactivated({ ...reactivated, data: { tenantId: OTHER_TENANT, statusVersion: 2 } })).reason).toBe("data.tenantId differs from the tenantid attribute");
+    expect(ignoreOf(readTenantReactivated({ ...reactivated, tenantid: "acme" })).reason).toBe("The tenantid attribute is missing or not a UUID");
+  });
+});
+
+describe("readTenantEvent", () => {
+  const envelope = { specversion: "1.0", id: EVENT_ID, tenantid: TENANT, correlationid: "c", data: { statusVersion: 3 } };
+
+  it("sends each of the three types to its reader", () => {
+    expect(readTenantEvent({ ...envelope, type: TENANT_CREATED_TYPE })).toMatchObject({ kind: "tenant_created" });
+    expect(readTenantEvent({ ...envelope, type: TENANT_SUSPENDED_TYPE })).toMatchObject({ kind: "tenant_status", notice: { status: "suspended", statusVersion: 3 } });
+    expect(readTenantEvent({ ...envelope, type: TENANT_REACTIVATED_TYPE })).toMatchObject({ kind: "tenant_status", notice: { status: "active", statusVersion: 3 } });
+  });
+
+  it.each([["another type", { ...envelope, type: "si.chance.tenants.MemberJoined.v1" }], ["a body that is no object", "text"], ["no type", envelope]])("ignores %s", (_name, body) => {
+    expect(readTenantEvent(body).kind).toBe("ignored");
   });
 });
