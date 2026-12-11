@@ -16,16 +16,16 @@ function toTrade(event: RecordedLedgerEvent): TradeEntry[] {
   return [{ tradeId, marketId, side, sharesMicro, costMicro, averagePriceMicro: averagePriceMicro(costMicro, sharesMicro) ?? 0, tradeSequence, executedAt: event.recordedAt }];
 }
 
-function toPayout(event: RecordedLedgerEvent): PayoutEntry[] {
+type PayoutEvent = Extract<RecordedLedgerEvent, { type: "PositionSettled" | "HoldingsReturned" }>;
+
+const isPayout = (event: RecordedLedgerEvent): event is PayoutEvent => event.type === "PositionSettled" || event.type === "HoldingsReturned";
+
+function toPayout(event: PayoutEvent): PayoutEntry {
   const paidAt = event.recordedAt;
-  switch (event.type) {
-    case "PositionSettled":
-      return [{ marketId: event.data.marketId, kind: "winnings", amountMicro: event.data.payoutMicro, outcome: event.data.outcome, paidAt }];
-    case "HoldingsReturned":
-      return [{ marketId: event.data.marketId, kind: "returned", amountMicro: event.data.amountMicro, outcome: null, paidAt }];
-    default:
-      return [];
+  if (event.type === "PositionSettled") {
+    return { marketId: event.data.marketId, kind: "winnings", amountMicro: event.data.payoutMicro, outcome: event.data.outcome, paidAt };
   }
+  return { marketId: event.data.marketId, kind: "returned", amountMicro: event.data.amountMicro, outcome: null, paidAt };
 }
 
 /** The market copies of `marketIds` by id. */
@@ -69,7 +69,7 @@ export class GetPortfolio implements GetPortfolioUseCase {
       withdrawableCredits: account ? withdrawableCredits(account) : 0,
       positions,
       recentTrades: bought.flatMap(toTrade),
-      payouts: paid.flatMap(toPayout),
+      payouts: paid.filter(isPayout).map(toPayout),
       fundedMarkets: actor.role === "tenant-admin" ? await this.fundedBy(actor.userId, accounts, marketStates) : null,
     };
   }

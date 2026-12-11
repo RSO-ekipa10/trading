@@ -71,6 +71,10 @@ export interface Config {
   /** The watched file of the runtime keys; null reads none. */
   runtimeConfigFile: string | null;
   runtimeConfigPollMs: number;
+  /** Connection string of the service's PostgreSQL database; null keeps everything in memory (local runs only). */
+  databaseUrl: string | null;
+  /** Most connections the pool opens. */
+  databasePoolMax: number;
   /** Drain time after SIGTERM, see src/shutdown.ts. */
   shutdownDelayMs: number;
   /** Local runs only; empty everywhere else. */
@@ -155,6 +159,14 @@ class Settings {
       if ((protocol === "http:" || protocol === "https:") && !username && !password) return value;
     }
     this.problems.push(`${name} must be a URL starting with http:// or https:// and without a user name or password`);
+    return null;
+  }
+
+  /** `value` when it is a postgres:// URL, whose login is part of it; null, with a problem, otherwise. Undefined passes as null. */
+  postgresUrl(name: string, value: string | undefined): string | null {
+    if (value === undefined) return null;
+    if (URL.canParse(value) && ["postgres:", "postgresql:"].includes(new URL(value).protocol)) return value;
+    this.problems.push(`${name} must be a URL starting with postgres:// or postgresql://`);
     return null;
   }
 }
@@ -259,6 +271,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const internalPort = settings.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
   if (port === internalPort) problems.push("PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each");
 
+  // The connection string carries the password, so it is required in every deployed run and never printed.
+  const rawDatabaseUrl = settings.string("DATABASE_URL");
+  if (rawDatabaseUrl === undefined && !isLocal) problems.push("DATABASE_URL is required (the connection string of the service's PostgreSQL database); only APP_ENV=local may leave it out");
+  const databaseUrl = settings.postgresUrl("DATABASE_URL", rawDatabaseUrl);
+  const databasePoolMax = settings.integer("DATABASE_POOL_MAX", 5, 1, 50);
+
   const seedCredits = parseSeedCredits(settings.string("SEED_CREDITS"), problems);
   if (seedCredits.length > 0 && !isLocal) problems.push("SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data");
 
@@ -278,6 +296,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tradingRules: runtime.tradingRules,
     runtimeConfigFile: settings.string("RUNTIME_CONFIG_FILE") ?? null,
     runtimeConfigPollMs,
+    databaseUrl,
+    databasePoolMax,
     shutdownDelayMs,
     seedCredits: isLocal ? seedCredits : [],
   };

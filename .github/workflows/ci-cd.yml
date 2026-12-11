@@ -44,6 +44,8 @@ jobs:
         env.AUTH_ISSUER=https://{host}/realms/chance
     # Named secrets rather than "inherit", so the shared workflow receives nothing else.
     secrets:
+      # Becomes the Kubernetes Secret trading-env, which holds DATABASE_URL.
+      app-env: ${{ secrets.TRADING_ENV }}
       azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
       dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}

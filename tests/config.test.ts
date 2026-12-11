@@ -11,8 +11,11 @@ function problemsOf(env: NodeJS.ProcessEnv): string[] {
   return [];
 }
 
+const DATABASE_URL = "postgres://trading:s3cret@db.example.org:5432/trading";
+
 /** The settings a deployed run must give. */
-const AUTH_ENV = {
+const DEPLOYED_ENV = {
+  DATABASE_URL,
   AUTH_JWKS_URL: "https://id.example.org/realms/chance/protocol/openid-connect/certs",
   AUTH_ISSUER: "https://id.example.org/realms/chance",
   AUTH_AUDIENCE: "chance",
@@ -20,17 +23,19 @@ const AUTH_ENV = {
 
 describe("loadConfig", () => {
   it("starts a deployed run with the token settings and the defaults for the rest", () => {
-    expect(loadConfig(AUTH_ENV)).toEqual({
+    expect(loadConfig(DEPLOYED_ENV)).toEqual({
       appEnv: "production",
       isLocal: false,
       port: 8080,
       internalPort: 8081,
-      auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
+      auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       internalAuth: { audience: "chance", clientClaim: "azp", marketsClientId: "markets", paymentsClientId: "payments", marketMakerClientId: "market-maker" },
       logLevel: "info",
       tradingRules: { orderAmountMax: 100_000, maxOffersPerSide: 10, ordersEnabled: true },
       runtimeConfigFile: null,
       runtimeConfigPollMs: 10_000,
+      databaseUrl: DATABASE_URL,
+      databasePoolMax: 5,
       shutdownDelayMs: 5000,
       seedCredits: [],
     });
@@ -38,7 +43,7 @@ describe("loadConfig", () => {
 
   it("runs locally with no wait on shutdown, the internal port next to a local identity provider and its settings assumed", () => {
     const config = loadConfig({ APP_ENV: "local" });
-    expect(config).toMatchObject({ appEnv: "local", isLocal: true, shutdownDelayMs: 0, internalPort: LOCAL_INTERNAL_PORT, tradingRules: DEFAULT_RUNTIME_SETTINGS.tradingRules });
+    expect(config).toMatchObject({ appEnv: "local", isLocal: true, databaseUrl: null, shutdownDelayMs: 0, internalPort: LOCAL_INTERNAL_PORT, tradingRules: DEFAULT_RUNTIME_SETTINGS.tradingRules });
     expect(config.auth).toEqual({
       jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
       issuer: "http://localhost:8081/realms/chance",
@@ -49,14 +54,20 @@ describe("loadConfig", () => {
     expect(config.internalAuth.audience).toBe("chance");
   });
 
-  it.each(["AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE"])("requires %s outside a local run", (name) => {
-    const { [name as keyof typeof AUTH_ENV]: _left, ...rest } = AUTH_ENV;
-    expect(problemsOf(rest)).toEqual([`${name} is required (${{ AUTH_JWKS_URL: "the JWKS URL of the identity provider", AUTH_ISSUER: "the issuer of the tokens", AUTH_AUDIENCE: "the audience of the tokens" }[name]}); only APP_ENV=local may leave it out`]);
+  it.each(["AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "DATABASE_URL"])("requires %s outside a local run", (name) => {
+    const { [name as keyof typeof DEPLOYED_ENV]: _left, ...rest } = DEPLOYED_ENV;
+    const what = {
+      AUTH_JWKS_URL: "the JWKS URL of the identity provider",
+      AUTH_ISSUER: "the issuer of the tokens",
+      AUTH_AUDIENCE: "the audience of the tokens",
+      DATABASE_URL: "the connection string of the service's PostgreSQL database",
+    }[name];
+    expect(problemsOf(rest)).toEqual([`${name} is required (${what}); only APP_ENV=local may leave it out`]);
   });
 
   it("reads every setting", () => {
     const config = loadConfig({
-      ...AUTH_ENV,
+      ...DEPLOYED_ENV,
       APP_ENV: "dev",
       PORT: "9000",
       INTERNAL_PORT: "9001",
@@ -66,6 +77,7 @@ describe("loadConfig", () => {
       ORDERS_ENABLED: "false",
       RUNTIME_CONFIG_FILE: "/etc/trading/runtime/runtime.env",
       RUNTIME_CONFIG_POLL_MS: "2000",
+      DATABASE_POOL_MAX: "12",
       SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS),
       AUTH_ROLES_CLAIM: "roles",
       AUTH_TENANT_CLAIM: "orgs",
@@ -80,37 +92,49 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 9000,
       internalPort: 9001,
-      auth: { jwksUrl: AUTH_ENV.AUTH_JWKS_URL, issuer: AUTH_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
+      auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
       internalAuth: { audience: "chance-internal", clientClaim: "client_id", marketsClientId: "m", paymentsClientId: "p", marketMakerClientId: "mm" },
       logLevel: "debug",
       tradingRules: { orderAmountMax: 500, maxOffersPerSide: 4, ordersEnabled: false },
       runtimeConfigFile: "/etc/trading/runtime/runtime.env",
       runtimeConfigPollMs: 2000,
+      databaseUrl: DATABASE_URL,
+      databasePoolMax: 12,
       shutdownDelayMs: MAX_SHUTDOWN_DELAY_MS,
       seedCredits: [],
     });
   });
 
   it("refuses two services that share a client id, and ports that coincide", () => {
-    expect(problemsOf({ ...AUTH_ENV, PAYMENTS_CLIENT_ID: "markets" })).toEqual(["MARKETS_CLIENT_ID, PAYMENTS_CLIENT_ID and MARKET_MAKER_CLIENT_ID must differ"]);
-    expect(problemsOf({ ...AUTH_ENV, INTERNAL_PORT: "8080" })).toEqual(["PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each"]);
+    expect(problemsOf({ ...DEPLOYED_ENV, PAYMENTS_CLIENT_ID: "markets" })).toEqual(["MARKETS_CLIENT_ID, PAYMENTS_CLIENT_ID and MARKET_MAKER_CLIENT_ID must differ"]);
+    expect(problemsOf({ ...DEPLOYED_ENV, INTERNAL_PORT: "8080" })).toEqual(["PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each"]);
   });
 
   it.each(["not a url", "ftp://id.example.org/keys", "https://user:secret@id.example.org/keys"])("refuses AUTH_JWKS_URL=%s without printing it", (value) => {
-    const problems = problemsOf({ ...AUTH_ENV, AUTH_JWKS_URL: value });
+    const problems = problemsOf({ ...DEPLOYED_ENV, AUTH_JWKS_URL: value });
     expect(problems).toEqual(["AUTH_JWKS_URL must be a URL starting with http:// or https:// and without a user name or password"]);
     expect(problems.join("")).not.toContain("secret");
   });
 
+  it.each(["not a url", "mysql://root@db/trading", "https://db.example.org/trading"])("refuses DATABASE_URL=%s", (value) => {
+    expect(problemsOf({ ...DEPLOYED_ENV, DATABASE_URL: value })).toEqual(["DATABASE_URL must be a URL starting with postgres:// or postgresql://"]);
+  });
+
+  it("takes a postgresql:// URL, also in a local run", () => {
+    expect(loadConfig({ ...DEPLOYED_ENV, DATABASE_URL: "postgresql://u:p@db/trading" }).databaseUrl).toBe("postgresql://u:p@db/trading");
+    expect(loadConfig({ APP_ENV: "local", DATABASE_URL }).databaseUrl).toBe(DATABASE_URL);
+  });
+
   it("ignores blank values", () => {
-    expect(loadConfig({ ...AUTH_ENV, PORT: "  ", LOG_LEVEL: "" })).toMatchObject({ port: 8080, logLevel: "info" });
+    expect(loadConfig({ ...DEPLOYED_ENV, PORT: "  ", LOG_LEVEL: "" })).toMatchObject({ port: 8080, logLevel: "info" });
   });
 
   it("reports all problems at once and never the values", () => {
     const problems = problemsOf({
-      ...AUTH_ENV,
+      ...DEPLOYED_ENV,
       APP_ENV: "Prod!",
       PORT: "0",
+      DATABASE_URL: "mysql://root:hunter2@db/trading",
       LOG_LEVEL: "loud",
       ORDERS_ENABLED: "yes",
       MAX_OFFERS_PER_SIDE: "51",
@@ -122,25 +146,27 @@ describe("loadConfig", () => {
       "MAX_OFFERS_PER_SIDE must be an integer from 1 to 50",
       "ORDERS_ENABLED must be true or false",
       "PORT must be an integer from 1 to 65535",
+      "DATABASE_URL must be a URL starting with postgres:// or postgresql://",
       "SHUTDOWN_DELAY_MS must be an integer from 0 to 15000",
     ]);
-    expect(problems.join("\n")).not.toMatch(/Prod!|loud|yes/);
+    expect(problems.join("\n")).not.toMatch(/Prod!|loud|yes|hunter2/);
   });
 
   it.each([
     ["ORDER_AMOUNT_MAX", ["0", "1000001", "1.5", "lots"], "an integer from 1 to 1000000"],
     ["MAX_OFFERS_PER_SIDE", ["0", "51", "ten"], "an integer from 1 to 50"],
     ["RUNTIME_CONFIG_POLL_MS", ["999", "3600001", "soon"], "an integer from 1000 to 3600000"],
+    ["DATABASE_POOL_MAX", ["0", "51", "many"], "an integer from 1 to 50"],
   ])("bounds %s", (name, bad, rule) => {
-    for (const value of bad) expect(problemsOf({ ...AUTH_ENV, [name]: value }), value).toEqual([`${name} must be ${rule}`]);
+    for (const value of bad) expect(problemsOf({ ...DEPLOYED_ENV, [name]: value }), value).toEqual([`${name} must be ${rule}`]);
   });
 
   it.each(["70000", "-1", "80.5", "eighty"])("refuses PORT=%s", (value) => {
-    expect(problemsOf({ ...AUTH_ENV, PORT: value })).toEqual(["PORT must be an integer from 1 to 65535"]);
+    expect(problemsOf({ ...DEPLOYED_ENV, PORT: value })).toEqual(["PORT must be an integer from 1 to 65535"]);
   });
 
   it("puts every problem into the message of the ConfigError", () => {
-    expect(() => loadConfig({ ...AUTH_ENV, PORT: "0", LOG_LEVEL: "loud" })).toThrow(/Invalid configuration:\n- LOG_LEVEL .*\n- PORT /);
+    expect(() => loadConfig({ ...DEPLOYED_ENV, PORT: "0", LOG_LEVEL: "loud" })).toThrow(/Invalid configuration:\n- LOG_LEVEL .*\n- PORT /);
   });
 });
 
@@ -156,7 +182,7 @@ describe("SEED_CREDITS", () => {
   });
 
   it("is refused outside local mode, with the reason", () => {
-    expect(problemsOf({ ...AUTH_ENV, SEED_CREDITS: `${TENANT}/user-1=5` })).toEqual(["SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data"]);
+    expect(problemsOf({ ...DEPLOYED_ENV, SEED_CREDITS: `${TENANT}/user-1=5` })).toEqual(["SEED_CREDITS is only allowed with APP_ENV=local: test credits are seed data"]);
     expect(loadConfig({ APP_ENV: "local" }).seedCredits).toEqual([]);
   });
 
@@ -223,6 +249,6 @@ describe("runtime file (ADR-037)", () => {
   });
 
   it("keeps the environment's invalid ORDERS_ENABLED a startup problem", () => {
-    expect(problemsOf({ ...AUTH_ENV, ORDERS_ENABLED: "flase" })).toEqual(["ORDERS_ENABLED must be true or false"]);
+    expect(problemsOf({ ...DEPLOYED_ENV, ORDERS_ENABLED: "flase" })).toEqual(["ORDERS_ENABLED must be true or false"]);
   });
 });

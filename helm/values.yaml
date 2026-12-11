@@ -17,6 +17,11 @@ service:
 replicaCount: 1
 podAnnotations: {}
 
+# Settings that hold secrets (DATABASE_URL, login included) come from this Secret as environment variables. The pipeline
+# creates it from the organization secret TRADING_ENV; the reference is optional, so the chart renders and lints
+# without it, and a Pod started without the Secret stops at start for the missing DATABASE_URL.
+existingSecret: trading-env
+
 # Startup settings without secrets, rendered into a ConfigMap as strings. The environment is read only at start, so a
 # change restarts the Pods. README.md describes each setting; PORT, INTERNAL_PORT and RUNTIME_CONFIG_FILE come from the
 # chart, and the keys of "runtime" below belong there, so that a value has one source only.
@@ -40,6 +45,8 @@ env:
   MARKET_MAKER_CLIENT_ID: market-maker
   MARKETS_CLIENT_ID: markets
   PAYMENTS_CLIENT_ID: payments
+  # Most connections one Pod opens to the database (1 to 50). Keep replicas times this below the database's limit.
+  DATABASE_POOL_MAX: "5"
   # How often the Pod reads the runtime file again (1000 to 3600000).
   RUNTIME_CONFIG_POLL_MS: "10000"
 

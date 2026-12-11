@@ -2,7 +2,7 @@
 
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
 the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
-tenants and credits in memory, lets traders quote and buy shares from the market maker's offers, and shows each user
+tenants, credits and the ledger in PostgreSQL (one schema per tenant), lets traders quote and buy shares from the market maker's offers, and shows each user
 their portfolio.
 
 ## Configuration
@@ -23,6 +23,8 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
 | `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
+| `DATABASE_URL` | required (local: none, the data stays in memory) | The PostgreSQL connection string, login included: `postgres://user:password@host:5432/trading`. It is a secret and never goes into the chart's ConfigMap |
+| `DATABASE_POOL_MAX` | `5` | Most connections one process opens (1 to 50) |
 | `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
 | `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
@@ -166,6 +168,10 @@ and positions are a projection of those events that can be rebuilt from them.
   `WithdrawalRefunded`, `MarketFundingPaid`, `SharesBought`, `PositionSettled`, `HoldingsReturned`, `PairsRedeemed`. On
   bot streams: `BotFunded`, `BotSharesSold`, `BotSettled`, `BotHoldingsReturned`, `PairsRedeemed`. These types stay
   inside the service; the events other services read are separate ones.
+- **Append-only.** The ledger table refuses `UPDATE`, `DELETE` and `TRUNCATE` with a trigger, whichever statement or tool
+  sends it (DM-07). The trigger is a guard against mistakes and against the service's own code paths: the one database
+  role owns the table and could drop the trigger, so someone who holds the credentials is not stopped (ADR-056). A
+  migration owner role next to a login role that may only `SELECT` and `INSERT` would close that gap.
 - **No double booking.** A version can be taken once per stream, and an event type with a business key (a grant id, a
   deposit id, a withdrawal id, a market id) can be written once. An append that loses either race fails with a
   conflict and the request is decided again from the new state; after three tries it answers
@@ -177,7 +183,30 @@ and positions are a projection of those events that can be rebuilt from them.
   offer twice or overdraw an account. A refused order leaves nothing behind, its `Idempotency-Key` included.
 - **Replay.** Folding the events of a stream gives its balance and positions; the stored projections must equal that.
   `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
-  every scenario.
+  every scenario. `npm run replay` does it for the database (see "Commands").
+
+## Storage
+
+PostgreSQL 18 holds everything. The schema `shared` has what no tenant owns: the tenant registry, the outbox, the inbox,
+the directories that tell which tenant a market or a withdrawal belongs to, and the parked events. Every tenant has a
+schema of its own, `tenant_<32 hex digits of its id>`, with the ledger, the accounts and positions, the market copies,
+the bot's offers and the idempotency keys, so a query that forgets its tenant cannot reach another tenant's rows (DM-01).
+Constraints repeat the rules of the code as the last guard (DM-10): a negative balance, a second booking of one business
+key, a bot event on a user stream or an off-grid price is refused by the database as well.
+
+The SQL files are in [`migrations/`](migrations), `shared/` and `tenant/`, numbered `001_`, `002_`, ... and run in that
+numeric order. Nothing runs in an existing file twice: each schema records every applied file with a checksum in its own
+`schema_migrations` table, and a file that was edited after it ran stops the start. Changes go into a new file.
+
+- **At start** the service migrates `shared` and then every registered tenant schema, all under one advisory lock, so
+  several Pods that start together take turns and the later ones find nothing to do. A database that is not up yet is
+  tried again ten times, three seconds apart.
+- **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
+  and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.
+- **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
+  older version may have provisioned that tenant during a rollout.
+- **Connections.** Every connection checked out of the pool has an error listener while it is out, and one that failed
+  is destroyed instead of returned, so a database that drops a connection costs a request and never the process.
 
 ## The market copy
 
@@ -225,7 +254,8 @@ The delay is limited to 15 seconds so that delay plus close ends inside the 30 s
 
 ## Run locally
 
-Node.js 24 is required. The service keeps all of its data in memory and registers a tenant on its first use. Tokens are
+Node.js 24 is required. Without `DATABASE_URL` (a local run only) the service keeps all of its data in memory and registers
+a tenant on its first use. With it, the service migrates the database at start and keeps its data there. Tokens are
 verified in every environment, so a local run needs an identity provider on port 8081 (see "What it needs"); the
 internal API listens on 8091:
 
@@ -244,6 +274,31 @@ CloudEvent in structured JSON (`TenantCreated`, `MarketOpened`, `MarketClosed`, 
 event the consumer would skip is answered `400` with the reason. The route does not exist outside a local run and is
 not in the contracts.
 
+## Commands
+
+Two commands work on the database named by `DATABASE_URL`, the same one the service uses. They migrate it first, so they
+run against a fresh database too. After `npm run build`, `npm run seed:credits` and `npm run replay` run on the
+compiled code; inside the image the same commands are `node dist/seed-credits.js` and `node dist/replay.js`.
+
+```bash
+# Test credits for one user. The tenant's schema is made if it does not exist yet.
+npm run seed:credits -- --tenant 018f3c1e-7a00-7000-8000-0000000000aa --user user-1 --amount 5000 --grant-id first-grant
+
+# Compare every tenant's balances and positions with a replay of its ledger; --tenant limits it to one tenant,
+# --rebuild replaces the stored projections with the replayed ones.
+npm run replay
+npm run replay -- --tenant 018f3c1e-7a00-7000-8000-0000000000aa --rebuild
+```
+
+`seed:credits` grants once per grant id, so repeating a command with the same `--grant-id` prints `duplicate` and changes
+nothing; without `--grant-id` every run grants again. It exits `0` when done and `2` for a bad argument or an invalid
+tenant, user or amount.
+
+`replay` prints one line per tenant (`tenant <id>: <events> events, <streams> streams, <n> differences`) and one line for
+each difference. It exits `0` when every projection equals its replay and `1` when one differs or a tenant could not be
+replayed, so it can run as a check. A difference is reported even when `--rebuild` then repairs it. While a stream's
+events cannot be folded, nothing is rebuilt.
+
 ## What it needs
 
 - An **identity provider** (Keycloak) whose realm issues the user tokens of contract v2 (the organization claim with its
@@ -253,12 +308,16 @@ not in the contracts.
   `MarketResolved`.
 - **Payments**, which calls the debit endpoint of the internal port.
 - The **market maker**, which lists the open markets and reads and replaces the bot's book.
+- **PostgreSQL 18** with a database `trading` and a role that owns it, whose connection string is `DATABASE_URL`.
 - The **API gateway**, which routes `/v1/trading` to the public port. The health paths and the internal API are not
   routed.
 
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
 `TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
-(the chart leaves it empty so that a deploy without it stops at start).
+(the chart leaves it empty so that a deploy without it stops at start). Create the organization secret `TRADING_ENV` with
+`DATABASE_URL` as its content (the pipeline turns it into the Secret `trading-env`). The ledger's write protection is
+what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
+only would add the rest (DM-07).
 
 ## Tests
 
@@ -266,12 +325,22 @@ Follow-ups outside this repository: create the three clients in the identity pro
 npm run lint         # ESLint, including the layer rules below
 npm run typecheck
 npm test             # npm test -- --coverage for the coverage report (80 % threshold)
+npm run test:integration   # needs Docker: a real PostgreSQL 18 per test file
 ```
 
 `npm test` runs the unit tests of every layer, the web tests of both ports (real signed tokens, answers checked against
 the OpenAPI files) and the contract tests: every documented status is provoked and validated, the published events are
 validated against the AsyncAPI file, and the funding and debit calls are checked against the copies of markets' and
-payments' contracts in [`contracts/external`](contracts/external).
+payments' contracts in [`contracts/external`](contracts/external). The PostgreSQL adapter is left out of the coverage
+threshold, because only a database can run it; so are the two command line entry points, which only read their arguments.
+
+`npm run test:integration` starts PostgreSQL 18 with Testcontainers and is not part of `npm test`. It covers the
+migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
+provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
+transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
+market's events, settlement racing orders, a replay racing appends, repeated money events and the market maker's
+replacement racing orders. After each race the tests check that no balance or holding is negative, that the credits are
+conserved, that the replay finds every projection equal and that the database reported no deadlock.
 
 ## Layout
 
@@ -279,9 +348,11 @@ payments' contracts in [`contracts/external`](contracts/external).
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders and the portfolio), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store and the runtime file watcher | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator and the runtime file watcher | the domain and the ports |
+| `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
+| `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts` | The two commands (see "Commands"); `replay-run.ts` walks the tenants and prints the report, so it is tested without a database | everything |
 | `src/config.ts`, `src/shutdown.ts` | Typed configuration and the shutdown sequence (its steps are passed in, so it is tested with fake timers) | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
@@ -294,8 +365,16 @@ Pull requests run the organization's shared pipeline: workflow lint, lint, type 
 and an image build. A merge to `main` also pushes the image to Docker Hub; the deploy is switched off in the workflow (`deploy: false`). The workflow is
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
 
-The image holds `dist/` and the production dependencies, exposes ports 8080 and 8081, and runs as a non-root user on a read-only
+The integration tests run in their own workflow, [`.github/workflows/integration.yml`](.github/workflows/integration.yml),
+on every pull request and push to `main`.
+
+The image holds `dist/`, the `migrations` the service applies at start and the production dependencies, exposes ports 8080 and 8081, and runs as a non-root user on a read-only
 file system. `docker build -t trading .` builds it.
+
+Settings that are secrets reach the Pod through the Secret `trading-env` (`existingSecret`), which the pipeline creates from
+the organization secret `TRADING_ENV` and which holds `DATABASE_URL`; the reference is optional, so the chart renders and
+lints without it. The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
+connection, which is below the probe's timeout of 4 seconds.
 
 The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted
 into the Pod, and a `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's

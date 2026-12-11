@@ -16,7 +16,7 @@
       }
     }
   },
-  "required": ["image", "replicaCount", "service", "env", "runtime", "resources", "probes", "smokeTest"],
+  "required": ["image", "replicaCount", "service", "existingSecret", "env", "runtime", "resources", "probes", "smokeTest"],
   "additionalProperties": false,
   "properties": {
     "replicaCount": { "type": "integer", "minimum": 1, "maximum": 5 },
@@ -41,18 +41,20 @@
         "internalPort": { "$ref": "#/definitions/port" }
       }
     },
+    "existingSecret": { "type": "string", "minLength": 1, "description": "The Secret with the settings that hold secrets (DATABASE_URL); the pipeline creates it." },
     "env": {
       "type": "object",
-      "description": "Startup settings without secrets. The chart renders PORT and INTERNAL_PORT from service.* and RUNTIME_CONFIG_FILE from the mount; the runtime keys have their own block. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
+      "description": "Startup settings without secrets. The chart renders PORT and INTERNAL_PORT from service.* and RUNTIME_CONFIG_FILE from the mount; the runtime keys have their own block; DATABASE_URL belongs in the Secret. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": {
-          "enum": ["INTERNAL_PORT", "PORT", "RUNTIME_CONFIG_FILE", "SEED_CREDITS", "LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"]
+          "enum": ["INTERNAL_PORT", "PORT", "RUNTIME_CONFIG_FILE", "SEED_CREDITS", "DATABASE_URL", "LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"]
         }
       },
       "additionalProperties": { "type": "string" },
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "const": "local" } },
+        "DATABASE_POOL_MAX": { "type": "string", "description": "1 to 50, the range src/config.ts accepts", "pattern": "^([1-9]|[1-4][0-9]|50)$" },
         "RUNTIME_CONFIG_POLL_MS": {
           "type": "string",
           "description": "1000 to 3600000, the range src/config.ts accepts",
