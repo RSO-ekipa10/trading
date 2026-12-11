@@ -180,7 +180,7 @@ describe("orders and offers", () => {
     expect(tradingRefusal(open, NOW)).toBe("The market is not funded yet");
   });
 
-  it("refuses both once closed or resolved, and puts the status in the details", () => {
+  it("refuses both once closed or resolved, and puts the market status in the details", () => {
     const closed = applyClosed(openFunded(), closedAt(2), NOW).state;
     const resolved = applyResolved(closed, resolvedAs(3), NOW).state;
     for (const copy of [closed, resolved]) {
@@ -188,7 +188,7 @@ describe("orders and offers", () => {
       expect(tradingRefusal(copy, NOW)).toBe(`The market is ${copy.status}`);
       const refusal = thrown(() => assertOffersAccepted(copy, NOW));
       expect(refusal?.code).toBe("market_not_open");
-      expect(refusal?.details).toEqual({ status: copy.status });
+      expect(refusal?.details).toEqual({ marketStatus: copy.status });
     }
   });
 

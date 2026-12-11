@@ -116,7 +116,7 @@ describe("replacing the book after orders", () => {
     await order(core, TRADER, { amount: 20 });
     await core.useCases.recordMarketEvent.execute(marketClosed(core));
 
-    await expect(replaceWith(core, 1, DEFAULT_OFFERS)).rejects.toMatchObject({ code: "market_not_open", details: { status: "closed" } });
+    await expect(replaceWith(core, 1, DEFAULT_OFFERS)).rejects.toMatchObject({ code: "market_not_open", details: { marketStatus: "closed" } });
     expect(core.store.snapshot().tenantData[TENANT_A]?.botOrders).toEqual([]);
   });
 });

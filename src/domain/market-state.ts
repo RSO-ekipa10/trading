@@ -197,7 +197,7 @@ export function offerRefusal(state: MarketState, now: Date): string | null {
 }
 
 function refuseWith(state: MarketState, reason: string | null): void {
-  if (reason !== null) throw new DomainError("market_not_open", reason, "marketId", { status: state.status });
+  if (reason !== null) throw new DomainError("market_not_open", reason, "marketId", { marketStatus: state.status });
 }
 
 export const assertTradable = (state: MarketState, now: Date): void => refuseWith(state, tradingRefusal(state, now));

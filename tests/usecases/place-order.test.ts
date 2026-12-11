@@ -120,7 +120,7 @@ describe("GetQuote", () => {
     await grant(core, CREATOR, 1000);
     await core.useCases.fundMarket.execute(fundInput());
 
-    expect(await failure(quote(core))).toMatchObject({ code: "market_not_open", details: { status: "funded" } });
+    expect(await failure(quote(core))).toMatchObject({ code: "market_not_open", details: { marketStatus: "funded" } });
     await core.useCases.recordMarketEvent.execute(marketOpened(core, { closeTime: new Date(core.clock.now().getTime() + HOUR_MS) }));
     await putOffers(core, MARKET_1, [{ side: "YES", priceMicro: 500_000, sharesMicro: 100 * CREDIT }]);
     expect(await quote(core, { amount: 10 })).toMatchObject({ costMicro: 10 * CREDIT });
@@ -499,7 +499,7 @@ describe("PlaceOrder: the state of the market", () => {
     await core.useCases.fundMarket.execute(fundInput());
     await putOffers(core, MARKET_1, [{ side: "YES", priceMicro: 500_000, sharesMicro: 100 * CREDIT }]);
 
-    expect(await failure(order(core, TRADER, { amount: 10 }))).toMatchObject({ code: "market_not_open", details: { status: "funded" } });
+    expect(await failure(order(core, TRADER, { amount: 10 }))).toMatchObject({ code: "market_not_open", details: { marketStatus: "funded" } });
     await core.useCases.recordMarketEvent.execute(marketOpened(core));
 
     expect((await order(core, TRADER, { amount: 10 })).result.sharesMicro).toBe(20 * CREDIT);
@@ -520,9 +520,9 @@ describe("PlaceOrder: the state of the market", () => {
     expect(await failure(order(core, TRADER, { amount: 5 }))).toMatchObject({ code: "market_not_open", message: "The market is past its close time" });
     core.clock.advanceMs(-25 * HOUR_MS);
     await core.useCases.recordMarketEvent.execute(marketClosed(core));
-    expect(await failure(order(core, TRADER, { amount: 5 }))).toMatchObject({ code: "market_not_open", details: { status: "closed" } });
+    expect(await failure(order(core, TRADER, { amount: 5 }))).toMatchObject({ code: "market_not_open", details: { marketStatus: "closed" } });
     await core.useCases.recordMarketEvent.execute(marketResolved(core, "YES"));
-    expect(await failure(order(core, TRADER, { amount: 5 }))).toMatchObject({ code: "market_not_open", details: { status: "resolved" } });
+    expect(await failure(order(core, TRADER, { amount: 5 }))).toMatchObject({ code: "market_not_open", details: { marketStatus: "resolved" } });
 
     expect(publishedTrades(core)).toEqual([]);
     expect(tenantData(core)?.botOrders).toEqual([]);
@@ -550,7 +550,7 @@ describe("PlaceOrder: the state of the market", () => {
     await core.useCases.recordMarketEvent.execute(marketResolved(core, "YES"));
     const paid = balanceOf(core, TRADER);
 
-    expect(await failure(order(core, TRADER, { amount: 5 }))).toMatchObject({ details: { status: "resolved" } });
+    expect(await failure(order(core, TRADER, { amount: 5 }))).toMatchObject({ details: { marketStatus: "resolved" } });
 
     expect(paid).toBe((460 + 100) * CREDIT);
     expect(balanceOf(core, TRADER)).toBe(paid);

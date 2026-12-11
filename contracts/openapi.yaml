@@ -322,6 +322,7 @@ components:
       description: |
         The buy cannot be filled at the moment and nothing was changed. The `code` gives the reason:
         - `market_not_open`: the market has not opened yet, or is closed, resolved, unfunded or past its close time.
+          `marketStatus` names the status of the market.
         - `insufficient_credits` (orders only): the balance is below `amount`. `withdrawableCredits` shows the balance
           in whole credits.
         - `insufficient_liquidity`: the resting offers cannot absorb `amount`. `maxAmount` is the largest whole amount
@@ -733,6 +734,9 @@ components:
         quote:
           description: A current quote, sent with `price_limit_exceeded`.
           $ref: '#/components/schemas/Quote'
+        marketStatus:
+          description: Sent with `market_not_open`. Named apart from `status`, which is the HTTP status.
+          $ref: '#/components/schemas/MarketStatus'
     Health:
       type: object
       required:

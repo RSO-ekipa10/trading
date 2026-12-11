@@ -127,7 +127,7 @@ describe("PUT bot-orders", () => {
 
     const answer = await putOffers(MARKET_2, { basedOnSequence: 0, offers: [] });
     expect(answer.status).toBe(409);
-    expect(answer.body).toMatchObject({ code: "market_not_open", status: 409 });
+    expect(answer.body).toMatchObject({ code: "market_not_open", status: 409, marketStatus: "closed" });
     expectInternalContract(ORDERS_PATH, "PUT", answer);
   });
 

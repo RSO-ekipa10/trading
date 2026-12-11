@@ -257,7 +257,7 @@ describe("ReplaceBotOrders", () => {
       await openMarket(core);
       await core.useCases.recordMarketEvent.execute(event(core));
 
-      await expect(replaceOffers(core, 0, DEFAULT_OFFERS)).rejects.toMatchObject({ code: "market_not_open", details: { status } });
+      await expect(replaceOffers(core, 0, DEFAULT_OFFERS)).rejects.toMatchObject({ code: "market_not_open", details: { marketStatus: status } });
     });
   });
 
