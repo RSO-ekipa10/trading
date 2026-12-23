@@ -4,6 +4,7 @@ import { isTenantId, parseTenantId, tenantSchemaIdentifier } from "../../domain/
 import { sortOffers } from "../../domain/order-book.js";
 import { businessKeyOf } from "../../domain/ledger.js";
 import type { Offer } from "../../domain/order-book.js";
+import type { MarketPayment } from "../../domain/settlement.js";
 import type { Outcome, Side } from "../../domain/units.js";
 import type { MarketState, MarketStatus } from "../../domain/market-state.js";
 import type { AccountKind, AccountState, Holding, LedgerEvent, LedgerEventType } from "../../domain/ledger.js";
@@ -271,7 +272,7 @@ const RACE_CONSTRAINTS: Readonly<Record<string, "version" | "business_key">> = {
   ledger_events_type_business_key_key: "business_key",
 };
 
-/** The unique violation that a use case answers by deciding again (DM-07, DM-10); undefined for any other error. */
+/** The unique violation that a use case answers by deciding again; undefined for any other error. */
 function conflictOf(error: unknown, streamId: string): LedgerConflict | undefined {
   const { code, constraint } = error as { code?: string; constraint?: string };
   const reason = code === "23505" && constraint !== undefined ? RACE_CONSTRAINTS[constraint] : undefined;
@@ -326,6 +327,22 @@ function ledgerOver(db: Db, tenantId: string): LedgerRepository {
       }
       const found = await db.query<LedgerColumns>(`SELECT ${LEDGER_SELECT} FROM ${table} WHERE ${conditions.join(" AND ")} ${tail}`, params);
       return found.rows.map(recordedEventOf);
+    },
+    async marketPayments(marketId): Promise<MarketPayment[]> {
+      if (!UUID.test(marketId)) return [];
+      // The sum of a bigint column is numeric; as text it reaches safeInteger unrounded. The types are those of the
+      // partial index.
+      const found = await db.query<{ stream_id: string; paid: string; returned: string }>(
+        `SELECT stream_id,
+                coalesce(sum((data ->> 'costMicro')::bigint) FILTER (WHERE type = 'SharesBought'), 0)::text AS paid,
+                coalesce(sum((data ->> 'pairsMicro')::bigint) FILTER (WHERE type = 'PairsRedeemed'), 0)::text AS returned
+           FROM ${table}
+          WHERE type IN ('SharesBought', 'PairsRedeemed') AND data ->> 'marketId' = $1 AND stream_id LIKE 'account:%'
+          GROUP BY stream_id
+          ORDER BY stream_id COLLATE "C"`,
+        [marketId.toLowerCase()],
+      );
+      return found.rows.map((row) => ({ streamId: row.stream_id, paidMicro: safeInteger(row.paid, "paid"), returnedMicro: safeInteger(row.returned, "returned") }));
     },
     async readAll(after, limit) {
       const found = await db.query<LedgerColumns>(`SELECT ${LEDGER_SELECT} FROM ${table} WHERE position > $1 ORDER BY position LIMIT $2`, [after, limit]);

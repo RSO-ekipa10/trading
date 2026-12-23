@@ -218,11 +218,12 @@ and positions are a projection of those events that can be rebuilt from them.
   bot; its owner is the market's creator. A stream's events have the versions 1, 2, 3 and so on, and an append names the
   version it expects the stream to be at.
 - **Event types.** On user streams: `CreditsGranted` (test credits), `DepositCredited`, `WithdrawalDebited`,
-  `WithdrawalRefunded`, `MarketFundingPaid`, `SharesBought`, `PositionSettled`, `HoldingsReturned`, `PairsRedeemed`. On
-  bot streams: `BotFunded`, `BotSharesSold`, `BotSettled`, `BotHoldingsReturned`, `PairsRedeemed`. These types stay
+  `WithdrawalRefunded`, `MarketFundingPaid`, `SharesBought`, `PositionSettled`, `PositionRefunded`, `HoldingsReturned`,
+  `PairsRedeemed`. On bot streams: `BotFunded`, `BotSharesSold`, `BotSettled`, `BotVoided`, `BotHoldingsReturned`,
+  `PairsRedeemed`. These types stay
   inside the service; the events other services read are separate ones.
 - **Append-only.** The ledger table refuses `UPDATE`, `DELETE` and `TRUNCATE` with a trigger, whichever statement or tool
-  sends it (DM-07). The trigger is a guard against mistakes and against the service's own code paths: the one database
+  sends it. The trigger is a guard against mistakes and against the service's own code paths: the one database
   role owns the table and could drop the trigger, so someone who holds the credentials is not stopped (ADR-056). A
   migration owner role next to a login role that may only `SELECT` and `INSERT` would close that gap.
 - **No double booking.** A version can be taken once per stream, and an event type with a business key (a grant id, a
@@ -243,8 +244,8 @@ and positions are a projection of those events that can be rebuilt from them.
 PostgreSQL 18 holds everything. The schema `shared` has what no tenant owns: the tenant registry, the outbox, the inbox,
 the directories that tell which tenant a market or a withdrawal belongs to, and the parked events. Every tenant has a
 schema of its own, `tenant_<32 hex digits of its id>`, with the ledger, the accounts and positions, the market copies,
-the bot's offers and the idempotency keys, so a query that forgets its tenant cannot reach another tenant's rows (DM-01).
-Constraints repeat the rules of the code as the last guard (DM-10): a negative balance, a second booking of one business
+the bot's offers and the idempotency keys, so a query that forgets its tenant cannot reach another tenant's rows.
+Constraints repeat the rules of the code as the last guard: a negative balance, a second booking of one business
 key, a bot event on a user stream or an off-grid price is refused by the database as well.
 
 The SQL files are in [`migrations/`](migrations), `shared/` and `tenant/`, numbered `001_`, `002_`, ... and run in that
@@ -276,11 +277,19 @@ its effect, so a repeated delivery is answered `duplicate` and does nothing.
 
 ## Settlement
 
-When `MarketResolved` arrives, the market (outcome YES or NO) is settled in the same transaction. Each winning
-share pays one microcredit to its holder, the bot account's shares included, and what the bot account then holds goes
-back to the creator. Losing shares are worth nothing. The
-ledger's business keys and the copy's `settledAt` both turn a second settlement away, and `MarketSettled` goes to the
-outbox with the totals.
+When `MarketResolved` arrives, the market is settled in the same transaction. The ledger's business keys and the copy's
+`settledAt` both turn a second settlement away, and `MarketSettled` goes to the outbox with the totals.
+
+- **YES or NO.** Each winning share pays one microcredit to its holder, the bot account's shares included, and what the
+  bot account then holds goes back to the creator. Losing shares are worth nothing.
+- **INVALID.** The market is cancelled: every share is voided, the bot account's included, each trader gets back what it
+  paid into the market (from the ledger, less any pairs it turned back into credits, never below zero) and the creator
+  gets the rest. Before anything is written the market has to add up: the bot account's credits plus one microcredit per
+  share pair equal the funding plus the traders' net payments. If they do not, nothing changes and the event is parked
+  after its deliveries.
+- **Shortfall (ADR-060).** A trader who took out more than it paid keeps the profit. If that leaves the market with less
+  than the other traders are owed, each refund is cut in proportion and rounded down, and the creator gets only the
+  microcredits the rounding leaves over.
 
 ## Events
 
@@ -291,7 +300,7 @@ structured JSON. [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) has the pa
 |---|---|
 | `MarketFunded` | the creator's funding became share pairs in the bot's account |
 | `TradeExecuted` | a trader bought from the bot's offers |
-| `MarketSettled` | a resolved market paid its winners and returned the bot's holdings |
+| `MarketSettled` | a resolved market paid its winners (or refunded its traders) and returned the bot's holdings |
 | `WithdrawalRefunded` | the credits of a failed withdrawal went back to the user |
 
 An event is written to the table `shared.outbox` in the same transaction as the ledger entries it reports, so it exists
@@ -466,7 +475,7 @@ Follow-ups outside this repository: create the three clients in the identity pro
 built from a copy of `trading-debit.proto` that dials `trading-grpc`. Create the organization secret `TRADING_ENV` with
 `DATABASE_URL` as its content (the pipeline turns it into the Secret `trading-env`). The ledger's write protection is
 what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
-only would add the rest (DM-07).
+only would add the rest.
 
 Before `networkPolicy.enabled` is switched on in a cluster, check the labels it selects by against the real Pods
 (`networkPolicy.gatewayNamespaceLabels`, `gatewayPodLabels`, `internal.allowedApps`, `grpc.allowedApps` and the `egress`
@@ -496,7 +505,7 @@ order of writing, one at a time and each once. Against PostgreSQL it covers the
 migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
 provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
 transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
-market's events, settlement racing orders, a replay racing appends, repeated money events and the market maker's
+market's events, settlement racing orders, refunds racing withdrawals, a replay racing appends, repeated money events and the market maker's
 replacement racing orders. After each race the tests check that no balance or holding is negative, that the credits are
 conserved, that the replay finds every projection equal and that the database reported no deadlock.
 

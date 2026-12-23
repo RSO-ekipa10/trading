@@ -366,6 +366,45 @@ describe("MarketResolved racing orders", () => {
   });
 });
 
+describe("an INVALID resolution racing orders and withdrawals", () => {
+  it("refunds each market once, keeps every debit and leaves each buyer with the grant less what was withdrawn", async () => {
+    const tenant = await registerTenant(9);
+    const markets = numbers(1, 4).map((n) => ({ id: marketNo(250 + n), creator: `creator-${String(n)}`, buyers: numbers(1, 6).map((t) => `v${String(n)}-buyer-${String(t)}`) }));
+    for (const { id, creator, buyers } of markets) {
+      await launchMarket(tenant, id, creator, 2000, bookOf(400_000, 600_000, 1_000_000_000), 100);
+      for (const buyer of buyers) await giveCredits(tenant, buyer, 100);
+    }
+    const deadlocksAtStart = await deadlockCount();
+
+    const buyers = markets.flatMap((market) => market.buyers);
+    const orders = markets.flatMap(({ id, creator, buyers: users }) => [creator, ...users].map((user, index) => () => cases.placeOrder.execute(buyOf(tenant, id, user, index % 2 === 0 ? "YES" : "NO", 30))));
+    // 40 of the 100 granted credits: there whether the user's order or the withdrawal is first.
+    const debits = buyers.map((userId) => {
+      const withdrawalId = randomIds.newId();
+      return () => cases.debitWithdrawal.execute({ caller: serviceCaller("payments"), idempotencyKey: withdrawalId, withdrawalId, tenantId: tenant, userId, amount: 40 });
+    });
+    const resolutions = markets.flatMap(({ id, creator }) => numbers(1, 2).map(() => () => cases.recordMarketEvent.execute(resolutionOf(tenant, id, creator, "INVALID"))));
+    const [startedOrders, startedDebits, startedResolutions] = launchTogether<unknown>(orders, debits, resolutions);
+    const [placed, debited, refunded] = await Promise.all([Promise.allSettled(startedOrders ?? []), Promise.allSettled(startedDebits ?? []), Promise.allSettled(startedResolutions ?? [])]);
+
+    expect(failureCodes(placed).filter((code) => code !== "market_not_open")).toEqual([]);
+    expect(failureCodes([...debited, ...refunded])).toEqual([]);
+    expect(successesOf(refunded).filter((result) => result === "settled")).toHaveLength(markets.length);
+
+    const accounts = await accountsIn(tenant);
+    expectNoNegatives(accounts);
+    expect(accounts.flatMap((account) => Object.keys(account.positions))).toEqual([]);
+    for (const buyer of buyers) expect(balanceIn(accounts, buyer), buyer).toBe(creditsToMicro(60));
+    for (const { id, creator } of markets) {
+      expect(balanceIn(accounts, creator), creator).toBe(creditsToMicro(2100));
+      expect(await outboxRows("MarketSettled", id), id).toBe(1);
+    }
+    expect(worthOf(accounts)).toBe(creditsToMicro(4 * 2100 + 24 * 60));
+    await expectReplayAgrees(tenant);
+    expect(await deadlockCount()).toBe(deadlocksAtStart);
+  });
+});
+
 // --- 4. A replay racing appends ---
 
 describe("a replay racing appends", () => {

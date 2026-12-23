@@ -155,7 +155,8 @@ describe("sides and outcomes", () => {
     expect([otherSide("YES"), otherSide("NO")]).toEqual(["NO", "YES"]);
   });
 
-  it("accepts the same two words as an outcome", () => {
-    expect(["YES", "NO", "INVALID", null].map(isOutcome)).toEqual([true, true, false, false]);
+  it("accepts both sides and INVALID as an outcome, while INVALID stays no side", () => {
+    expect(["YES", "NO", "INVALID", "MAYBE", null].map(isOutcome)).toEqual([true, true, true, false, false]);
+    expect(isSide("INVALID")).toBe(false);
   });
 });

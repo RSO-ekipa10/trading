@@ -113,6 +113,12 @@ describe("the four published events", () => {
     expect(eventErrors(schema, events[key])).toEqual([]);
   });
 
+  it("match the contract for a market settled as INVALID", () => {
+    const refunds = marketSettledEvent({ marketId: MARKET_1, outcome: "INVALID", creatorId: CREATOR, payoutTotalMicro: 1, payoutCount: 1, returnedToCreatorMicro: 2, settledAt: AT }, ctx);
+    expect(refunds.data.outcome).toBe("INVALID");
+    expect(eventErrors("MarketSettledEvent", refunds)).toEqual([]);
+  });
+
   it("are checked by a schema that can fail", () => {
     expect(eventErrors("MarketFundedEvent", events.trade)).not.toEqual([]);
     expect(eventErrors("MarketFundedEvent", { ...events.funded, data: { ...events.funded.data, extra: 1 } })).not.toEqual([]);

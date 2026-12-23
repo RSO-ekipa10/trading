@@ -79,9 +79,9 @@ and replace the checksum. The tests fail when trading and a copy disagree, which
 
 | Event | Used by | Fields |
 |---|---|---|
-| `TradeExecuted` | market-data (price point and volume), market-maker (only as a signal to re-read the book, EP-1), audit | `tradeId`, `marketId`, `userId`, `side`, `sharesMicro`, `costMicro`, `averagePriceMicro`, `lastPriceMicro`, `yesPriceMicro`, `tradeSequence`, `executedAt` |
+| `TradeExecuted` | market-data (price point and volume), market-maker (only as a signal to re-read the book), audit | `tradeId`, `marketId`, `userId`, `side`, `sharesMicro`, `costMicro`, `averagePriceMicro`, `lastPriceMicro`, `yesPriceMicro`, `tradeSequence`, `executedAt` |
 | `MarketFunded` | audit | `marketId`, `creatorId`, `amount`, `fundedAt` |
-| `MarketSettled` | audit | `marketId`, `outcome` (`YES` or `NO`), `creatorId`, `payoutTotalMicro`, `payoutCount`, `returnedToCreatorMicro`, `settledAt` |
+| `MarketSettled` | audit | `marketId`, `outcome` (`YES`, `NO` or `INVALID`), `creatorId`, `payoutTotalMicro`, `payoutCount`, `returnedToCreatorMicro`, `settledAt`. For `INVALID` the payout fields count the traders' refunds |
 | `WithdrawalRefunded` | payments (marks the withdrawal `refunded`), audit | `withdrawalId`, `userId`, `amount`, `refundedAt` (the shape payments proposed, plus `refundedAt`) |
 
 ## Internal port

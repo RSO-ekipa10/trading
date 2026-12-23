@@ -2,6 +2,7 @@ import type { CloudEvent } from "../domain/events.js";
 import type { AccountState, LedgerEvent, LedgerEventType, LedgerMeta } from "../domain/ledger.js";
 import type { MarketState, MarketStatus } from "../domain/market-state.js";
 import type { Offer } from "../domain/order-book.js";
+import type { MarketPayment } from "../domain/settlement.js";
 import type { TenantStatus } from "../domain/tenant.js";
 
 // What the use cases ask of the outside world. Adapters implement these interfaces (ADR-001); a use case never sees
@@ -120,7 +121,7 @@ export interface TenantRegistry {
   /** Makes the tenant's tables and registers it; safe to repeat, and part of the surrounding transaction. */
   provision(tenantId: string, when: Date): Promise<void>;
   /**
-   * Moves the tenant to `status` only when `statusVersion` is above the version it holds (DM-04); a late or repeated
+   * Moves the tenant to `status` only when `statusVersion` is above the version it holds; a late or repeated
    * event changes nothing. True if it was applied. The tenant must be registered. A tenant no event has changed is
    * active at version 0.
    */
@@ -198,6 +199,11 @@ export interface LedgerRepository {
   /** The event of this type with this business key (a deposit, a debit, a funding ...), or null. */
   findByKey(type: LedgerEventType, key: string): Promise<RecordedLedgerEvent | null>;
   readStream(streamId: string, filter?: ReadStreamOptions): Promise<RecordedLedgerEvent[]>;
+  /**
+   * What each user paid into one market and took back out, one entry per user stream that did either, ordered by
+   * stream id. Read it under the market's lock, which every trade takes first.
+   */
+  marketPayments(marketId: string): Promise<MarketPayment[]>;
   /** At most `limit` events behind `afterPosition`, in ledger order. */
   readAll(after: number, limit: number): Promise<RecordedLedgerEvent[]>;
   /**

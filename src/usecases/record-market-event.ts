@@ -3,7 +3,7 @@ import { marketSettledEvent } from "../domain/events.js";
 import { botStreamId, emptyUserAccount, userStreamId } from "../domain/ledger.js";
 import { applyClosed, applyOpened, applyResolved, markSettled, needsSettlement } from "../domain/market-state.js";
 import type { Applied, MarketState } from "../domain/market-state.js";
-import { decideSettlement } from "../domain/settlement.js";
+import { decideRefundSettlement, decideSettlement } from "../domain/settlement.js";
 import { guardDomain } from "./errors.js";
 import type { TenantRepositories, UseCaseDeps } from "./ports.js";
 import { MARKET_EVENTS_CONSUMER, eventContext, eventMeta, outboxMessage, withConflictRetry } from "./support.js";
@@ -111,9 +111,11 @@ export class RecordMarketEvent implements RecordMarketEventUseCase {
   }
 
   /**
-   * Each winning share, the bot account's too, pays one microcredit; what the bot account holds after that goes back to
-   * the creator. All of it happens in the resolution's transaction. Locks: the market copy (held), the bot account, then
-   * the holders by stream id, with the creator among them whether or not it holds a position.
+   * YES or NO: each winning share, the bot account's too, pays one microcredit. INVALID: every share is voided and each
+   * trader gets back what it paid. Either way what is left of the bot account goes to the creator, all in the
+   * resolution's transaction. Locks: the market copy (held), the bot account, then the holders by stream id, with the
+   * creator among them whether or not it holds a position, and everyone who paid in. No trade can be added after the
+   * payments are read, because every trade takes the market's lock first.
    */
   private async settle(repositories: TenantRepositories, market: MarketState, notice: MarketEventNotice, now: Date): Promise<void> {
     const { marketId, outcome } = market;
@@ -124,9 +126,15 @@ export class RecordMarketEvent implements RecordMarketEventUseCase {
     if (creatorId === null) throw new Error(`The resolved market ${marketId} has no creator`);
 
     const creatorStream = userStreamId(creatorId);
-    const holders = await repositories.accounts.holdersOf(marketId, { lock: true, alsoStreamIds: [creatorStream] });
+    const payments = outcome === "INVALID" ? await repositories.ledger.marketPayments(marketId) : [];
+    const alsoStreamIds = [creatorStream, ...payments.map((payment) => payment.streamId)];
+    const holders = await repositories.accounts.holdersOf(marketId, { lock: true, alsoStreamIds });
     const accounts = holders.some((account) => account.streamId === creatorStream) ? holders : [...holders, emptyUserAccount(creatorId)];
-    const settlement = guardDomain(() => decideSettlement({ marketId, outcome, creatorId, bot, accounts }));
+    const settlement = guardDomain(() =>
+      outcome === "INVALID"
+        ? decideRefundSettlement({ marketId, creatorId, fundingMicro: market.fundingMicro, bot, accounts, payments })
+        : decideSettlement({ marketId, outcome, creatorId, bot, accounts }),
+    );
 
     const meta = eventMeta(notice);
     for (const part of settlement.decisions) {

@@ -3,3 +3,5 @@
 migrations/shared/001_init.sql changed # comments only, and no released database has run it
 migrations/shared/002_tenant_status.sql changed # comments only, and no released database has run it
 migrations/tenant/001_init.sql changed # comments only, and no released database has run it
+GET /v1/trading/portfolio added the new `INVALID` enum value to the `payouts/items/outcome/oneOf[#/components/schemas/Outcome]` response property for the response status `200` # a market can now be resolved as INVALID
+GET /v1/trading/portfolio added the new `refund` enum value to the `payouts/items/kind` response property for the response status `200` # the payout of a market resolved as INVALID

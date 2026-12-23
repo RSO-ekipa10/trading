@@ -122,7 +122,7 @@ const readMarketClosed: NoticeReader<MarketEventNotice> = (envelope, f) => ({
 
 const readMarketResolved: NoticeReader<MarketEventNotice> = (envelope, f) => {
   const outcome = f.raw("outcome");
-  if (!isOutcome(outcome)) throw new Malformed("data.outcome must be YES or NO");
+  if (!isOutcome(outcome)) throw new Malformed("data.outcome must be YES, NO or INVALID");
   return {
     ...envelope,
     kind: "market_resolved",
