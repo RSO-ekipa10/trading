@@ -1,0 +1,5 @@
+# Changes the pipeline's compatibility check would refuse and that are meant, one "FINDING # REASON" per line.
+# Only the lines a pull request adds count for it.
+migrations/shared/001_init.sql changed # comments only, and no released database has run it
+migrations/shared/002_tenant_status.sql changed # comments only, and no released database has run it
+migrations/tenant/001_init.sql changed # comments only, and no released database has run it

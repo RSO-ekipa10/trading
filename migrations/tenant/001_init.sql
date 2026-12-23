@@ -1,11 +1,11 @@
 -- The tables of one tenant. The migrator runs this file once per tenant schema with that schema as the only entry of the
 -- search path, so the names are not qualified: a tenant's schema holds nothing of another tenant, and a forgotten tenant
--- filter cannot reach foreign rows (DM-01).
+-- filter cannot reach foreign rows.
 -- Quantities are micro-units in bigint columns (1 credit = 10^6 microcredits, 1 share = 10^6 microshares, ADR-055);
 -- prices are microcredits per share on the grid 10 000 to 990 000 in steps of 10 000. The domain refuses the same
--- things first; the constraints are the last guard (DM-10), so a bug in a use case stops here and corrupts nothing.
+-- things first; the constraints are the last guard, so a bug in a use case stops here and corrupts nothing.
 
--- The ledger (DM-07, ADR-056): an append-only event store with one stream per user account ("account:<userId>") and one
+-- The ledger (ADR-056): an append-only event store with one stream per user account ("account:<userId>") and one
 -- per market's bot account ("bot:<marketId>"). Balances and positions below are projections of it, written in the
 -- transaction of the append and rebuildable by replay.
 CREATE TABLE ledger_events (
@@ -20,7 +20,7 @@ CREATE TABLE ledger_events (
   -- "<redemptionId>/<streamId>" for PairsRedeemed (businessKeyOf in src/domain/ledger.ts).
   business_key text        NOT NULL,
   data         jsonb       NOT NULL,
-  -- Ids only (DM-14): who and what caused the event.
+  -- Ids only: who and what caused the event.
   meta         jsonb       NOT NULL,
   recorded_at  timestamptz NOT NULL,
   PRIMARY KEY (position),
@@ -53,7 +53,7 @@ CREATE TABLE ledger_events (
   )
 );
 
--- Append-only (DM-07): an UPDATE, DELETE or TRUNCATE is refused whichever statement or tool sends it.
+-- Append-only: an UPDATE, DELETE or TRUNCATE is refused whichever statement or tool sends it.
 -- Known gap (ADR-056): the one database role "trading" owns this table, so grants cannot limit it and its owner could
 -- drop the trigger. The rule therefore holds for the service's own code paths and against mistakes, not against someone
 -- who holds the credentials; a migration owner role next to a login role with SELECT and INSERT would close it.
@@ -124,9 +124,9 @@ CREATE TABLE positions (
 -- Settlement looks up the holders of one market.
 CREATE INDEX positions_market_idx ON positions (market_id);
 
--- trading's copy of a market (EP-2, DM-04, DM-12): status and close time decide on orders without a call to markets, the
+-- trading's copy of a market: status and close time decide on orders without a call to markets, the
 -- question feeds the portfolio, and the trade sequence orders the bot's updates. Written by the funding call and by
--- markets' lifecycle events, which change status and version only for a higher version (DM-04).
+-- markets' lifecycle events, which change status and version only for a higher version.
 CREATE TABLE market_state (
   market_id            uuid        NOT NULL,
   -- markets' version of the last lifecycle event applied; 0 while only the funding call is known.
@@ -188,7 +188,7 @@ CREATE TABLE bot_orders (
   CONSTRAINT bot_orders_priced_on_sequence_not_negative CHECK (priced_on_sequence >= 0)
 );
 
--- Idempotency keys (REL-03). The scope separates the uses: "order:<userId>" (a key belongs to its user), "funding" (the
+-- Idempotency keys. The scope separates the uses: "order:<userId>" (a key belongs to its user), "funding" (the
 -- key is the market id) and "debit" (the key is the withdrawal id). The transaction that does the work inserts and
 -- completes the key, so a rolled-back request leaves none behind. Order keys are purged after ORDER_KEY_RETENTION_MS;
 -- funding and debit keys are business keys and stay.

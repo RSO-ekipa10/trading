@@ -1,6 +1,6 @@
 -- Tables that belong to no single tenant. The ledger and everything derived from it live in migrations/tenant, once per
--- tenant schema (DM-01). Timestamps come from the service clock. The checks repeat the rules of the code (DM-10), and
--- nothing points outside this database (DM-02). shared.schema_migrations is created by the migrator, not by this file.
+-- tenant schema. Timestamps come from the service clock. The checks repeat the rules of the code, and
+-- nothing points outside this database. shared.schema_migrations is created by the migrator, not by this file.
 
 CREATE SCHEMA IF NOT EXISTS shared;
 
@@ -17,7 +17,7 @@ CREATE TABLE shared.tenant_registry (
   CONSTRAINT tenant_registry_schema_matches_id CHECK (schema_name = 'tenant_' || replace(tenant_id::text, '-', ''))
 );
 
--- Outbox (REL-01): a row is written with the change it reports and published by the relay afterwards.
+-- Outbox: a row is written with the change it reports and published by the relay afterwards.
 CREATE TABLE shared.outbox (
   id           uuid        NOT NULL,
   -- Order of writing, which the relay publishes in. The rows of one market are written under that market's row lock, so
@@ -37,7 +37,7 @@ CREATE TABLE shared.outbox (
 -- Unsent rows only, so the relay's poll stays cheap however many sent rows are kept.
 CREATE INDEX outbox_unpublished_idx ON shared.outbox (seq) WHERE published_at IS NULL;
 
--- Inbox (ADR-053, DM-06): the id of a handled event is stored in the transaction that applies it, so a redelivery
+-- Inbox (ADR-053): the id of a handled event is stored in the transaction that applies it, so a redelivery
 -- changes nothing. One consumer per kind of event; old entries are purged after the streams' retention plus a margin.
 CREATE TABLE shared.inbox (
   consumer     text        NOT NULL,
@@ -52,7 +52,7 @@ CREATE TABLE shared.inbox (
 CREATE INDEX inbox_processed_idx ON shared.inbox (processed_at);
 
 -- The owner of a market. The market maker's endpoints name only a market and trading takes the tenant from here, never
--- from a token (ADR-019). Written after the tenant's market_state row, in the one lock order (TRD-08).
+-- from a token (ADR-019). Written after the tenant's market_state row, in the one lock order.
 CREATE TABLE shared.market_directory (
   market_id  uuid        NOT NULL,
   tenant_id  uuid        NOT NULL,
