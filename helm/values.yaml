@@ -9,6 +9,8 @@ image:
   pullPolicy: IfNotPresent
 
 service:
+  # gRPC debit of payments (contracts/trading-debit.proto), inside the cluster only; payments dials this number.
+  grpcPort: 8082
   # Internal API for markets and payments; the gateway never routes to it.
   internalPort: 8081
   # Public API and health probes, the port the gateway routes to.
@@ -23,8 +25,8 @@ podAnnotations: {}
 existingSecret: trading-env
 
 # Startup settings without secrets, rendered into a ConfigMap as strings. The environment is read only at start, so a
-# change restarts the Pods. README.md describes each setting; PORT, INTERNAL_PORT and RUNTIME_CONFIG_FILE come from the
-# chart, and the keys of "runtime" below belong there, so that a value has one source only.
+# change restarts the Pods. README.md describes each setting; PORT, INTERNAL_PORT, GRPC_PORT and RUNTIME_CONFIG_FILE
+# come from the chart, and the keys of "runtime" below belong there, so that a value has one source only.
 env:
   APP_ENV: production
   # After SIGTERM the Pod keeps serving for this long with readiness at 503, then closes. Delay plus the 10 seconds a
@@ -99,19 +101,22 @@ resources:
     cpu: 50m
     memory: 96Mi
 
-# Network rules of the Pods. The public port admits only the API gateway (and the smoke test of this release), the internal
-# port only Pods whose label app.kubernetes.io/name is in internal.allowedApps (markets, payments, market-maker), and the
-# Pods reach PostgreSQL, NATS, the identity provider (it serves the signing keys) and DNS, nothing else.
-# Needs a network policy engine in the cluster. Sources and destinations are Pods of the release's own namespace, picked by
-# the labels below: check them against the Pods of the other services and the shared PostgreSQL, NATS and identity
-# before switching this on, because a label that matches nothing blocks the service. A managed PostgreSQL outside the
-# cluster would need an ipBlock rule instead.
+# Network rules of the Pods. The public port admits only the API gateway (and the smoke test of this release), the
+# internal port only Pods whose label app.kubernetes.io/name is in internal.allowedApps (markets, payments,
+# market-maker), the gRPC port only those in grpc.allowedApps (payments), and the Pods reach PostgreSQL, NATS, the
+# identity provider (it serves the signing keys) and DNS, nothing else. Needs a network policy engine in the cluster.
+# Sources and destinations are Pods of the release's own namespace, picked by the labels below: check them against the
+# Pods of the other services and the shared PostgreSQL, NATS and identity before switching this on, because a label that
+# matches nothing blocks the service. A managed PostgreSQL outside the cluster would need an ipBlock rule instead.
 networkPolicy:
   enabled: false
   gatewayNamespaceLabels:
     kubernetes.io/metadata.name: gateway
   gatewayPodLabels:
     app.kubernetes.io/name: traefik
+  grpc:
+    allowedApps:
+      - payments
   internal:
     allowedApps:
       - markets

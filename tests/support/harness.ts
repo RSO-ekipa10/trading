@@ -6,6 +6,7 @@ import { expect } from "vitest";
 import { createLogger } from "../../src/logger.js";
 import { buildInternalApp } from "../../src/web/internal-app.js";
 import { buildPublicApp } from "../../src/web/public-app.js";
+import type { ServiceAuthOptions } from "../../src/web/service-auth.js";
 import { createCore } from "../usecases/core.js";
 import type { Core, CoreOptions } from "../usecases/core.js";
 import { internalResponseErrors, publicResponseErrors } from "./contracts.js";
@@ -65,11 +66,13 @@ export async function createHarness(options: HarnessOptions = {}) {
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
   });
+  // Shared by the internal REST port and the gRPC server (tests/web/grpc-debits.test.ts).
+  const serviceAuth: ServiceAuthOptions = { jwks: getKey, issuer: ISSUER, audience: options.internalAudience ?? AUDIENCE, clientClaim: "azp", clients: { ...CLIENT_IDS } };
   const internalApp = buildInternalApp({
     logger,
     useCases: core.useCases,
     local: options.local ? core.useCases : null,
-    auth: { jwks: getKey, issuer: ISSUER, audience: options.internalAudience ?? AUDIENCE, clientClaim: "azp", clients: { ...CLIENT_IDS } },
+    auth: serviceAuth,
   });
   await Promise.all([internalApp.ready(), publicApp.ready()]);
 
@@ -79,6 +82,7 @@ export async function createHarness(options: HarnessOptions = {}) {
     core,
     logLines,
     logger,
+    serviceAuth,
     /** Pretends the process got SIGTERM and is in the drain delay (or is running again). */
     setDraining(value: boolean): void {
       switches.draining = value;

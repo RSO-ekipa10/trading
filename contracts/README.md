@@ -19,6 +19,9 @@ drift apart.
 - The HTTP tests pass every answer of the real applications through `expectPublicContract` or
   `expectInternalContract` (in `tests/support/harness.ts`). An answer fails if its status is not declared for that
   operation or its body does not match the declared schema.
+- `tests/contracts/grpc-contract.test.ts` checks the proto: the field numbers, the fields of the REST debit and the
+  table of status codes. The server is built from the file, and `tests/web/grpc-debits.test.ts` calls it with a client
+  that loads it too.
 - `tests/contracts/contracts.test.ts` makes the applications answer every status the two OpenAPI files document and
   checks each body against its schema. It also writes every event of the outbox through the AsyncAPI file, and calls
   the funding and the debit endpoints the way markets and payments describe them.

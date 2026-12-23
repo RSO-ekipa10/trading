@@ -1,8 +1,9 @@
 {{- if .Values.networkPolicy.enabled }}
 # Who may reach which port, and where the Pods may go. A NetworkPolicy filters by port and not by path, which is why the
-# public and the internal API listen on ports of their own.
+# public API, the internal API and gRPC listen on ports of their own.
 #   http      the API gateway, and the smoke test Pod of this release
 #   internal  Pods whose label app.kubernetes.io/name is in networkPolicy.internal.allowedApps; never the gateway
+#   grpc      Pods whose label app.kubernetes.io/name is in networkPolicy.grpc.allowedApps
 # Out: PostgreSQL, NATS, the identity provider (it serves the signing keys of the tokens) and DNS. Trading calls no other
 # service, so nothing else is open. The smoke test Pod carries the same selector labels but has to reach the Service, so
 # the policy leaves it out. Sources and destinations are Pods of the release's namespace.
@@ -35,6 +36,13 @@ spec:
         - podSelector:
             matchExpressions:
               - { key: app.kubernetes.io/name, operator: In, values: {{ toJson .Values.networkPolicy.internal.allowedApps }} }
+    # The gRPC debit: payments. The service checks the client id of the token as well.
+    - ports:
+        - { port: grpc, protocol: TCP }
+      from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: {{ toJson .Values.networkPolicy.grpc.allowedApps }} }
   egress:
     {{- range $target := list "postgres" "nats" "keycloak" }}
     {{- with get $.Values.networkPolicy.egress $target }}

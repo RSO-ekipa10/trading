@@ -2,9 +2,9 @@
 
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
 the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
-tenants, credits and the ledger in PostgreSQL (one schema per tenant), lets traders quote and buy shares from the market maker's offers, and shows each user
-their portfolio. Every change that other services care about leaves through a transactional outbox to the NATS stream
-`TRADING`.
+tenants, credits and the ledger in PostgreSQL (one schema per tenant), lets traders quote and buy shares from the market
+maker's offers, and shows each user their portfolio. Payments takes a withdrawal's credits over REST or gRPC. Every
+change that other services care about leaves through a transactional outbox to the NATS stream `TRADING`.
 
 ## Configuration
 
@@ -15,7 +15,8 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 |---|---|---|
 | `APP_ENV` | `production` | Lowercase letters, digits and dashes. `local` is a development run |
 | `PORT` | `8080` | Port of the public HTTP server (1 to 65535) |
-| `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT`. A local identity provider listens on 8081, hence 8091 |
+| `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT` and `GRPC_PORT`. A local identity provider listens on 8081, hence 8091 |
+| `GRPC_PORT` | `8082` | Port of the gRPC debit (1 to 65535), different from `PORT` and `INTERNAL_PORT`, see "gRPC debit" |
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
 | `AUTH_AUDIENCE` | required (local: `chance`) | The audience (`aud`) tokens must carry |
@@ -176,6 +177,21 @@ may not exceed the bot's holding plus its credits (each credit can become a pair
 the cheapest YES and the cheapest NO together must cost at least one credit. At most `MAX_OFFERS_PER_SIDE` offers rest on
 a side, a limit read again on every call. An empty list cancels every offer.
 
+## gRPC debit
+
+Payments can make the debit of a withdrawal over gRPC as well: `chance.trading.v1.Debits/DebitCredits` on `GRPC_PORT`
+(8082), plain HTTP/2 inside the cluster. [`contracts/trading-debit.proto`](contracts/trading-debit.proto) is the
+contract, and the server loads that file at start. The call runs the same use case as `POST /v1/internal/debits`, so
+both share one idempotency store keyed by the withdrawal id: a call that got no answer over one may be repeated over the
+other and debits nothing twice.
+
+- The caller sends the service token of `payments` as `authorization: Bearer <token>` metadata. It is checked as on the
+  internal port, and every other client is refused.
+- The status codes follow the REST answers and are listed in the proto, with the trailing metadata
+  `chance-problem-code` (the `code` of the problem), `retry-after` and `x-correlation-id`.
+- A caller should set a deadline. A call that is cancelled or past its deadline before the debit starts does nothing; a
+  debit that has started is finished.
+
 ## How the ledger works
 
 Credits and shares are not stored as numbers that change. Every movement is an event appended to a ledger, and balances
@@ -221,8 +237,8 @@ numeric order. Nothing runs in an existing file twice: each schema records every
 - **At start** the service migrates `shared` and then every registered tenant schema, all under one advisory lock, so
   several Pods that start together take turns and the later ones find nothing to do. The public port listens first
   and the probes answer 503 until the migrations are done; a database that is not up yet is tried again twenty times,
-  three seconds apart (each try waits up to three seconds to connect), and then the start fails. The internal port and
-  the background work (relay, consumers) start after the migrations.
+  three seconds apart (each try waits up to three seconds to connect), and then the start fails. The internal and the
+  gRPC port and the background work (relay, consumers) start after the migrations.
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
@@ -332,9 +348,10 @@ that were already on their way:
 
 1. **Drain.** `GET /health/ready` answers 503 from this moment. The service keeps serving for `SHUTDOWN_DELAY_MS`, the
    time the load balancer needs to stop sending requests.
-2. **Close.** The HTTP server stops accepting requests and finishes the ones in flight, then the runtime file watcher
-   stops, the three consumers finish the message in hand, the relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool
-   ends and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
+2. **Close.** The HTTP and gRPC servers stop accepting requests and finish the ones in flight (a gRPC call still running
+   after 5 seconds is cut off), then the runtime file watcher stops, the three consumers finish the message in hand, the
+   relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool ends and the
+   process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
 
@@ -343,7 +360,7 @@ The delay is limited to 15 seconds so that delay plus close ends inside the 30 s
 Node.js 24 is required. Without `DATABASE_URL` (a local run only) the service keeps all of its data in memory and registers
 a tenant on its first use. With it, the service migrates the database at start and keeps its data there. Tokens are
 verified in every environment, so a local run needs an identity provider on port 8081 (see "What it needs"); the
-internal API listens on 8091:
+internal API listens on 8091 and gRPC on 8082:
 
 ```bash
 npm ci
@@ -360,7 +377,7 @@ the loopback address, with their data in volumes:
 docker compose up -d
 npm run build
 APP_ENV=local DATABASE_URL=postgres://trading@localhost:5432/trading NATS_URL=nats://localhost:4222 npm start
-docker compose --profile app up --build   # or the service itself in a container, on 8080 and 8091
+docker compose --profile app up --build   # or the service itself in a container, on 8080, 8091 and 8082
 ```
 
 With a database a tenant's schema appears when its `TenantCreated` event arrives, so run the tenants service against the
@@ -417,7 +434,8 @@ events cannot be folded, nothing is rebuilt.
   `INTERNAL_AUTH_AUDIENCE`.
 - **Markets**, which funds each market on the internal port and announces `MarketOpened`, `MarketClosed` and
   `MarketResolved` on its stream `MARKETS`.
-- **Payments**, which calls the debit endpoint of the internal port and announces `DepositSucceeded` and `WithdrawalFailed` on `PAYMENTS`.
+- **Payments**, which debits withdrawals over the internal port or gRPC and announces `DepositSucceeded` and
+  `WithdrawalFailed` on `PAYMENTS`.
 - **Tenants**, whose stream `TENANTS` carries `TenantCreated`, `TenantSuspended` and `TenantReactivated`.
 - The **market maker**, which lists the open markets and reads and replaces the bot's book.
 - **NATS** with JetStream, whose address is `NATS_URL`. Trading creates its stream `TRADING` itself.
@@ -427,15 +445,16 @@ events cannot be folded, nothing is rebuilt.
 
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
 `TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
-(the chart leaves it empty so that a deploy without it stops at start). Create the organization secret `TRADING_ENV` with
+(the chart leaves it empty so that a deploy without it stops at start). For the debit over gRPC, payments needs a client
+built from a copy of `trading-debit.proto` that dials the gRPC port. Create the organization secret `TRADING_ENV` with
 `DATABASE_URL` as its content (the pipeline turns it into the Secret `trading-env`). The ledger's write protection is
 what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
 only would add the rest (DM-07).
 
 Before `networkPolicy.enabled` is switched on in a cluster, check the labels it selects by against the real Pods
-(`networkPolicy.gatewayNamespaceLabels`, `gatewayPodLabels`, `internal.allowedApps` and the `egress` block for PostgreSQL,
-NATS, the identity provider and DNS): a label that matches nothing cuts the service off from what it needs. A managed
-PostgreSQL outside the cluster needs an `ipBlock` rule instead of a pod selector.
+(`networkPolicy.gatewayNamespaceLabels`, `gatewayPodLabels`, `internal.allowedApps`, `grpc.allowedApps` and the `egress`
+block for PostgreSQL, NATS, the identity provider and DNS): a label that matches nothing cuts the service off from what
+it needs. A managed PostgreSQL outside the cluster needs an `ipBlock` rule instead of a pod selector.
 
 ## Tests
 
@@ -447,10 +466,12 @@ npm run test:integration   # needs Docker: a real PostgreSQL 18 per test file
 ```
 
 `npm test` runs the unit tests of every layer, the web tests of both ports (real signed tokens, answers checked against
-the OpenAPI files) and the contract tests: every documented status is provoked and validated, the published events are
-validated against the AsyncAPI file, and the funding and debit calls are checked against the copies of markets' and
-payments' contracts in [`contracts/external`](contracts/external). The PostgreSQL adapter, the NATS publisher and the NATS consumer are left out of the coverage
-threshold, because only a server can run them; so are the three command line entry points, which only read their arguments.
+the OpenAPI files), the tests of the gRPC debit (a real client and server over HTTP/2) and the contract tests: every
+documented status is provoked and validated, the published events are validated against the AsyncAPI file, and the
+funding and debit calls are checked against the copies of markets' and payments' contracts in
+[`contracts/external`](contracts/external). The PostgreSQL adapter, the NATS publisher and the NATS consumer are left
+out of the coverage threshold, because only a server can run them; so are the three command line entry points, which
+only read their arguments.
 
 `npm run test:integration` starts PostgreSQL 18 and NATS with Testcontainers and is not part of `npm test`. Against NATS it checks
 the stream and the consumers as the broker sees them, and that three relays on one store put 30 events on the stream in the
@@ -470,7 +491,7 @@ conserved, that the replay finds every projection equal and that the database re
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders and the portfolio), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
-| `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes | use cases |
+| `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts`, `src/parked.ts`, `src/parked-run.ts` | The three commands (see "Commands"); the `-run` files walk the tenants or the parked events and print the report, so they are tested without a database | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/migration-retry.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers) and the retry of the migrations while the database comes up | the logger port |
@@ -488,25 +509,27 @@ and an image build. A merge to `main` also pushes the image to Docker Hub; the d
 The integration tests run in their own workflow, [`.github/workflows/integration.yml`](.github/workflows/integration.yml),
 on every pull request and push to `main`.
 
-The image holds `dist/`, the `migrations` the service applies at start and the production dependencies, exposes ports 8080 and 8081, and runs as a non-root user on a read-only
-file system. `docker build -t trading .` builds it.
+The image holds `dist/`, the `migrations` the service applies at start, the `.proto` files of `contracts/` and the
+production dependencies, exposes ports 8080, 8081 and 8082, and runs as a non-root user on a read-only file system.
+`docker build -t trading .` builds it.
 
 Settings that are secrets reach the Pod through the Secret `trading-env` (`existingSecret`), which the pipeline creates from
 the organization secret `TRADING_ENV` and which holds `DATABASE_URL`; the reference is optional, so the chart renders and
 lints without it. The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
 connection, which is below the probe's timeout of 4 seconds.
 
-The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted
-into the Pod, and a `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The chart's
-schema bounds `SHUTDOWN_DELAY_MS`, `RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value fails
-`helm lint` and not the rollout. The chart takes `image.digest`; with it the
-Pod pulls the image by digest.
+The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081, `grpc` 8082), a ConfigMap with the
+startup settings, a ConfigMap with the runtime file mounted into the Pod, and a `helm test` smoke test that asks the
+readiness probe through the Service. The probes use the public port. The chart's schema bounds `SHUTDOWN_DELAY_MS`,
+`RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value
+fails `helm lint` and not the rollout. The chart takes `image.digest`; with it the Pod pulls the image by digest.
 
 With `networkPolicy.enabled` the chart also creates a NetworkPolicy, which is off by default. The public port admits the
 API gateway (and the smoke test of the release) and the internal port the Pods whose label `app.kubernetes.io/name` is
-`markets`, `payments` or `market-maker`; the gateway never reaches it. The Pods may open connections to PostgreSQL, NATS
-and the identity provider (which serves the signing keys) and to DNS, and to nothing else. A policy filters by port and not
-by path, hence the two ports. It needs a network policy engine in the cluster.
+`markets`, `payments` or `market-maker`; the gateway never reaches it. The gRPC port admits only the Pods of
+`networkPolicy.grpc.allowedApps` (`payments`). The Pods may open connections to PostgreSQL, NATS and the identity
+provider (which serves the signing keys) and to DNS, and to nothing else. A policy filters by port and not by path,
+hence a port for each API; the chart refuses two that are equal. It needs a network policy engine in the cluster.
 
 The chart is checked with `helm lint` and `kubeconform` on the dev and the prod values:
 

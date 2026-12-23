@@ -34,6 +34,7 @@ import { RecordPaymentEvent } from "./usecases/record-payment-event.js";
 import { ReplaceBotOrders } from "./usecases/replace-bot-orders.js";
 import { requestHash } from "./usecases/support.js";
 import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "./usecases/use-cases.js";
+import { DebitsGrpcServer } from "./web/grpc/debits-server.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
 import type { AuthOptions } from "./web/auth.js";
@@ -172,17 +173,21 @@ async function main(): Promise<void> {
   const local = config.isLocal && nats === null ? events : null;
   const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, streamMaxAgeMs: streamMaxAge });
   const consumers = natsConsumers(config.natsUrl, store, events, logger);
+  // One object for POST /v1/internal/debits and for the gRPC call.
+  const debitWithdrawal = new DebitWithdrawal(deps);
+  const serviceAuth = internalAuthOptions(config, getKey);
+  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth });
   const internalApp = buildInternalApp({
     logger,
     local,
     useCases: {
       fundMarket: new FundMarket(deps),
-      debitWithdrawal: new DebitWithdrawal(deps),
+      debitWithdrawal,
       listOpenMarkets: new ListOpenMarkets(deps),
       getBotBook: new GetBotBook({ ...deps, rules }),
       replaceBotOrders: new ReplaceBotOrders({ ...deps, rules }),
     },
-    auth: internalAuthOptions(config, getKey),
+    auth: serviceAuth,
   });
 
   // The first read comes before the first request, so the startup rules are the file's.
@@ -193,7 +198,8 @@ async function main(): Promise<void> {
   if (pool !== null) await migrateWhenReachable({ migrate: () => runMigrations(pool, logger), logger });
   await grantSeedCredits(config, store, new GrantCredits(deps), logger);
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
-  logger.info({ internalPort: config.internalPort }, "Listening on the internal port");
+  await grpcServer.start("0.0.0.0", config.grpcPort);
+  logger.info({ internalPort: config.internalPort, grpcPort: config.grpcPort }, "Listening on the internal ports");
   started = true;
   relay.start();
   for (const consumer of consumers) consumer.start();
@@ -204,7 +210,7 @@ async function main(): Promise<void> {
         draining = true;
       },
       closeServer: async () => {
-        await Promise.all([publicApp.close(), internalApp.close()]);
+        await Promise.all([publicApp.close(), internalApp.close(), grpcServer.close()]);
         await runtimeConfig?.stop();
       },
       stopConsumer: async () => {

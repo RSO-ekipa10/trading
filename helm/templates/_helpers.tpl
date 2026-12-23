@@ -19,6 +19,15 @@ seccompProfile:
 {{- define "trading.ports" -}}
 http: {{ .Values.service.port }}
 internal: {{ .Values.service.internalPort }}
+grpc: {{ .Values.service.grpcPort }}
+{{- end -}}
+
+{{/* The NetworkPolicy admits other callers to each port, so no two may share one. The service refuses that as well. */}}
+{{- define "trading.checkPorts" -}}
+{{- $ports := values (include "trading.ports" . | fromYaml) -}}
+{{- if ne (len $ports) (len (uniq $ports)) -}}
+{{- fail "service.port, service.internalPort and service.grpcPort must differ: the NetworkPolicy admits other callers to each" -}}
+{{- end -}}
 {{- end -}}
 
 {{/* One HTTP probe on the public port; the argument is an entry of .Values.probes. */}}

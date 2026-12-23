@@ -10,8 +10,9 @@
 #   docker compose --profile app up --build
 #
 # Trading calls no other service, but tokens are verified against AUTH_JWKS_URL: by default an identity provider on the
-# host, port 8081. The public API answers on port 8080 of the host and the internal one on 8091 (inside the container
-# it is 8081; a run outside the container takes 8091 for the same reason, the identity provider sits on 8081).
+# host, port 8081. The public API answers on port 8080 of the host, gRPC on 8082 and the internal API on 8091 (inside
+# the container it is 8081; a run outside the container takes 8091 for the same reason, the identity provider sits on
+# 8081).
 # The database has no password: it is published on the loopback address only and holds nothing but development data.
 # A tenant's schema appears when its TenantCreated event arrives (run the tenants service against the same NATS), or at
 # the first funding, debit, market event or payment event that names it; a user of a tenant that is not there yet gets
@@ -70,6 +71,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:8091:8081"
+      - "127.0.0.1:8082:8082"
     healthcheck:
       # The image has neither curl nor wget; Node 24 has fetch.
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

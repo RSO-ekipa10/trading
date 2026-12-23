@@ -93,7 +93,8 @@ describe("the NetworkPolicy", () => {
   const policy = chartFile("helm/templates/networkpolicy.yaml").replace(/\r\n/g, "\n");
   const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
     required: string[];
-    properties: { networkPolicy: { required: string[]; additionalProperties: boolean; properties: { internal: { properties: { allowedApps: { items: { pattern: string } } } } } } };
+    definitions: { apps: { items: { pattern: string } } };
+    properties: { networkPolicy: { required: string[]; additionalProperties: boolean; properties: Record<"internal" | "grpc", { properties: { allowedApps: { $ref: string } } }> } };
   };
 
   it("is rendered only when networkPolicy.enabled is set, and that is off by default", () => {
@@ -112,6 +113,14 @@ describe("the NetworkPolicy", () => {
     expect(internalRule).not.toContain("gateway");
   });
 
+  it("admits its own list of apps, payments by default, to the gRPC port", () => {
+    const grpcRule = policy.split("    # The gRPC debit")[1]?.split("  egress:\n")[0];
+    expect(grpcRule).toContain("{ port: grpc, protocol: TCP }");
+    expect(grpcRule).toContain(".Values.networkPolicy.grpc.allowedApps");
+    expect(grpcRule).not.toContain("internal");
+    expect(chartFile("helm/values.yaml")).toMatch(/^ {2}grpc:\r?\n {4}allowedApps:\r?\n {6}- payments\r?\n(?! {6}-)/m);
+  });
+
   it("opens egress to PostgreSQL, NATS, the identity provider and DNS only, and leaves the smoke test Pod out", () => {
     expect(policy).toContain('range $target := list "postgres" "nats" "keycloak"');
     expect(policy).toContain("{ port: 53, protocol: UDP }");
@@ -121,12 +130,14 @@ describe("the NetworkPolicy", () => {
 
   it("is part of the values schema, which asks for every part of it and refuses unknown ones", () => {
     expect(schema.required).toContain("networkPolicy");
-    expect(schema.properties.networkPolicy.required).toEqual(["enabled", "gatewayNamespaceLabels", "gatewayPodLabels", "internal", "egress"]);
+    expect(schema.properties.networkPolicy.required).toEqual(["enabled", "gatewayNamespaceLabels", "gatewayPodLabels", "internal", "grpc", "egress"]);
     expect(schema.properties.networkPolicy.additionalProperties).toBe(false);
   });
 
   it("takes label values as the Kubernetes name of an app, not free text", () => {
-    const pattern = new RegExp(schema.properties.networkPolicy.properties.internal.properties.allowedApps.items.pattern);
+    const { internal, grpc } = schema.properties.networkPolicy.properties;
+    for (const rule of [internal, grpc]) expect(rule.properties.allowedApps.$ref).toBe("#/definitions/apps");
+    const pattern = new RegExp(schema.definitions.apps.items.pattern);
     for (const value of ["markets", "market-maker", "a", "app.v1_x"]) expect(pattern.test(value), value).toBe(true);
     for (const value of ["", "-markets", "markets-", "a b", "a/b"]) expect(pattern.test(value), value).toBe(false);
   });
