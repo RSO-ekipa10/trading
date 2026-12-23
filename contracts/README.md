@@ -8,6 +8,8 @@ drift apart.
 |---|---|
 | `openapi.yaml` | OpenAPI 3.1 for the public port, served through the gateway under `/v1/trading`: quotes, orders (with `Idempotency-Key`), the portfolio and the health probes. |
 | `internal.openapi.yaml` | OpenAPI 3.1 for the internal port (8081), which the gateway does not route: market funding for markets, debits for payments, and the book and offers endpoints for the market maker. |
+| `trading-debit.proto` | Protocol Buffers 3, the gRPC service `chance.trading.v1.Debits` on port 8082 (not routed by the gateway): the debit of a withdrawal for payments, the same operation as `POST /v1/internal/debits`. |
+| `health.proto` | The standard gRPC health service `grpc.health.v1.Health`, unchanged from the gRPC project, served on the same port. |
 | `asyncapi.yaml` | AsyncAPI 3.0 for the NATS JetStream events: four published on the stream `TRADING`, eight consumed from `TENANTS`, `MARKETS` and `PAYMENTS`. |
 
 ## How they are checked
@@ -18,6 +20,9 @@ drift apart.
 - The HTTP tests pass every answer of the real applications through `expectPublicContract` or
   `expectInternalContract` (in `tests/support/harness.ts`). An answer fails if its status is not declared for that
   operation or its body does not match the declared schema.
+- `tests/contracts/grpc-contract.test.ts` checks the proto: the field numbers, the fields of the REST debit and the
+  table of status codes. The server is built from the file, and `tests/web/grpc-debits.test.ts` calls it with a client
+  that loads it too.
 - `tests/contracts/contracts.test.ts` makes the applications answer every status the two OpenAPI files document and
   checks each body against its schema. It also writes every event of the outbox through the AsyncAPI file, and calls
   the funding and the debit endpoints the way markets and payments describe them.
@@ -94,7 +99,8 @@ audience `chance`, and its client id (`azp`) has to be the one the endpoint acce
 - **payments** follows `contracts/trading-debit.openapi.yaml` in the payments repository. The answer is
   `200 {withdrawalId, status: "debited"}` or `409 insufficient_credits`; both are final and stored under
   `withdrawalId`. Anything that is not final is `503`. There is no refund call: trading consumes `WithdrawalFailed`
-  and publishes `WithdrawalRefunded`.
+  and publishes `WithdrawalRefunded`. The same debit is also offered over gRPC (next section); a call may be repeated
+  over the other transport.
 - **market-maker** uses `GET /v1/internal/markets?status=open` (all tenants), `GET .../{marketId}/bot-book` and
   `PUT .../{marketId}/bot-orders` with `{basedOnSequence, offers}`. `basedOnSequence` is the book's `tradeSequence`,
   not its `offersPricedOnSequence`. `409 stale_sequence` means a trade happened since, so the caller reads the book
@@ -103,3 +109,22 @@ audience `chance`, and its client id (`azp`) has to be the one the endpoint acce
   quoting that market. The tenant is taken from the market, not from the token. For each side, the offers may not
   exceed the bot account's holding plus its credits (each credit can become a share pair), and the cheapest YES plus
   the cheapest NO must cost at least 1 credit.
+
+## gRPC debit (payments)
+
+`trading-debit.proto` is the contract: metadata, deadlines, status codes and field bounds are written there.
+
+- **Where.** `dns:///trading-grpc.<namespace>.svc.cluster.local:8082` with the `round_robin` policy, plain HTTP/2
+  without TLS, like the internal port. The NetworkPolicy admits only the pods of payments.
+- **Client.** Keep a copy of the proto and load it with `@grpc/proto-loader`. `keepCase: true` keeps the field names as
+  written (`withdrawal_id`), and `enums: String` gives the status by name (`DEBIT_STATUS_DEBITED`).
+- **Token.** The one of the client `payments` that also serves REST, as `authorization: Bearer <token>`.
+
+## Changing the proto
+
+A client keeps its own copy of `trading-debit.proto`, so a newer server has to stay readable for an older copy.
+
+- Never renumber a field or give its number to another one. New fields get new numbers.
+- Never remove a field within v1: mark it `deprecated` and keep it.
+- A change that breaks this is a new package version, `chance.trading.v2`, served beside v1 until payments has moved.
+- `buf breaking` checks every pull request against the base branch ([`buf.yaml`](../buf.yaml), the `proto` workflow).

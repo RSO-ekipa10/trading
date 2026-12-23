@@ -30,6 +30,7 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 8080,
       internalPort: 8081,
+      grpcPort: 8082,
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       internalAuth: { audience: "chance", clientClaim: "azp", marketsClientId: "markets", paymentsClientId: "payments", marketMakerClientId: "market-maker" },
       logLevel: "info",
@@ -77,6 +78,7 @@ describe("loadConfig", () => {
       APP_ENV: "dev",
       PORT: "9000",
       INTERNAL_PORT: "9001",
+      GRPC_PORT: "9002",
       LOG_LEVEL: "debug",
       ORDER_AMOUNT_MAX: "500",
       MAX_OFFERS_PER_SIDE: "4",
@@ -100,6 +102,7 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 9000,
       internalPort: 9001,
+      grpcPort: 9002,
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
       internalAuth: { audience: "chance-internal", clientClaim: "client_id", marketsClientId: "m", paymentsClientId: "p", marketMakerClientId: "mm" },
       logLevel: "debug",
@@ -116,9 +119,18 @@ describe("loadConfig", () => {
     });
   });
 
-  it("refuses two services that share a client id, and ports that coincide", () => {
+  it("refuses two services that share a client id", () => {
     expect(problemsOf({ ...DEPLOYED_ENV, PAYMENTS_CLIENT_ID: "markets" })).toEqual(["MARKETS_CLIENT_ID, PAYMENTS_CLIENT_ID and MARKET_MAKER_CLIENT_ID must differ"]);
-    expect(problemsOf({ ...DEPLOYED_ENV, INTERNAL_PORT: "8080" })).toEqual(["PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each"]);
+  });
+
+  it("reads GRPC_PORT, 8082 also in a local run, and refuses two APIs on one port", () => {
+    expect(loadConfig({ APP_ENV: "local" }).grpcPort).toBe(8082);
+    expect(problemsOf({ ...DEPLOYED_ENV, GRPC_PORT: "65536" })).toEqual(["GRPC_PORT must be an integer from 1 to 65535"]);
+
+    const clash = ["PORT, INTERNAL_PORT and GRPC_PORT must differ: the NetworkPolicy admits other callers to each"];
+    for (const env of [{ INTERNAL_PORT: "8080" }, { GRPC_PORT: "8080" }, { GRPC_PORT: "8081" }, { PORT: "8082" }]) {
+      expect(problemsOf({ ...DEPLOYED_ENV, ...env }), JSON.stringify(env)).toEqual(clash);
+    }
   });
 
   it.each(["not a url", "ftp://id.example.org/keys", "https://user:secret@id.example.org/keys"])("refuses AUTH_JWKS_URL=%s without printing it", (value) => {

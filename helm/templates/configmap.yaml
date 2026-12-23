@@ -1,3 +1,4 @@
+{{- include "trading.checkPorts" . -}}
 {{- include "trading.checkClientIds" . -}}
 apiVersion: v1
 kind: ConfigMap
@@ -9,6 +10,7 @@ data:
   {{- /* The ports come from the Service values; the schema keeps them out of env. */}}
   PORT: {{ .Values.service.port | quote }}
   INTERNAL_PORT: {{ .Values.service.internalPort | quote }}
+  GRPC_PORT: {{ .Values.service.grpcPort | quote }}
   RUNTIME_CONFIG_FILE: {{ include "trading.runtimeFile" . | quote }}
   {{- range $name, $value := .Values.env }}
   {{ $name }}: {{ $value | quote }}

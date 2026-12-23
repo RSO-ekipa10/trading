@@ -24,6 +24,11 @@ declare module "fastify" {
 /** A client-chosen correlation id ends up in logs and headers, so it may only use plain characters. */
 const CORRELATION_ID_FORMAT = /^[A-Za-z0-9._:-]{1,128}$/;
 
+/** The caller's correlation id when it is well formed, else a new one. Both transports keep to this. */
+export function correlationIdFor(given: unknown): string {
+  return typeof given === "string" && CORRELATION_ID_FORMAT.test(given) ? given : uuidv7();
+}
+
 /**
  * Longest path parameter the router takes, counted on the raw URL. Fastify allows 100; an id needs 36 (a UUID), and
  * anything beyond this limit gets the 414 problem of frameworkErrorHandler.
@@ -73,12 +78,11 @@ function recordRoutes(app: FastifyInstance): void {
   });
 }
 
-/** Keeps the caller's X-Correlation-Id when it is well formed, otherwise makes one; it is echoed and logged. */
+/** Gives every request its correlation id, from X-Correlation-Id if it can; it is echoed and logged. */
 function correlateRequests(app: FastifyInstance): void {
   app.decorateRequest("correlationId", "");
   app.addHook("onRequest", (request, reply, done) => {
-    const given = request.headers["x-correlation-id"];
-    const id = typeof given === "string" && CORRELATION_ID_FORMAT.test(given) ? given : uuidv7();
+    const id = correlationIdFor(request.headers["x-correlation-id"]);
     request.correlationId = id;
     reply.header("x-correlation-id", id);
     request.log = reply.log = request.log.child({ correlationId: id });

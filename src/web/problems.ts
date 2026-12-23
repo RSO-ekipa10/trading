@@ -73,7 +73,7 @@ const STATUS_FOR_KIND: Record<UseCaseErrorKind, number> = {
 /** Members of every problem. A detail that happens to share a name must not overwrite one of them. */
 const RESERVED = new Set(["type", "title", "status", "detail", "instance", "code", "errors"]);
 
-const INTERNAL_ERROR: ProblemSpec = { status: 500, code: "internal_error", detail: "The service failed to handle the request" };
+export const INTERNAL_ERROR = { status: 500, code: "internal_error", detail: "The service failed to handle the request" } satisfies ProblemSpec;
 
 /** Dates become ISO text, so an extension member reads like the same field of a regular answer. */
 function toJson(value: unknown): unknown {

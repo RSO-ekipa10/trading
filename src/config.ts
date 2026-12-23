@@ -64,6 +64,8 @@ export interface Config {
   port: number;
   /** The internal API for services, which the NetworkPolicy admits to a few callers only. */
   internalPort: number;
+  /** The gRPC debit of payments (contracts/trading-debit.proto). */
+  grpcPort: number;
   auth: AuthConfig;
   internalAuth: InternalAuthConfig;
   /** Startup value of a runtime key, as are the trading rules. */
@@ -287,7 +289,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = settings.integer("PORT", 8080, 1, 65535);
   // The cluster uses 8081; a local run takes 8091 because its identity provider already listens on 8081.
   const internalPort = settings.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
-  if (port === internalPort) problems.push("PORT and INTERNAL_PORT must differ: the NetworkPolicy admits other callers to each");
+  const grpcPort = settings.integer("GRPC_PORT", 8082, 1, 65535);
+  if (new Set([port, internalPort, grpcPort]).size < 3) {
+    problems.push("PORT, INTERNAL_PORT and GRPC_PORT must differ: the NetworkPolicy admits other callers to each");
+  }
 
   // The connection string carries the password, so it is required in every deployed run and never printed.
   const rawDatabaseUrl = settings.string("DATABASE_URL");
@@ -314,6 +319,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     isLocal,
     port,
     internalPort,
+    grpcPort,
     auth,
     internalAuth,
     logLevel: runtime.logLevel,

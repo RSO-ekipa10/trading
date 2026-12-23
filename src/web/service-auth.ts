@@ -2,7 +2,7 @@ import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyRequest } from "fastify";
 import type { ServiceCaller, ServiceClient } from "../usecases/ports.js";
 import { bearerTokenVerifier, checkingHook, readPath, unauthorized } from "./auth.js";
-import type { RequestHook } from "./auth.js";
+import type { RequestHook, VerifyLog } from "./auth.js";
 import { HttpError } from "./problems.js";
 
 /**
@@ -40,20 +40,36 @@ function clientIdOf(claims: JWTPayload, claimPath: string): string | null {
   return typeof claim === "string" && claim !== "" ? claim : null;
 }
 
-/** onRequest hook of the internal port: checks the token and notes which service is calling. */
-export function authenticateService(options: ServiceAuthOptions): RequestHook {
+/**
+ * Checks the Authorization value of a call and names the service behind it (401 for a bad token, 503 while the keys are
+ * out of reach). The internal REST port and the gRPC port both admit by it.
+ */
+export function serviceVerifier(options: ServiceAuthOptions): (authorization: string | undefined, log: VerifyLog) => Promise<CallingService> {
   const verifyToken = bearerTokenVerifier({ issuer: options.issuer, audience: options.audience, getKey: options.jwks });
   const serviceByClientId = new Map<string, ServiceClient>();
   for (const [service, clientId] of Object.entries(options.clients) as Array<[ServiceClient, string]>) serviceByClientId.set(clientId, service);
 
-  return async (request, reply) => {
-    const claims = await verifyToken(request.headers.authorization, request.log);
+  return async (authorization, log) => {
+    const claims = await verifyToken(authorization, log);
     const clientId = clientIdOf(claims, options.clientClaim);
-    const client = clientId === null ? null : (serviceByClientId.get(clientId) ?? null);
-    request.service = { clientId, client };
-    // A client id is a public name, so it may appear in the log to tell the callers apart.
-    request.log = reply.log = request.log.child({ client: clientId });
+    return { clientId, client: clientId === null ? null : (serviceByClientId.get(clientId) ?? null) };
   };
+}
+
+/** onRequest hook of the internal port: checks the token and notes which service is calling. */
+export function authenticateService(options: ServiceAuthOptions): RequestHook {
+  const identify = serviceVerifier(options);
+  return async (request, reply) => {
+    const caller = await identify(request.headers.authorization, request.log);
+    request.service = caller;
+    // A client id is a public name, so it may appear in the log to tell the callers apart.
+    request.log = reply.log = request.log.child({ client: caller.clientId });
+  };
+}
+
+/** Refuses with 403 every caller but the one service an operation admits, a user's token included. */
+export function assertClient(caller: CallingService, client: ServiceClient): void {
+  if (caller.client !== client) throw new HttpError(403, "forbidden", "The token belongs to another client than this endpoint admits");
 }
 
 function callerOf(request: FastifyRequest): CallingService {
@@ -61,11 +77,9 @@ function callerOf(request: FastifyRequest): CallingService {
   throw unauthorized("A bearer token is required", "Bearer");
 }
 
-/** preValidation hook for the one service an endpoint admits: any other client, or a user's token, is a 403 before validation. */
+/** preValidation hook for the one service an endpoint admits: the 403 comes before the validation. */
 export function requireClient(client: ServiceClient): RequestHook {
-  return checkingHook((request) => {
-    if (callerOf(request).client !== client) throw new HttpError(403, "forbidden", "The token belongs to another client than this endpoint admits");
-  });
+  return checkingHook((request) => assertClient(callerOf(request), client));
 }
 
 /** preValidation hook of the local events route: any of the three services, but not a user or an unknown client. */

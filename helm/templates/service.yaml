@@ -1,4 +1,4 @@
-# ClusterIP only: the gateway routes to "http"; "internal" is for markets and payments inside the cluster.
+# ClusterIP only: the gateway routes to "http"; "internal" and "grpc" are for other services inside the cluster.
 apiVersion: v1
 kind: Service
 metadata:

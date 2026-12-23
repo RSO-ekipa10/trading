@@ -39,6 +39,7 @@ spec:
           envFrom:
             - configMapRef: { name: {{ $fullname }} }
             - secretRef: { name: {{ .Values.existingSecret }}, optional: true }
+          {{- /* All probes ask the public port: the gRPC port is bound at start and a Pod that cannot bind it exits. */}}
           {{- range $kind := list "startup" "readiness" "liveness" }}
           {{ $kind }}Probe:
             {{- include "trading.httpProbe" (get $probes $kind) | nindent 12 }}

@@ -1,0 +1,17 @@
+# Headless: its DNS name answers with the address of every ready Pod, so a client that balances itself (round_robin) has a
+# connection to each. Through a ClusterIP, one long-lived HTTP/2 connection would pin all of a client's calls to one Pod.
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    {{- include "trading.labels" . | nindent 4 }}
+  name: {{ include "trading.fullname" . }}-grpc
+spec:
+  clusterIP: None
+  ports:
+    - name: grpc
+      port: {{ .Values.service.grpcPort }}
+      protocol: TCP
+      targetPort: grpc
+  selector:
+    {{- include "trading.selectorLabels" . | nindent 4 }}
