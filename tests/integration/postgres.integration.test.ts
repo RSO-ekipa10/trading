@@ -273,8 +273,8 @@ describe("tenant migrations", () => {
     expect(stores.map((s) => s.tenantId)).toEqual(Array.from({ length: 8 }, () => tenant));
     const rows = await pool.query("SELECT 1 FROM shared.tenant_registry WHERE tenant_id = $1", [tenant]);
     expect(rows.rowCount).toBe(1);
-    const applied = await pool.query("SELECT version FROM " + tenantSchemaIdentifier(tenant) + ".schema_migrations");
-    expect(applied.rows).toEqual([{ version: "001_init.sql" }]);
+    const applied = await pool.query("SELECT version FROM " + tenantSchemaIdentifier(tenant) + ".schema_migrations ORDER BY version");
+    expect(applied.rows).toEqual([{ version: "001_init.sql" }, { version: "002_invalid_outcome.sql" }]);
   });
 
   it("leave no schema and no registration behind when the provisioning transaction fails", async () => {
@@ -545,7 +545,7 @@ describe("the ledger repository", () => {
 
   it("sums what each user paid into a market and got back out of it, for that market only", async () => {
     await runMigrations(pool, logger);
-    const tenant = await tenantStore(tenantId(23));
+    const tenant = await tenantStore(tenantId(25));
     const bought = (tradeId: string, market: string, costMicro: number): LedgerEvent => ({
       type: "SharesBought",
       data: { tradeId, marketId: market, side: "YES", sharesMicro: costMicro * 2, costMicro, tradeSequence: 1, fills: [] },
