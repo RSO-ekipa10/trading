@@ -4,10 +4,11 @@ import * as protoLoader from "@grpc/proto-loader";
 
 // A caller of the gRPC port as payments is one: it loads the proto by itself and speaks to a real server over HTTP/2.
 
-const PROTO_FILE = fileURLToPath(new URL("../../contracts/trading-debit.proto", import.meta.url));
+const load = (file: string): any =>
+  grpc.loadPackageDefinition(protoLoader.loadSync(fileURLToPath(new URL(`../../contracts/${file}`, import.meta.url)), { keepCase: true, enums: String, defaults: true }));
 
-const loaded = grpc.loadPackageDefinition(protoLoader.loadSync(PROTO_FILE, { keepCase: true, enums: String, defaults: true })) as any;
-const Debits = loaded.chance.trading.v1.Debits as grpc.ServiceClientConstructor;
+const Debits = load("trading-debit.proto").chance.trading.v1.Debits as grpc.ServiceClientConstructor;
+const Health = load("health.proto").grpc.health.v1.Health as grpc.ServiceClientConstructor;
 
 export interface DebitFields {
   withdrawal_id?: string;
@@ -59,6 +60,30 @@ export function debitClient(port: number) {
   return {
     start,
     debit: (fields: DebitFields, options: DebitOptions = {}): Promise<Outcome> => start(fields, options).outcome,
+    close: (): void => client.close(),
+  };
+}
+
+export function healthClient(port: number) {
+  const client = new Health(`127.0.0.1:${port}`, grpc.credentials.createInsecure()) as any;
+  const deadline = () => ({ deadline: Date.now() + 5000 });
+
+  return {
+    /** Check for `service`: the status code, and the serving status when there is an answer. */
+    check: (service: string): Promise<{ code: grpc.status; status?: string }> =>
+      new Promise((resolve) => {
+        client.Check({ service }, deadline(), (error: grpc.ServiceError | null, answer?: { status: string }) =>
+          resolve(error ? { code: error.code } : { code: grpc.status.OK, status: answer?.status }),
+        );
+      }),
+    /** The status a Watch ends with. */
+    watch: (): Promise<grpc.status> =>
+      new Promise((resolve) => {
+        const call = client.Watch({ service: "" }, deadline()) as grpc.ClientReadableStream<unknown>;
+        call.on("data", () => undefined);
+        call.on("error", () => undefined);
+        call.on("status", ({ code }: grpc.StatusObject) => resolve(code));
+      }),
     close: (): void => client.close(),
   };
 }

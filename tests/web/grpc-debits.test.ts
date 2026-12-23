@@ -20,7 +20,7 @@ const cleanups: Array<() => unknown> = [];
 
 beforeAll(async () => {
   h = await createHarness();
-  server = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: h.core.useCases.debitWithdrawal, auth: h.serviceAuth });
+  server = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: h.core.useCases.debitWithdrawal, auth: h.serviceAuth, isDraining });
   port = await server.start("127.0.0.1", 0);
   client = debitClient(port);
   await grant(h.core, TRADER, 100);
@@ -34,6 +34,7 @@ afterAll(async () => {
   await h.close();
 });
 
+const isDraining = (): boolean => false;
 const withdrawal = (n: number): string => `018f3c1e-7a00-7000-8000-${String(n).padStart(12, "0")}`;
 const request = (n: number, amount = 10, overrides: DebitFields = {}): DebitFields => ({
   withdrawal_id: withdrawal(n),
@@ -51,7 +52,7 @@ const balance = async (): Promise<number> => (await call(h, "GET", "/v1/trading/
 
 /** A server of its own over another use case or other token settings. */
 async function serve(debitWithdrawal: DebitWithdrawalUseCase, auth: ServiceAuthOptions = h.serviceAuth) {
-  const own = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal, auth });
+  const own = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal, auth, isDraining });
   const ownPort = await own.start("127.0.0.1", 0);
   const ownClient = debitClient(ownPort);
   cleanups.push(
@@ -300,7 +301,7 @@ describe("one debit over two transports", () => {
 
 describe("start and close", () => {
   it("does not start on a taken port", async () => {
-    const second = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: debited(), auth: h.serviceAuth });
+    const second = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: debited(), auth: h.serviceAuth, isDraining });
     cleanups.push(() => second.close(100));
     await expect(second.start("127.0.0.1", port)).rejects.toThrow();
   });

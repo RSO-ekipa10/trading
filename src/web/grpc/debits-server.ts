@@ -10,6 +10,7 @@ import type { ServiceAuthOptions } from "../service-auth.js";
 import { DEBITS_PROTO_FILE, DEBITS_SERVICE, loadService } from "./debits-proto.js";
 import type { DebitReplyMessage, DebitRequestMessage } from "./debits-proto.js";
 import { failureOf } from "./failure.js";
+import { HEALTH_PROTO_FILE, HEALTH_SERVICE, healthCheck } from "./health.js";
 
 /** Far more than a debit needs; a larger message ends in RESOURCE_EXHAUSTED without reaching the handler. */
 const MAX_REQUEST_BYTES = 16 * 1024;
@@ -17,21 +18,33 @@ const MAX_REQUEST_BYTES = 16 * 1024;
 /** How long a close waits for the calls in flight. Well inside the 10 seconds the shutdown has for all its steps. */
 const CLOSE_GRACE_MS = 5000;
 
+// A connection is ended after this long, so that a client resolves the name again and finds Pods that have been added.
+// Its calls in flight get the grace time.
+const CONNECTION_AGE_MS = 300_000;
+const CONNECTION_AGE_GRACE_MS = 30_000;
+
 export interface DebitsServerDeps {
   logger: PinoLogger;
   /** The object behind POST /v1/internal/debits too. */
   debitWithdrawal: DebitWithdrawalUseCase;
   auth: ServiceAuthOptions;
+  /** True from the start of the shutdown's drain. */
+  isDraining: () => boolean;
 }
 
 type DebitCall = ServerUnaryCall<DebitRequestMessage, DebitReplyMessage>;
 
 /**
  * The gRPC side of the debit (contracts/trading-debit.proto, ADR-023). It holds no rule of its own: the token is checked
- * as on the internal REST port, and the fields, the idempotency and the debit are the use case's.
+ * as on the internal REST port, and the fields, the idempotency and the debit are the use case's. It also serves gRPC's
+ * health service.
  */
 export class DebitsGrpcServer {
-  private readonly server = new Server({ "grpc.max_receive_message_length": MAX_REQUEST_BYTES });
+  private readonly server = new Server({
+    "grpc.max_receive_message_length": MAX_REQUEST_BYTES,
+    "grpc.max_connection_age_ms": CONNECTION_AGE_MS,
+    "grpc.max_connection_age_grace_ms": CONNECTION_AGE_GRACE_MS,
+  });
   private readonly identify: ReturnType<typeof serviceVerifier>;
 
   constructor(private readonly deps: DebitsServerDeps) {
@@ -39,6 +52,7 @@ export class DebitsGrpcServer {
     this.server.addService(loadService(DEBITS_PROTO_FILE, DEBITS_SERVICE), {
       DebitCredits: (call: DebitCall, callback: sendUnaryData<DebitReplyMessage>) => void this.debitCredits(call, callback),
     });
+    this.server.addService(loadService(HEALTH_PROTO_FILE, HEALTH_SERVICE), { Check: healthCheck(deps.isDraining) });
   }
 
   /** Listens on host:port without TLS and returns the port, which is a free one when `port` is 0. */

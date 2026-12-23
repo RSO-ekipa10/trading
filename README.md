@@ -187,6 +187,13 @@ other and debits nothing twice.
 
 - The caller sends the service token of `payments` as `authorization: Bearer <token>` metadata. It is checked as on the
   internal port, and every other client is refused.
+- Clients dial `dns:///trading-grpc.<namespace>.svc.cluster.local:8082` with the `round_robin` policy. `trading-grpc` is
+  a headless Service, so the name resolves to every ready Pod. Through `trading`, one long-lived HTTP/2 connection would
+  pin all calls of a client to one Pod. The server ends a connection after about five minutes (calls in flight get 30
+  seconds more), so a client resolves the name again and finds new Pods.
+- The server also has the standard `grpc.health.v1.Health` service ([`contracts/health.proto`](contracts/health.proto)),
+  without a token. `Check` answers `SERVING`, and `NOT_SERVING` from the start of the drain on SIGTERM: the Pod still
+  answers calls, but new ones belong elsewhere. `Watch` and `List` answer `UNIMPLEMENTED`.
 - The status codes follow the REST answers and are listed in the proto, with the trailing metadata
   `chance-problem-code` (the `code` of the problem), `retry-after` and `x-correlation-id`.
 - A caller should set a deadline. A call that is cancelled or past its deadline before the debit starts does nothing; a
@@ -346,8 +353,8 @@ Errors are problem details (RFC 9457, `application/problem+json`). Every answer 
 On SIGTERM (Kubernetes) or SIGINT the service shuts down in two steps, so that a rolling deploy does not fail requests
 that were already on their way:
 
-1. **Drain.** `GET /health/ready` answers 503 from this moment. The service keeps serving for `SHUTDOWN_DELAY_MS`, the
-   time the load balancer needs to stop sending requests.
+1. **Drain.** `GET /health/ready` answers 503 and the gRPC health check `NOT_SERVING` from this moment. The service
+   keeps serving for `SHUTDOWN_DELAY_MS`, the time the load balancer needs to stop sending requests.
 2. **Close.** The HTTP and gRPC servers stop accepting requests and finish the ones in flight (a gRPC call still running
    after 5 seconds is cut off), then the runtime file watcher stops, the three consumers finish the message in hand, the
    relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool ends and the
@@ -446,7 +453,7 @@ events cannot be folded, nothing is rebuilt.
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
 `TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
 (the chart leaves it empty so that a deploy without it stops at start). For the debit over gRPC, payments needs a client
-built from a copy of `trading-debit.proto` that dials the gRPC port. Create the organization secret `TRADING_ENV` with
+built from a copy of `trading-debit.proto` that dials `trading-grpc`. Create the organization secret `TRADING_ENV` with
 `DATABASE_URL` as its content (the pipeline turns it into the Secret `trading-env`). The ledger's write protection is
 what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
 only would add the rest (DM-07).
@@ -518,11 +525,12 @@ the organization secret `TRADING_ENV` and which holds `DATABASE_URL`; the refere
 lints without it. The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
 connection, which is below the probe's timeout of 4 seconds.
 
-The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081, `grpc` 8082), a ConfigMap with the
-startup settings, a ConfigMap with the runtime file mounted into the Pod, and a `helm test` smoke test that asks the
-readiness probe through the Service. The probes use the public port. The chart's schema bounds `SHUTDOWN_DELAY_MS`,
-`RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and refuses `APP_ENV=local`, so a bad value
-fails `helm lint` and not the rollout. The chart takes `image.digest`; with it the Pod pulls the image by digest.
+The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081, `grpc` 8082), the headless Service
+`trading-grpc` (`grpc` only), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted into the
+Pod, and a `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The
+chart's schema bounds `SHUTDOWN_DELAY_MS`, `RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and
+refuses `APP_ENV=local`, so a bad value fails `helm lint` and not the rollout. The chart takes `image.digest`; with it
+the Pod pulls the image by digest.
 
 With `networkPolicy.enabled` the chart also creates a NetworkPolicy, which is off by default. The public port admits the
 API gateway (and the smoke test of the release) and the internal port the Pods whose label `app.kubernetes.io/name` is

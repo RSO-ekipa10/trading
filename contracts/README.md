@@ -9,6 +9,7 @@ drift apart.
 | `openapi.yaml` | OpenAPI 3.1 for the public port, served through the gateway under `/v1/trading`: quotes, orders (with `Idempotency-Key`), the portfolio and the health probes. |
 | `internal.openapi.yaml` | OpenAPI 3.1 for the internal port (8081), which the gateway does not route: market funding for markets, debits for payments, and the book and offers endpoints for the market maker. |
 | `trading-debit.proto` | Protocol Buffers 3, the gRPC service `chance.trading.v1.Debits` on port 8082 (not routed by the gateway): the debit of a withdrawal for payments, the same operation as `POST /v1/internal/debits`. |
+| `health.proto` | The standard gRPC health service `grpc.health.v1.Health`, unchanged from the gRPC project, served on the same port. |
 | `asyncapi.yaml` | AsyncAPI 3.0 for the NATS JetStream events: four published on the stream `TRADING`, eight consumed from `TENANTS`, `MARKETS` and `PAYMENTS`. |
 
 ## How they are checked
@@ -113,8 +114,8 @@ audience `chance`, and its client id (`azp`) has to be the one the endpoint acce
 
 `trading-debit.proto` is the contract: metadata, deadlines, status codes and field bounds are written there.
 
-- **Where.** `trading:8082` (the Service port `grpc`), plain HTTP/2 without TLS, like the internal port. The
-  NetworkPolicy admits only the pods of payments.
+- **Where.** `dns:///trading-grpc.<namespace>.svc.cluster.local:8082` with the `round_robin` policy, plain HTTP/2
+  without TLS, like the internal port. The NetworkPolicy admits only the pods of payments.
 - **Client.** Keep a copy of the proto and load it with `@grpc/proto-loader`. `keepCase: true` keeps the field names as
   written (`withdrawal_id`), and `enums: String` gives the status by name (`DEBIT_STATUS_DEBITED`).
 - **Token.** The one of the client `payments` that also serves REST, as `authorization: Bearer <token>`.

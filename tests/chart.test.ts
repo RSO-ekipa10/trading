@@ -89,6 +89,17 @@ describe("the startup probe", () => {
   });
 });
 
+describe("the headless Service of the gRPC port", () => {
+  it("has no cluster address, so DNS lists the Pods, and only the gRPC port", () => {
+    const service = chartFile("helm/templates/service-grpc.yaml").replace(/\r\n/g, "\n");
+    expect(service).toContain("name: {{ include \"trading.fullname\" . }}-grpc\n");
+    expect(service).toContain("\n  clusterIP: None\n");
+    expect(service.match(/- name: \S+/g)).toEqual(["- name: grpc"]);
+    expect(service).toContain("port: {{ .Values.service.grpcPort }}");
+    expect(service).toContain('include "trading.selectorLabels" .');
+  });
+});
+
 describe("the NetworkPolicy", () => {
   const policy = chartFile("helm/templates/networkpolicy.yaml").replace(/\r\n/g, "\n");
   const schema = JSON.parse(chartFile("helm/values.schema.json")) as {

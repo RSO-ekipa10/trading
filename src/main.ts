@@ -176,7 +176,7 @@ async function main(): Promise<void> {
   // One object for POST /v1/internal/debits and for the gRPC call.
   const debitWithdrawal = new DebitWithdrawal(deps);
   const serviceAuth = internalAuthOptions(config, getKey);
-  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth });
+  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isDraining: () => draining });
   const internalApp = buildInternalApp({
     logger,
     local,
