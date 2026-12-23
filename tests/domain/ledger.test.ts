@@ -82,7 +82,7 @@ describe("stream ids", () => {
 describe("event types", () => {
   it("are listed once each, split by the kind of stream that may hold them", () => {
     expect(new Set(LEDGER_EVENT_TYPES).size).toBe(LEDGER_EVENT_TYPES.length);
-    expect(LEDGER_EVENT_TYPES).toHaveLength(13);
+    expect(LEDGER_EVENT_TYPES).toHaveLength(15);
     expect(USER_EVENT_TYPES).toContain("SharesBought");
     expect(BOT_EVENT_TYPES).toContain("BotSharesSold");
     expect(USER_EVENT_TYPES).not.toContain("BotFunded");
@@ -118,6 +118,13 @@ describe("business keys", () => {
     ["BotSettled", BOT_STREAM, { type: "BotSettled", data: settlement }, MARKET_1],
     ["BotHoldingsReturned", BOT_STREAM, { type: "BotHoldingsReturned", data: { marketId: MARKET_1, creatorId: CREATOR, amountMicro: 1 } }, MARKET_1],
     ["PairsRedeemed", USER_STREAM, { type: "PairsRedeemed", data: { redemptionId: "r-1", marketId: MARKET_1, pairsMicro: 1 } }, `r-1/${USER_STREAM}`],
+    [
+      "PositionRefunded",
+      USER_STREAM,
+      { type: "PositionRefunded", data: { marketId: MARKET_1, yesMicro: 0, noMicro: 0, paidMicro: 1, returnedMicro: 0, refundMicro: 1 } },
+      `${MARKET_1}/${USER_STREAM}`,
+    ],
+    ["BotVoided", BOT_STREAM, { type: "BotVoided", data: { marketId: MARKET_1, yesMicro: 0, noMicro: 0, releasedMicro: 0, refundedMicro: 0 } }, MARKET_1],
   ];
 
   it.each(cases)("%s on its stream is keyed by its own id", (_type, streamId, event, key) => {
@@ -230,6 +237,31 @@ describe("redeeming pairs", () => {
 
   it("is refused on the bot stream of another market", () => {
     expect(() => evolve(fundedBot(10), { ...redeem, data: { ...redeem.data, marketId: MARKET_2 } })).toThrow(refusal("invariant_violated"));
+  });
+});
+
+describe("voiding a market", () => {
+  const refunded = { marketId: MARKET_1, yesMicro: 4, noMicro: 1, paidMicro: 3, returnedMicro: 0, refundMicro: 3 };
+  const voided = { marketId: MARKET_1, yesMicro: 10, noMicro: 10, releasedMicro: 14, refundedMicro: 3 };
+
+  it("empties a user's position and credits the refund", () => {
+    const next = evolve(userHolding({ [MARKET_1]: { yesMicro: 4, noMicro: 1 } }, 2), { type: "PositionRefunded", data: refunded });
+    expect(next.balanceMicro).toBe(5);
+    expect(nonEmptyPositions(next)).toEqual({});
+  });
+
+  it("empties the bot account and leaves it the released credits less the refunds", () => {
+    const next = evolve(fundedBot(10), { type: "BotVoided", data: voided });
+    expect(next.balanceMicro).toBe(11);
+    expect(nonEmptyPositions(next)).toEqual({});
+  });
+
+  it("is refused when the event does not carry exactly what the account holds, or carries a negative refund", () => {
+    const holder = userHolding({ [MARKET_1]: { yesMicro: 4, noMicro: 1 } }, 10);
+    expect(() => evolve(holder, { type: "PositionRefunded", data: { ...refunded, yesMicro: 3 } })).toThrow(refusal("invariant_violated"));
+    expect(() => evolve(holder, { type: "PositionRefunded", data: { ...refunded, refundMicro: -1 } })).toThrow(refusal("invariant_violated"));
+    expect(() => evolve(fundedBot(10), { type: "BotVoided", data: { ...voided, noMicro: 9 } })).toThrow(refusal("invariant_violated"));
+    expect(() => evolve(fundedBot(10), { type: "BotVoided", data: { ...voided, marketId: MARKET_2 } })).toThrow(refusal("invariant_violated"));
   });
 });
 

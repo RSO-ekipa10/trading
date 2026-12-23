@@ -2,10 +2,10 @@ import { DomainError } from "./errors.js";
 import { addMicro, isMicroQuantity, subMicro } from "./units.js";
 import type { Side } from "./units.js";
 
-// The ledger as an event store (DM-07, ADR-005, ADR-056). Every movement of credits and shares is an event appended to
+// The ledger as an event store (ADR-005, ADR-056). Every movement of credits and shares is an event appended to
 // one stream: a stream per user account ("account:<userId>") and a stream per market's bot account ("bot:<marketId>",
 // owned by the market's creator). Balances and positions are projections: the fold of `evolve` over a stream, rebuilt
-// by replay. These event types are internal (DM-08) and never leave trading; the public events (TradeExecuted, ...)
+// by replay. These event types are internal and never leave trading; the public events (TradeExecuted, ...)
 // are separate types written in the same transaction as the ledger events they describe.
 // Quantities are micro-units (src/domain/units.ts).
 
@@ -73,13 +73,13 @@ export interface Fill {
 export type LedgerEvent =
   /** Test credits: seed data only, never a starting bonus. Key: grantId. */
   | { type: "CreditsGranted"; data: { grantId: string; amountMicro: number; reason: string } }
-  /** DepositSucceeded of payments, credited once per deposit (FL-B). Key: depositId. */
+  /** DepositSucceeded of payments, credited once per deposit. Key: depositId. */
   | { type: "DepositCredited"; data: { depositId: string; amountMicro: number } }
-  /** The debit of a withdrawal (FL-C), whole credits only. Key: withdrawalId. */
+  /** The debit of a withdrawal, whole credits only. Key: withdrawalId. */
   | { type: "WithdrawalDebited"; data: { withdrawalId: string; amountMicro: number } }
-  /** The compensation of a failed payout (FL-C). Key: withdrawalId. */
+  /** The compensation of a failed payout. Key: withdrawalId. */
   | { type: "WithdrawalRefunded"; data: { withdrawalId: string; amountMicro: number } }
-  /** The creator's credits that fund a market (FL-A). Key: marketId. */
+  /** The creator's credits that fund a market. Key: marketId. */
   | { type: "MarketFundingPaid"; data: { marketId: string; amountMicro: number } }
   /** The funding became pairs in the bot account: amountMicro YES and amountMicro NO microshares. Key: marketId. */
   | { type: "BotFunded"; data: { marketId: string; creatorId: string; amountMicro: number } }
@@ -100,11 +100,21 @@ export type LedgerEvent =
   /** What the bot account still held after its own payout, returned to the creator's account. Key: marketId. */
   | { type: "HoldingsReturned"; data: { marketId: string; amountMicro: number } }
   /** The bot account's credits leave for the creator (the other half of HoldingsReturned). Key: marketId. */
-  | { type: "BotHoldingsReturned"; data: { marketId: string; creatorId: string; amountMicro: number } };
+  | { type: "BotHoldingsReturned"; data: { marketId: string; creatorId: string; amountMicro: number } }
+  /**
+   * A user's position in a market resolved INVALID: the shares are voided and `refundMicro` comes back, which is
+   * `paidMicro` less `returnedMicro`, never below zero, cut in proportion when the market held less (ADR-060). Key: marketId.
+   */
+  | { type: "PositionRefunded"; data: { marketId: string; yesMicro: number; noMicro: number; paidMicro: number; returnedMicro: number; refundMicro: number } }
+  /**
+   * The bot account of a market resolved INVALID: its shares are voided, the credit behind every pair of the market
+   * (`releasedMicro`) comes in and the refunds go out; BotHoldingsReturned takes the rest. Key: marketId.
+   */
+  | { type: "BotVoided"; data: { marketId: string; yesMicro: number; noMicro: number; releasedMicro: number; refundedMicro: number } };
 
 export type LedgerEventType = LedgerEvent["type"];
 
-/** Who and what caused an event: ids only, never personal data (DM-14). */
+/** Who and what caused an event: ids only, never personal data. */
 export interface LedgerMeta {
   correlationId: string;
   causationId: string;
@@ -205,13 +215,13 @@ function belongsToMarket(state: AccountState, marketId: string, type: LedgerEven
 }
 
 /**
- * A settlement pays out the whole recorded position, so the event must carry exactly what the account holds; the
- * payout is credited and the position emptied.
+ * A settlement or refund closes the whole recorded position, so the event must carry exactly what the account holds;
+ * the balance changes by `deltaMicro` and the position is emptied.
  */
-function settle(state: AccountState, data: { marketId: string; yesMicro: number; noMicro: number; payoutMicro: number }, type: "PositionSettled" | "BotSettled"): AccountState {
+function closePosition(state: AccountState, data: { marketId: string; yesMicro: number; noMicro: number }, deltaMicro: number, type: LedgerEventType): AccountState {
   const held = holdingOf(state, data.marketId);
-  invariant(held.yesMicro === data.yesMicro && held.noMicro === data.noMicro, `${type} of ${data.marketId} does not match the ${type === "BotSettled" ? "holdings" : "position"} of ${state.streamId}`);
-  return changeHolding(changeBalance(state, data.payoutMicro), data.marketId, -data.yesMicro, -data.noMicro);
+  invariant(held.yesMicro === data.yesMicro && held.noMicro === data.noMicro, `${type} of ${data.marketId} does not match the ${state.kind === "bot" ? "holdings" : "position"} of ${state.streamId}`);
+  return changeHolding(changeBalance(state, deltaMicro), data.marketId, -data.yesMicro, -data.noMicro);
 }
 
 type DataOf<T extends LedgerEventType> = Extract<LedgerEvent, { type: T }>["data"];
@@ -245,7 +255,7 @@ const RULES: { [T in LedgerEventType]: EventRule<T> } = {
     },
   },
   // Unique per market and owner, so the key carries the stream.
-  PositionSettled: { on: ["user"], key: (d, streamId) => `${d.marketId}/${streamId}`, apply: (state, d) => settle(state, d, "PositionSettled") },
+  PositionSettled: { on: ["user"], key: (d, streamId) => `${d.marketId}/${streamId}`, apply: (state, d) => closePosition(state, d, d.payoutMicro, "PositionSettled") },
   HoldingsReturned: { on: ["user"], key: (d) => d.marketId, apply: credit },
   BotFunded: {
     on: ["bot"],
@@ -270,7 +280,7 @@ const RULES: { [T in LedgerEventType]: EventRule<T> } = {
     key: (d) => d.marketId,
     apply: (state, d) => {
       belongsToMarket(state, d.marketId, "BotSettled");
-      return settle(state, d, "BotSettled");
+      return closePosition(state, d, d.payoutMicro, "BotSettled");
     },
   },
   BotHoldingsReturned: {
@@ -279,6 +289,24 @@ const RULES: { [T in LedgerEventType]: EventRule<T> } = {
     apply: (state, d) => {
       belongsToMarket(state, d.marketId, "BotHoldingsReturned");
       return debit(state, d);
+    },
+  },
+  PositionRefunded: {
+    on: ["user"],
+    key: (d, streamId) => `${d.marketId}/${streamId}`,
+    apply: (state, d) => {
+      invariant(isMicroQuantity(d.refundMicro), `PositionRefunded of ${state.streamId} needs a refund of zero or more`);
+      return closePosition(state, d, d.refundMicro, "PositionRefunded");
+    },
+  },
+  BotVoided: {
+    on: ["bot"],
+    key: (d) => d.marketId,
+    apply: (state, d) => {
+      belongsToMarket(state, d.marketId, "BotVoided");
+      invariant(isMicroQuantity(d.releasedMicro) && isMicroQuantity(d.refundedMicro), `BotVoided of ${state.streamId} needs amounts of zero or more`);
+      // One change of the balance: the released credits cover the refunds that leave with them.
+      return closePosition(state, d, subMicro(d.releasedMicro, d.refundedMicro), "BotVoided");
     },
   },
   PairsRedeemed: {
@@ -307,7 +335,7 @@ export const LEDGER_EVENT_TYPES: readonly LedgerEventType[] = Object.keys(RULES)
 
 /**
  * The business key of an event: the ledger table holds UNIQUE (type, business_key), the last guard against crediting a
- * deposit, debiting or refunding a withdrawal, funding or settling a market twice (DM-10).
+ * deposit, debiting or refunding a withdrawal, funding or settling a market twice.
  */
 export function businessKeyOf(streamId: string, event: LedgerEvent): string {
   return ruleOf(event).key(event.data, streamId);
@@ -328,7 +356,7 @@ export function evolveAll(state: AccountState, events: readonly LedgerEvent[]): 
   return events.reduce(evolve, state);
 }
 
-/** The projection of a whole stream from its first event (replay, DM-07). */
+/** The projection of a whole stream from its first event (replay). */
 export function replayStream(streamId: string, events: readonly LedgerEvent[]): AccountState {
   return evolveAll(initialStateOf(streamId), events);
 }
