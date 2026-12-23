@@ -1,0 +1,7 @@
+# The .proto files of contracts/. CI compares them with the base branch (.github/workflows/proto.yml).
+version: v2
+modules:
+  - path: contracts
+breaking:
+  use:
+    - FILE

@@ -1,0 +1,39 @@
+# Fails a pull request whose .proto changes would break a client built from the base branch (buf.yaml).
+name: proto
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base branch is what the files are compared with.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
+        with:
+          version: 1.76.0
+          setup_only: true
+      - run: buf build
+      # A base without buf.yaml has no module to compare with.
+      - name: buf breaking
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          git rev-parse --verify "$BASE^{commit}"
+          if git cat-file -e "$BASE:buf.yaml"; then
+            buf breaking --against ".git#ref=refs/remotes/$BASE"
+          else
+            echo "$BASE has no buf.yaml: nothing to compare with"
+          fi

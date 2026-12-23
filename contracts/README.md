@@ -119,3 +119,12 @@ audience `chance`, and its client id (`azp`) has to be the one the endpoint acce
 - **Client.** Keep a copy of the proto and load it with `@grpc/proto-loader`. `keepCase: true` keeps the field names as
   written (`withdrawal_id`), and `enums: String` gives the status by name (`DEBIT_STATUS_DEBITED`).
 - **Token.** The one of the client `payments` that also serves REST, as `authorization: Bearer <token>`.
+
+## Changing the proto
+
+A client keeps its own copy of `trading-debit.proto`, so a newer server has to stay readable for an older copy.
+
+- Never renumber a field or give its number to another one. New fields get new numbers.
+- Never remove a field within v1: mark it `deprecated` and keep it.
+- A change that breaks this is a new package version, `chance.trading.v2`, served beside v1 until payments has moved.
+- `buf breaking` checks every pull request against the base branch ([`buf.yaml`](../buf.yaml), the `proto` workflow).

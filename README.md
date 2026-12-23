@@ -199,6 +199,16 @@ other and debits nothing twice.
 - A caller should set a deadline. A call that is cancelled or past its deadline before the debit starts does nothing; a
   debit that has started is finished.
 
+A local run can be called with [grpcurl](https://github.com/fullstorydev/grpcurl), from the repository's root and with
+`TOKEN` holding a service token of `payments`:
+
+```bash
+grpcurl -plaintext -import-path contracts -proto trading-debit.proto -H "authorization: Bearer $TOKEN" \
+  -d '{"withdrawal_id":"018f3c1e-7a00-7000-8000-000000000001","tenant_id":"018f3c1e-7a00-7000-8000-0000000000aa","user_id":"user-1","amount":100}' \
+  localhost:8082 chance.trading.v1.Debits/DebitCredits
+grpcurl -plaintext -import-path contracts -proto health.proto localhost:8082 grpc.health.v1.Health/Check
+```
+
 ## How the ledger works
 
 Credits and shares are not stored as numbers that change. Every movement is an event appended to a ledger, and balances
@@ -513,8 +523,10 @@ Pull requests run the organization's shared pipeline: workflow lint, lint, type 
 and an image build. A merge to `main` also pushes the image to Docker Hub; the deploy is switched off in the workflow (`deploy: false`). The workflow is
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
 
-The integration tests run in their own workflow, [`.github/workflows/integration.yml`](.github/workflows/integration.yml),
-on every pull request and push to `main`.
+The integration tests run in their own workflow,
+[`.github/workflows/integration.yml`](.github/workflows/integration.yml), on every pull request and push to `main`.
+[`.github/workflows/proto.yml`](.github/workflows/proto.yml) builds the `.proto` files on every pull request and refuses
+a breaking change of them (see [`contracts/README.md`](contracts/README.md)).
 
 The image holds `dist/`, the `migrations` the service applies at start, the `.proto` files of `contracts/` and the
 production dependencies, exposes ports 8080, 8081 and 8082, and runs as a non-root user on a read-only file system.
