@@ -8,6 +8,7 @@ drift apart.
 |---|---|
 | `openapi.yaml` | OpenAPI 3.1 for the public port, served through the gateway under `/v1/trading`: quotes, orders (with `Idempotency-Key`), the portfolio and the health probes. |
 | `internal.openapi.yaml` | OpenAPI 3.1 for the internal port (8081), which the gateway does not route: market funding for markets, debits for payments, and the book and offers endpoints for the market maker. |
+| `trading-debit.proto` | Protocol Buffers 3, the gRPC service `chance.trading.v1.Debits` on port 8082 (not routed by the gateway): the debit of a withdrawal for payments, the same operation as `POST /v1/internal/debits`. |
 | `asyncapi.yaml` | AsyncAPI 3.0 for the NATS JetStream events: four published on the stream `TRADING`, eight consumed from `TENANTS`, `MARKETS` and `PAYMENTS`. |
 
 ## How they are checked
@@ -94,7 +95,8 @@ audience `chance`, and its client id (`azp`) has to be the one the endpoint acce
 - **payments** follows `contracts/trading-debit.openapi.yaml` in the payments repository. The answer is
   `200 {withdrawalId, status: "debited"}` or `409 insufficient_credits`; both are final and stored under
   `withdrawalId`. Anything that is not final is `503`. There is no refund call: trading consumes `WithdrawalFailed`
-  and publishes `WithdrawalRefunded`.
+  and publishes `WithdrawalRefunded`. The same debit is also offered over gRPC (next section); a call may be repeated
+  over the other transport.
 - **market-maker** uses `GET /v1/internal/markets?status=open` (all tenants), `GET .../{marketId}/bot-book` and
   `PUT .../{marketId}/bot-orders` with `{basedOnSequence, offers}`. `basedOnSequence` is the book's `tradeSequence`,
   not its `offersPricedOnSequence`. `409 stale_sequence` means a trade happened since, so the caller reads the book
@@ -103,3 +105,13 @@ audience `chance`, and its client id (`azp`) has to be the one the endpoint acce
   quoting that market. The tenant is taken from the market, not from the token. For each side, the offers may not
   exceed the bot account's holding plus its credits (each credit can become a share pair), and the cheapest YES plus
   the cheapest NO must cost at least 1 credit.
+
+## gRPC debit (payments)
+
+`trading-debit.proto` is the contract: metadata, deadlines, status codes and field bounds are written there.
+
+- **Where.** `trading:8082` (the Service port `grpc`), plain HTTP/2 without TLS, like the internal port. The
+  NetworkPolicy admits only the pods of payments.
+- **Client.** Keep a copy of the proto and load it with `@grpc/proto-loader`. `keepCase: true` keeps the field names as
+  written (`withdrawal_id`), and `enums: String` gives the status by name (`DEBIT_STATUS_DEBITED`).
+- **Token.** The one of the client `payments` that also serves REST, as `authorization: Bearer <token>`.

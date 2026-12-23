@@ -132,6 +132,9 @@ paths:
         Trading remembers the tenant of each `withdrawalId` across all tenants. The same `withdrawalId` with another
         `tenantId` gets `422` and is never debited twice. A tenant trading does not know is provisioned by the first
         call from payments, so `tenant_not_ready` does not occur.
+
+        The same debit is offered over gRPC on port 8082 (`trading-debit.proto`). Both share one idempotency store, so a
+        call may be repeated over the other transport and gets the stored result.
       parameters:
         - name: Idempotency-Key
           in: header
