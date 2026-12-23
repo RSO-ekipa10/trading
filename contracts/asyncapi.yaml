@@ -13,8 +13,8 @@ info:
       repeats the event `id`.
     - The NATS subject is `chance.trading.<Event>.<tenantId>`. The CloudEvents subject is `market/<marketId>` or
       `withdrawal/<withdrawalId>`.
-    - Events are written to the outbox in the same transaction as the ledger events (REL-01). Ledger event types stay
-      inside trading (DM-08), and published events carry ids only, never names or e-mail addresses (DM-14).
+    - Events are written to the outbox in the same transaction as the ledger events. Ledger event types stay
+      inside trading, and published events carry ids only, never names or e-mail addresses.
     - Delivery is at least once. The outbox relay publishes in the order of writing, so events of one market stay in
       order. Consumers should deduplicate on the event `id`, read the tenant from `tenantid` and skip fields they do
       not know.
@@ -26,7 +26,7 @@ info:
 
     Consuming
     - A durable pull consumer named `trading` reads the events below. Each is applied in the same transaction as its
-      inbox record (REL-02).
+      inbox record.
     - Stream `TENANTS`: TenantCreated, TenantSuspended, TenantReactivated. Stream `MARKETS`: MarketOpened, MarketClosed, MarketResolved. Stream `PAYMENTS`:
       DepositSucceeded, WithdrawalFailed.
 defaultContentType: application/json
@@ -39,7 +39,7 @@ servers:
 channels:
   tradeExecuted:
     address: chance.trading.TradeExecuted.{tenantId}
-    description: A trader bought from the market maker's offers. Market-data records a price point and the bot re-prices (EP-1).
+    description: A trader bought from the market maker's offers. Market-data records a price point and the bot re-prices.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
@@ -57,7 +57,7 @@ channels:
         $ref: '#/components/messages/MarketFunded'
   marketSettled:
     address: chance.trading.MarketSettled.{tenantId}
-    description: A resolved market has paid every winning share and returned the bot account's remaining holdings to its creator.
+    description: A resolved market has paid every winning share, or refunded its traders, and returned the bot account's remaining holdings to its creator.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
@@ -66,7 +66,7 @@ channels:
         $ref: '#/components/messages/MarketSettled'
   withdrawalRefunded:
     address: chance.trading.WithdrawalRefunded.{tenantId}
-    description: The credits of a failed withdrawal were returned (payments' proposal, FL-C). Payments then marks the withdrawal refunded.
+    description: The credits of a failed withdrawal were returned (payments' proposal). Payments then marks the withdrawal refunded.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
@@ -106,11 +106,12 @@ channels:
     address: chance.markets.{event}.{tenantId}
     description: |
       Read from the stream MARKETS through a single consumer, which keeps the events of one market in order.
-      - MarketOpened: store a copy of the market (EP-2).
+      - MarketOpened: store a copy of the market.
       - MarketClosed: stop accepting orders and cancel the bot's offers.
       - MarketResolved: cancel the offers, settle the market once and publish MarketSettled.
-      An event changes the stored copy only if its `version` is newer (DM-04). The `outcome` of MarketResolved must be
-      `YES` or `NO`, which decides which shares win. Any other value breaks the contract and the event is skipped.
+      An event changes the stored copy only if its `version` is newer. The `outcome` of MarketResolved is `YES` or `NO`,
+      which decides which shares win, or `INVALID`, which voids every share, refunds what each trader paid into the
+      market and returns the rest to the creator. Any other value breaks the contract and the event is skipped.
     parameters:
       event:
         enum:
@@ -283,7 +284,8 @@ components:
       enum:
         - 'YES'
         - 'NO'
-      description: How a resolved market ended. Each winning share pays 1 credit.
+        - 'INVALID'
+      description: How a resolved market ended. A winning share pays 1 credit; `INVALID` cancels the market and refunds the traders.
     Micro:
       type: integer
       minimum: 0
@@ -441,11 +443,13 @@ components:
           type: string
         payoutTotalMicro:
           $ref: '#/components/schemas/Micro'
-          description: The total paid to users for their winning shares.
+          description: |
+            The total paid to users: for their winning shares, or for `INVALID` the refunds of what they paid into the
+            market, cut in proportion when the market held less than that.
         payoutCount:
           type: integer
           minimum: 0
-          description: How many users received a payout greater than zero.
+          description: How many users received a payout or refund greater than zero.
         returnedToCreatorMicro:
           $ref: '#/components/schemas/Micro'
           description: |

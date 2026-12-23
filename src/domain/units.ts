@@ -94,12 +94,15 @@ export function otherSide(side: Side): Side {
   return side === "YES" ? "NO" : "YES";
 }
 
-/** The outcome of a resolved market (markets' MarketResolved): the side whose shares pay 1 credit each. */
-export const OUTCOMES = SIDES;
-export type Outcome = Side;
+/**
+ * The outcome of a resolved market (markets' MarketResolved): the side whose shares pay 1 credit each, or INVALID when
+ * the market is cancelled and the traders are refunded.
+ */
+export const OUTCOMES = [...SIDES, "INVALID"] as const;
+export type Outcome = (typeof OUTCOMES)[number];
 
 export function isOutcome(value: unknown): value is Outcome {
-  return isSide(value);
+  return OUTCOMES.some((outcome) => outcome === value);
 }
 
 // Credits ---------------------------------------------------------------------------------------------------------

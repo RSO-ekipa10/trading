@@ -32,7 +32,7 @@ const opened = (version = 1): OpenedFacts => ({
   openedAt: NOW,
 });
 const closedAt = (version: number) => ({ marketId: MARKET_1, version, closedAt: NOW });
-const resolvedAs = (version: number, outcome: "YES" | "NO" = "YES") => ({ marketId: MARKET_1, version, outcome, resolvedAt: NOW, creatorId: CREATOR });
+const resolvedAs = (version: number, outcome: "YES" | "NO" | "INVALID" = "YES") => ({ marketId: MARKET_1, version, outcome, resolvedAt: NOW, creatorId: CREATOR });
 
 const funded = (): MarketState => newFundedMarket(MARKET_1, CREATOR, SHARE, NOW);
 /** Opened with no funding yet. */
@@ -91,6 +91,12 @@ describe("version guard (DM-04)", () => {
     expect(closed.state).toMatchObject({ status: "closed", version: 4, closedAt: NOW });
     const resolved = applyResolved(closed.state, resolvedAs(5, "NO"), NOW);
     expect(resolved.state).toMatchObject({ status: "resolved", version: 5, outcome: "NO", resolvedAt: NOW });
+  });
+
+  it("resolves as INVALID like any outcome, and nothing turns it into another one", () => {
+    const resolved = applyResolved(openUnfunded(), resolvedAs(3, "INVALID"), NOW).state;
+    expect(resolved).toMatchObject({ status: "resolved", version: 3, outcome: "INVALID" });
+    expect(applyResolved(resolved, resolvedAs(4, "YES"), NOW)).toEqual({ state: resolved, kind: "stale" });
   });
 
   it("applies a close or resolution to a market that trading has not seen open", () => {

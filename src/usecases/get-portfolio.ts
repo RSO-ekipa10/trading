@@ -16,14 +16,19 @@ function toTrade(event: RecordedLedgerEvent): TradeEntry[] {
   return [{ tradeId, marketId, side, sharesMicro, costMicro, averagePriceMicro: averagePriceMicro(costMicro, sharesMicro) ?? 0, tradeSequence, executedAt: event.recordedAt }];
 }
 
-type PayoutEvent = Extract<RecordedLedgerEvent, { type: "PositionSettled" | "HoldingsReturned" }>;
+const PAYOUT_TYPES = ["PositionSettled", "PositionRefunded", "HoldingsReturned"] as const;
 
-const isPayout = (event: RecordedLedgerEvent): event is PayoutEvent => event.type === "PositionSettled" || event.type === "HoldingsReturned";
+type PayoutEvent = Extract<RecordedLedgerEvent, { type: (typeof PAYOUT_TYPES)[number] }>;
+
+const isPayout = (event: RecordedLedgerEvent): event is PayoutEvent => PAYOUT_TYPES.some((type) => type === event.type);
 
 function toPayout(event: PayoutEvent): PayoutEntry {
   const paidAt = event.recordedAt;
   if (event.type === "PositionSettled") {
     return { marketId: event.data.marketId, kind: "winnings", amountMicro: event.data.payoutMicro, outcome: event.data.outcome, paidAt };
+  }
+  if (event.type === "PositionRefunded") {
+    return { marketId: event.data.marketId, kind: "refund", amountMicro: event.data.refundMicro, outcome: "INVALID", paidAt };
   }
   return { marketId: event.data.marketId, kind: "returned", amountMicro: event.data.amountMicro, outcome: null, paidAt };
 }
@@ -43,7 +48,7 @@ function positionsOf(account: AccountState | null, copies: Map<string, MarketSta
 }
 
 /**
- * The portfolio of the caller (UC-05, UC-06). Reads only, so it takes no lock: the account, the trades and the payouts
+ * The portfolio of the caller. Reads only, so it takes no lock: the account, the trades and the payouts
  * may come from slightly different moments.
  */
 export class GetPortfolio implements GetPortfolioUseCase {
@@ -62,7 +67,7 @@ export class GetPortfolio implements GetPortfolioUseCase {
 
     const newest = { order: "desc", limit } as const;
     const bought = await ledger.readStream(streamId, { types: ["SharesBought"], ...newest });
-    const paid = await ledger.readStream(streamId, { types: ["PositionSettled", "HoldingsReturned"], ...newest });
+    const paid = await ledger.readStream(streamId, { types: PAYOUT_TYPES, ...newest });
 
     return {
       balanceMicro: account?.balanceMicro ?? 0,

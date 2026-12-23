@@ -35,7 +35,7 @@ info:
       `urn:chance:problem:<code with dashes>`. Some problems add members such as `maxAmount` or `quote`.
     - Any authenticated endpoint can answer `503` with `Retry-After`. Orders have two more reasons for it:
       `orders_paused` and `concurrent_update`.
-    - Every API response has `Cache-Control: private, no-store` (INF-02) and `X-Correlation-Id`.
+    - Every API response has `Cache-Control: private, no-store` and `X-Correlation-Id`.
 
     Routing: the gateway forwards the prefix `/v1/trading` only. The internal port (`internal.openapi.yaml`, paths under
     `/v1/internal`) and the health paths are not exposed through it.
@@ -60,7 +60,7 @@ paths:
       description: |
         Walks the market maker's resting offers from the cheapest and reports what `amount` credits would buy. Nothing
         is changed. Open to traders and tenant admins. The result is only a snapshot: the next trade moves the book, so
-        an order that must not pay more sets `maxAveragePriceMicro` (DM-18).
+        an order that must not pay more sets `maxAveragePriceMicro`.
       parameters:
         - name: marketId
           in: query
@@ -110,11 +110,11 @@ paths:
         single transaction or does nothing (fill or kill). The check uses trading's own copy of the market, which must
         be open and not past its close time.
 
-        The `Idempotency-Key` header is mandatory (REL-03). Sending the same key and body again returns the stored
+        The `Idempotency-Key` header is mandatory. Sending the same key and body again returns the stored
         result with `200` and buys nothing more. The same key with a different body gets `422`. Refused orders (any
         4xx) are not remembered, so a retry with that key is evaluated from scratch.
 
-        The response holds the new balance, the position and the market's trade sequence (DM-17).
+        The response holds the new balance, the position and the market's trade sequence.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -175,10 +175,10 @@ paths:
       operationId: getPortfolio
       summary: Show the caller's balance, positions, recent trades and payouts
       description: |
-        Built from trading's own projections (DM-12). Market questions come from trading's copy of the market. Current
+        Built from trading's own projections. Market questions come from trading's copy of the market. Current
         prices are not included; the UI gets them from market-data in one batch call. A user with no account sees
         zeros. Tenant admins also receive `fundedMarkets`, listing the markets they funded and what was returned to them
-        when each was settled (UC-06).
+        when each was settled.
       parameters:
         - name: limit
           in: query
@@ -347,7 +347,7 @@ components:
           in whole credits.
         - `insufficient_liquidity`: the resting offers cannot absorb `amount`. `maxAmount` is the largest whole amount
           they can take.
-        - `price_limit_exceeded` (orders only, DM-18): the average price would be higher than `maxAveragePriceMicro`.
+        - `price_limit_exceeded` (orders only): the average price would be higher than `maxAveragePriceMicro`.
           `quote` holds a current quote for the same amount.
       content:
         application/problem+json:
@@ -381,6 +381,8 @@ components:
       enum:
         - 'YES'
         - 'NO'
+        - 'INVALID'
+      description: How a resolved market ended. `INVALID` means it was cancelled and the traders were refunded.
     MarketStatus:
       type: string
       description: "Status in trading's copy of the market. `funded` means funding arrived but MarketOpened has not been processed."
@@ -484,7 +486,7 @@ components:
           type: integer
           minimum: 1
           maximum: 999999
-          description: Price protection (DM-18). The order is filled only if its average price is at most this value.
+          description: Price protection. The order is filled only if its average price is at most this value.
     Position:
       type: object
       required:
@@ -543,7 +545,7 @@ components:
         tradeSequence:
           type: integer
           minimum: 1
-          description: The market's trade sequence once this trade is counted (DM-17).
+          description: The market's trade sequence once this trade is counted.
         executedAt:
           type: string
           format: date-time
@@ -622,14 +624,16 @@ components:
           type: string
           enum:
             - winnings
+            - refund
             - returned
           description: |
-            `winnings` is the pay-out for winning shares. `returned` is what the bot account of a market the caller
-            funded still held at settlement.
+            `winnings` is the pay-out for winning shares. `refund` is what the caller paid into a market resolved
+            `INVALID`, less what it had taken out, and a part of that when the market held less than all traders were
+            owed. `returned` is what the bot account of a market the caller funded still held at settlement.
         amountMicro:
           $ref: '#/components/schemas/Microcredits'
         outcome:
-          description: The market's outcome when `kind` is `winnings`. Null when `kind` is `returned`.
+          description: The market's outcome when `kind` is `winnings`, `INVALID` when it is `refund`, null when it is `returned`.
           oneOf:
             - $ref: '#/components/schemas/Outcome'
             - type: 'null'

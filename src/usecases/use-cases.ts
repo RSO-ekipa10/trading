@@ -71,7 +71,7 @@ export type ChangeTenantStatusResult = "applied" | "stale" | "duplicate";
 
 /**
  * TenantSuspended and TenantReactivated: in one transaction record the event in the inbox, register the tenant if its
- * TenantCreated has not been handled yet, and apply the status when its version is above the stored one (DM-04).
+ * TenantCreated has not been handled yet, and apply the status when its version is above the stored one.
  */
 export type ChangeTenantStatusUseCase = UseCase<TenantStatusNotice, ChangeTenantStatusResult>;
 
@@ -126,7 +126,7 @@ export type GetQuoteUseCase = UseCase<QuoteInput, Quote>;
 export type PlaceOrderInput = QuoteInput & {
   /** The Idempotency-Key header as it came; the use case checks its form. */
   idempotencyKey: string | undefined;
-  /** DM-18: buy only when the average price is at or below this (microcredits per share). */
+  /** Buy only when the average price is at or below this (microcredits per share). */
   maxAveragePriceMicro?: number | undefined;
 };
 
@@ -140,10 +140,10 @@ export type OrderResult = {
   costMicro: number;
   averagePriceMicro: number;
   worstPriceMicro: number;
-  /** The market's trade sequence after this trade, so a chart can wait for it (DM-17). */
+  /** The market's trade sequence after this trade, so a chart can wait for it. */
   tradeSequence: number;
   executedAt: Date;
-  /** The balance and the position after the trade, read from the write model (DM-17). */
+  /** The balance and the position after the trade, read from the write model. */
   balanceMicro: number;
   position: { marketId: string; yesMicro: number; noMicro: number };
 };
@@ -156,7 +156,7 @@ export type PlacedOrder = {
 
 /**
  * A trader's buy for exactly `amount` credits from the cheapest offers, fill or kill, in one transaction; tenant admins
- * are refused. A completed key answers with its stored result before the runtime rules apply (REL-03), so a retry of an
+ * are refused. A completed key answers with its stored result before the runtime rules apply, so a retry of an
  * executed order still succeeds after ORDER_AMOUNT_MAX was lowered, ORDERS_ENABLED switched off or the tenant suspended.
  * Errors: Forbidden, ValidationFailed, NotFound, MarketNotOpen, InsufficientCredits, Conflict insufficient_liquidity,
  * PriceLimitExceeded, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady, TenantSuspended.
@@ -194,11 +194,12 @@ export type TradeEntry = {
 
 /**
  * Credits that came back from a settled market: "winnings" for winning shares (also zero for a losing position),
- * "returned" for what the bot account of a market the caller funded still held. `outcome` is null for "returned".
+ * "refund" for what the caller paid into a market resolved INVALID, "returned" for what the bot account of a market the
+ * caller funded still held. `outcome` is null for "returned".
  */
 export type PayoutEntry = {
   marketId: string;
-  kind: "winnings" | "returned";
+  kind: "winnings" | "refund" | "returned";
   amountMicro: number;
   outcome: Outcome | null;
   paidAt: Date;

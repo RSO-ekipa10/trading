@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { LedgerConflict } from "../../src/usecases/errors.js";
 import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
 import { MARKET_EVENTS_CONSUMER } from "../../src/usecases/support.js";
-import { CREATOR, CREDIT, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER, accountsOf, balanceOf, createCore, expectReplayEqual, fundInput, grant, marketClosed, marketOpened, marketResolved, openMarket, order, systemValue, wrapRepositories } from "./core.js";
+import { CREATOR, CREDIT, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER, accountsOf, balanceOf, createCore, expectReplayEqual, fundInput, grant, marketClosed, marketOpened, marketResolved, openMarket, order, putOffers, systemValue, trader, wrapRepositories } from "./core.js";
 import type { Core } from "./core.js";
+import { serviceCaller } from "../support/fakes.js";
 
 const OTHER = "trader-2";
 
@@ -378,5 +379,161 @@ describe("MarketSettled in the outbox", () => {
       subject: `chance.trading.MarketSettled.${TENANT_A}`,
       payload: { subject: `market/${MARKET_1}`, correlationid: "corr-markets", causationid: resolved.eventId },
     });
+  });
+});
+
+describe("RecordMarketEvent: INVALID resolution", () => {
+  /** The traded market after TRADER also bought both sides again and OTHER the other one. */
+  async function busyMarket(): Promise<Core> {
+    const core = await tradedMarket();
+    await order(core, TRADER, { side: "NO", amount: 30 });
+    await order(core, TRADER, { amount: 25 });
+    await order(core, OTHER, { amount: 7 });
+    return core;
+  }
+
+  const debit = (core: Core, userId: string, amount: number) => {
+    const withdrawalId = core.ids.newId();
+    return core.useCases.debitWithdrawal.execute({ caller: serviceCaller("payments"), idempotencyKey: withdrawalId, withdrawalId, tenantId: TENANT_A, userId, amount });
+  };
+
+  it("gives every trader back what they paid and the creator the funding, and voids every share", async () => {
+    const core = await busyMarket();
+    await core.useCases.recordMarketEvent.execute(marketClosed(core));
+    const worth = systemValue(core);
+    const resolved = marketResolved(core, "INVALID");
+
+    expect(await core.useCases.recordMarketEvent.execute(resolved)).toBe("settled");
+
+    expect([balanceOf(core, TRADER), balanceOf(core, OTHER), balanceOf(core, CREATOR)]).toEqual([100 * CREDIT, 100 * CREDIT, 1000 * CREDIT]);
+    expect(balanceOf(core, TRADER) + balanceOf(core, OTHER) + balanceOf(core, CREATOR)).toBe(worth);
+    expect(systemValue(core)).toBe(worth);
+    expect(noPositions(core)).toBe(true);
+    expect(stateOf(core)).toMatchObject({ status: "resolved", outcome: "INVALID", payoutTotalMicro: 112 * CREDIT, returnedMicro: 1000 * CREDIT, settledAt: core.clock.now() });
+    expect(settledEvents(core).map((row) => row.payload.data)).toEqual([
+      {
+        marketId: MARKET_1,
+        outcome: "INVALID",
+        creatorId: CREATOR,
+        payoutTotalMicro: 112 * CREDIT,
+        payoutCount: 2,
+        returnedToCreatorMicro: 1000 * CREDIT,
+        settledAt: core.clock.now().toISOString(),
+      },
+    ]);
+    await expectReplayEqual(core);
+  });
+
+  it("refunds once: redelivered and later events change no balance, and no order is accepted", async () => {
+    const core = await busyMarket();
+    const resolved = marketResolved(core, "INVALID");
+    await core.useCases.recordMarketEvent.execute(resolved);
+    const accounts = accountsOf(core);
+
+    expect(await core.useCases.recordMarketEvent.execute(resolved)).toBe("duplicate");
+    expect(await core.useCases.recordMarketEvent.execute(marketResolved(core, "INVALID"))).toBe("stale");
+    expect(await core.useCases.recordMarketEvent.execute(marketResolved(core, "YES", { version: 4 }))).toBe("stale");
+    expect(await core.useCases.recordMarketEvent.execute(marketClosed(core))).toBe("stale");
+    expect(await core.useCases.recordMarketEvent.execute(marketOpened(core))).toBe("stale");
+    await expect(order(core, TRADER, { amount: 1 })).rejects.toMatchObject({ code: "market_not_open" });
+
+    expect(accountsOf(core)).toEqual(accounts);
+    expect(settledEvents(core)).toHaveLength(1);
+  });
+
+  it("changes nothing for a market already settled with a winner", async () => {
+    const core = await busyMarket();
+    await core.useCases.recordMarketEvent.execute(marketResolved(core, "YES"));
+    const accounts = accountsOf(core);
+
+    expect(await core.useCases.recordMarketEvent.execute(marketResolved(core, "INVALID", { version: 4 }))).toBe("stale");
+
+    expect(accountsOf(core)).toEqual(accounts);
+    expect(stateOf(core)).toMatchObject({ outcome: "YES" });
+    expect(settledEvents(core)).toHaveLength(1);
+  });
+
+  it("returns the funding of a market nobody traded in, and moves nothing for one never funded", async () => {
+    const core = await createCore();
+    await openedMarket(core);
+    await core.useCases.recordMarketEvent.execute(marketResolved(core, "INVALID"));
+    await core.useCases.recordMarketEvent.execute(marketResolved(core, "INVALID", { marketId: MARKET_2 }));
+
+    expect(balanceOf(core, CREATOR)).toBe(1000 * CREDIT);
+    expect(noPositions(core)).toBe(true);
+    expect(settledEvents(core).map((row) => row.payload.data)).toEqual([
+      expect.objectContaining({ marketId: MARKET_1, payoutTotalMicro: 0, payoutCount: 0, returnedToCreatorMicro: 1000 * CREDIT }),
+      expect.objectContaining({ marketId: MARKET_2, payoutTotalMicro: 0, payoutCount: 0, returnedToCreatorMicro: 0 }),
+    ]);
+    await expectReplayEqual(core);
+  });
+
+  it("shows each refund in the portfolio", async () => {
+    const core = await busyMarket();
+    await core.useCases.recordMarketEvent.execute(marketResolved(core, "INVALID"));
+
+    const { payouts, positions } = await core.useCases.getPortfolio.execute({ actor: trader(TRADER) });
+
+    expect(positions).toEqual([]);
+    expect(payouts).toEqual([expect.objectContaining({ marketId: MARKET_1, kind: "refund", amountMicro: 75 * CREDIT, outcome: "INVALID" })]);
+  });
+
+  it("keeps a withdrawal debited while the market is being refunded", async () => {
+    const core = await busyMarket();
+
+    const [first, settled, second] = await Promise.all([debit(core, TRADER, 25), core.useCases.recordMarketEvent.execute(marketResolved(core, "INVALID")), debit(core, OTHER, 63)]);
+
+    expect([first.kind, settled, second.kind]).toEqual(["debited", "settled", "debited"]);
+    expect([balanceOf(core, TRADER), balanceOf(core, OTHER), balanceOf(core, CREATOR)]).toEqual([75 * CREDIT, 37 * CREDIT, 1000 * CREDIT]);
+    await expectReplayEqual(core);
+  });
+
+  it("writes no refund at all when one of them fails, and all of them on the redelivery", async () => {
+    const core = await busyMarket();
+    let appended = 0;
+    const flaky = new RecordMarketEvent({
+      ...core.deps,
+      store: wrapRepositories(core.store, (repositories) => ({
+        ...repositories,
+        ledger: { ...repositories.ledger, append: (batch) => (++appended === 3 ? Promise.reject(new Error("disk full")) : repositories.ledger.append(batch)) },
+      })),
+    });
+    const resolved = marketResolved(core, "INVALID");
+    const before = core.store.snapshot();
+
+    await expect(flaky.execute(resolved)).rejects.toThrow("disk full");
+    expect(core.store.snapshot()).toEqual(before);
+
+    expect(await flaky.execute(resolved)).toBe("settled");
+    expect(balanceOf(core, TRADER)).toBe(100 * CREDIT);
+  });
+
+  it("makes everyone whole after any history of buys and new offers", async () => {
+    let seed = 7;
+    const below = (limit: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % limit;
+    };
+    const users = [TRADER, OTHER, "trader-3", CREATOR];
+    for (let history = 0; history < 25; history += 1) {
+      const core = await createCore();
+      await openMarket(core);
+      for (const user of users) await grant(core, user, 500);
+      for (let step = 0; step < 12; step += 1) {
+        const yes = (1 + below(99)) * 10_000;
+        const shares = (20 + below(100)) * CREDIT;
+        if (below(3) === 0) await putOffers(core, MARKET_1, [{ side: "YES", priceMicro: yes, sharesMicro: shares }, { side: "NO", priceMicro: 1_000_000 - yes, sharesMicro: shares }]);
+        // Some buys are refused (not enough offered); the others are what the history is made of.
+        else await order(core, users[below(users.length)]!, { side: below(2) === 0 ? "YES" : "NO", amount: 1 + below(40) }).catch(() => undefined);
+      }
+      const worth = systemValue(core);
+
+      await core.useCases.recordMarketEvent.execute(marketResolved(core, "INVALID"));
+
+      expect(users.map((user) => balanceOf(core, user)), `history ${String(history)}`).toEqual([500, 500, 500, 1500].map((credits) => credits * CREDIT));
+      expect(systemValue(core)).toBe(worth);
+      expect(noPositions(core)).toBe(true);
+      await expectReplayEqual(core);
+    }
   });
 });

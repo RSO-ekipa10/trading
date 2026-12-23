@@ -7,7 +7,7 @@ import { DEFAULT_OFFERS, grant, marketClosed, marketResolved, openMarket, order,
 import { asyncapi, internalOpenapi, marketsFundingContract, openapi, paymentsAsyncapi, paymentsDebitContract, tenantsAsyncapi } from "../support/contracts.js";
 import { documentedStatuses, eventErrors, eventErrorsIn, requestErrorsIn, responseErrorsIn, schemaErrorsIn } from "../support/contracts.js";
 import { CREATOR, MARKET_1, MARKET_2, TENANT_A, TRADER } from "../support/fakes.js";
-import { asPlatformAdmin, asTenantAdmin, asTrader, call, callInternal, createHarness, newKey, signService, withKey } from "../support/harness.js";
+import { asPlatformAdmin, asTenantAdmin, asTrader, call, callInternal, createHarness, expectPublicContract, newKey, signService, withKey } from "../support/harness.js";
 import type { Answer, Harness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
@@ -451,6 +451,23 @@ describe("contracts/asyncapi.yaml", () => {
       expect(eventErrors(SCHEMA_OF[type] ?? "", payload), type).toEqual([]);
       expect([id, subject, payload.tenantid]).toEqual([payload.id, natsSubject(type.split(".")[3] as EventName, TENANT_A), TENANT_A]);
     }
+    await own.close();
+  });
+
+  it("accepts a market resolved as INVALID, in the event and in the portfolio that shows the refund", async () => {
+    const own = await createHarness();
+    await openMarket(own.core);
+    await grant(own.core, TRADER, 100);
+    await order(own.core, TRADER, { amount: 10 });
+    await own.core.useCases.recordMarketEvent.execute(marketResolved(own.core, "INVALID"));
+
+    const settled = own.core.store.snapshot().outbox.find((row) => row.type === "si.chance.trading.MarketSettled.v1")?.payload;
+    expect(settled?.data).toMatchObject({ outcome: "INVALID", payoutTotalMicro: 10_000_000, payoutCount: 1 });
+    expect(eventErrors("MarketSettledEvent", settled)).toEqual([]);
+
+    const answer = await call(own, "GET", "/v1/trading/portfolio", { user: asTrader() });
+    expect(answer.body).toMatchObject({ payouts: [{ kind: "refund", outcome: "INVALID", amountMicro: 10_000_000 }] });
+    expectPublicContract("/v1/trading/portfolio", "get", answer);
     await own.close();
   });
 

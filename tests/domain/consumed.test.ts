@@ -104,8 +104,12 @@ describe("market events", () => {
       expect(readMarketEvent(body)).toMatchObject({ reason: "data.startingPrice must be a number" });
     });
 
+    it("reads a resolution as INVALID", () => {
+      expect(readMarketEvent(message(MARKET_RESOLVED_TYPE, resolved("INVALID")))).toMatchObject({ kind: "market_resolved", facts: { outcome: "INVALID" } });
+    });
+
     it("says why an outcome is refused", () => {
-      expect(readMarketEvent(message(MARKET_RESOLVED_TYPE, resolved("MAYBE")))).toMatchObject({ reason: "data.outcome must be YES or NO" });
+      expect(readMarketEvent(message(MARKET_RESOLVED_TYPE, resolved("MAYBE")))).toMatchObject({ reason: "data.outcome must be YES, NO or INVALID" });
     });
   });
 

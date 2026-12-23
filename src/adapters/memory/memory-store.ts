@@ -3,9 +3,10 @@ import type { AccountState, Holding } from "../../domain/ledger.js";
 import { MARKET_STATUSES } from "../../domain/market-state.js";
 import type { MarketState } from "../../domain/market-state.js";
 import { sortOffers } from "../../domain/order-book.js";
+import type { MarketPayment } from "../../domain/settlement.js";
 import { INITIAL_STATUS_VERSION } from "../../domain/tenant.js";
 import type { TenantStatus } from "../../domain/tenant.js";
-import { isMicroQuantity, isOutcome, isPriceMicro, isSide } from "../../domain/units.js";
+import { addMicro, isMicroQuantity, isOutcome, isPriceMicro, isSide } from "../../domain/units.js";
 import { LedgerConflict } from "../../usecases/errors.js";
 import type {
   AccountLoadOptions,
@@ -253,6 +254,21 @@ class MemoryLedger implements LedgerRepository {
     return this.access.run(() => structuredClone(this.rows.find((row) => row.type === type && row.businessKey === businessKey) ?? null));
   }
 
+  marketPayments(marketId: string): Promise<MarketPayment[]> {
+    return this.access.run(() => {
+      const payments = new Map<string, MarketPayment>();
+      for (const row of this.rows) {
+        if ((row.type !== "SharesBought" && row.type !== "PairsRedeemed") || row.data.marketId !== marketId) continue;
+        if (parseStreamId(row.streamId)?.kind !== "user") continue;
+        const payment = payments.get(row.streamId) ?? { streamId: row.streamId, paidMicro: 0, returnedMicro: 0 };
+        if (row.type === "SharesBought") payment.paidMicro = addMicro(payment.paidMicro, row.data.costMicro);
+        else payment.returnedMicro = addMicro(payment.returnedMicro, row.data.pairsMicro);
+        payments.set(row.streamId, payment);
+      }
+      return [...payments.values()].sort((a, b) => byText(a.streamId, b.streamId));
+    });
+  }
+
   readAll(afterPosition: number, limit: number): Promise<RecordedLedgerEvent[]> {
     return this.access.run(() => structuredClone(this.rows.filter((row) => row.position > afterPosition).sort((a, b) => a.position - b.position).slice(0, limit)));
   }
@@ -360,7 +376,7 @@ class MemoryAccounts implements AccountRepository {
 function checkMarket(market: MarketState): void {
   if (!MARKET_STATUSES.includes(market.status)) throw new Error(`Unknown market status ${JSON.stringify(market.status)}`);
   if ((market.outcome !== null) !== (market.status === "resolved")) throw new Error("A market has an outcome exactly when it is resolved");
-  if (market.outcome !== null && !isOutcome(market.outcome)) throw new Error("The outcome must be YES or NO");
+  if (market.outcome !== null && !isOutcome(market.outcome)) throw new Error("The outcome must be YES, NO or INVALID");
   if (market.settledAt !== null && market.status !== "resolved") throw new Error("Only a resolved market can be settled");
   if (!Number.isInteger(market.tradeSequence) || market.tradeSequence < 0) throw new Error("The trade sequence cannot be negative");
   if (market.fundingMicro !== null && !(isMicroQuantity(market.fundingMicro) && market.fundingMicro > 0)) throw new Error("The funding must be positive");

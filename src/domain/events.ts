@@ -2,26 +2,29 @@ import { MICROS_PER_UNIT, subMicro } from "./units.js";
 import type { Outcome, Side } from "./units.js";
 
 // Public integration events of trading, as CloudEvents 1.0 in structured JSON like the ones markets and tenants
-// publish (ADR-053, DM-15). contracts/asyncapi.yaml holds the shapes. The ledger's own event types never leave trading
-// (DM-08); a public event is stored in the same transaction as the ledger events it describes (REL-01). Payloads carry
-// ids and numbers, never names or e-mails (DM-14). Money and shares are micro-units (units.ts); only `amount` fields
-// are whole credits, as payments and markets send them.
+// publish (ADR-053). contracts/asyncapi.yaml holds the shapes. The ledger's own event types never leave trading; a
+// public event is stored in the same transaction as the ledger events it describes. Payloads carry ids and numbers,
+// never names or e-mails. Money and shares are micro-units (units.ts); only `amount` fields are whole credits, as
+// payments and markets send them.
 
 // Payloads
 
-/** Every winning share of the market is paid and the creator got back what the bot account held (FL-A). */
+/**
+ * The market is settled: the winning shares are paid (for INVALID, the traders are refunded instead) and the creator got
+ * back what the bot account held.
+ */
 export interface MarketSettledData {
   outcome: Outcome;
   marketId: string;
   creatorId: string;
   settledAt: string;
-  /** Paid to users for winning shares. */
+  /** Paid to users for winning shares, or refunded to them. */
   payoutTotalMicro: number;
   payoutCount: number;
   returnedToCreatorMicro: number;
 }
 
-/** The credits of a failed withdrawal are back in the balance (FL-C; payments' proposal, its asyncapi.yaml). */
+/** The credits of a failed withdrawal are back in the balance (payments' proposal, its asyncapi.yaml). */
 export interface WithdrawalRefundedData {
   userId: string;
   withdrawalId: string;
@@ -30,7 +33,7 @@ export interface WithdrawalRefundedData {
   amount: number;
 }
 
-/** The creator's funding became pairs in the market's bot account (FL-A). */
+/** The creator's funding became pairs in the market's bot account. */
 export interface MarketFundedData {
   marketId: string;
   creatorId: string;
@@ -39,7 +42,7 @@ export interface MarketFundedData {
   amount: number;
 }
 
-/** A trade against the bot's offers (FL-A). */
+/** A trade against the bot's offers. */
 export interface TradeExecutedData {
   marketId: string;
   tradeId: string;

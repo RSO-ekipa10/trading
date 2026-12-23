@@ -254,7 +254,7 @@ describe("tenant migrations", () => {
     await runMigrations(pool, logger);
     const tenant = tenantId(4);
     await tenantStore(tenant);
-    const folders = await foldersWith("first-use", { "002_marker.sql": "CREATE TABLE first_use_marker (id integer PRIMARY KEY);" });
+    const folders = await foldersWith("first-use", { "900_marker.sql": "CREATE TABLE first_use_marker (id integer PRIMARY KEY);" });
     expect(await tablesOf(tenantSchemaName(tenant))).not.toContain("first_use_marker");
 
     // A process started with the newer files; its own migration at start only covered the tenants known then.
@@ -273,8 +273,8 @@ describe("tenant migrations", () => {
     expect(stores.map((s) => s.tenantId)).toEqual(Array.from({ length: 8 }, () => tenant));
     const rows = await pool.query("SELECT 1 FROM shared.tenant_registry WHERE tenant_id = $1", [tenant]);
     expect(rows.rowCount).toBe(1);
-    const applied = await pool.query("SELECT version FROM " + tenantSchemaIdentifier(tenant) + ".schema_migrations");
-    expect(applied.rows).toEqual([{ version: "001_init.sql" }]);
+    const applied = await pool.query("SELECT version FROM " + tenantSchemaIdentifier(tenant) + ".schema_migrations ORDER BY version");
+    expect(applied.rows).toEqual([{ version: "001_init.sql" }, { version: "002_invalid_outcome.sql" }]);
   });
 
   it("leave no schema and no registration behind when the provisioning transaction fails", async () => {
@@ -360,6 +360,10 @@ describe("the ledger table", () => {
     const bot = `bot:${marketId(1)}`;
     expect(await insert(tenant, { stream_id: "account:u1", type: "BotFunded" })).toBe("23514:ledger_events_type_matches_stream");
     expect(await insert(tenant, { stream_id: bot, type: "CreditsGranted" })).toBe("23514:ledger_events_type_matches_stream");
+    expect(await insert(tenant, { stream_id: "account:u1", type: "BotVoided" })).toBe("23514:ledger_events_type_matches_stream");
+    expect(await insert(tenant, { stream_id: bot, type: "PositionRefunded" })).toBe("23514:ledger_events_type_matches_stream");
+    expect(await insert(tenant, { stream_id: bot, type: "BotVoided", business_key: "v-1", version: 3 })).toBe("none");
+    expect(await insert(tenant, { stream_id: "account:u3", type: "PositionRefunded", business_key: "r-1" })).toBe("none");
     expect(await insert(tenant, { stream_id: bot, type: "BotFunded", business_key: "b-1" })).toBe("none");
     expect(await insert(tenant, { stream_id: bot, type: "PairsRedeemed", business_key: "p-1", version: 2 })).toBe("none");
     expect(await insert(tenant, { stream_id: "account:u2", type: "PairsRedeemed", business_key: "p-2" })).toBe("none");
@@ -451,6 +455,7 @@ describe("the projection tables", () => {
     expect(await market(2, { outcome: "YES" })).toBe("23514:market_state_outcome_iff_resolved");
     expect(await market(3, { status: "resolved" })).toBe("23514:market_state_outcome_iff_resolved");
     expect(await market(4, { status: "resolved", outcome: "MAYBE" })).toBe("23514:market_state_outcome_values");
+    expect(await market(8, { status: "resolved", outcome: "INVALID" })).toBe("none");
     expect(await market(5, { settled_at: now })).toBe("23514:market_state_settled_only_resolved");
     expect(await market(6, { starting_price_micro: 505_000 })).toBe("23514:market_state_starting_price_grid");
     expect(await market(7, { starting_price_micro: 1_000_000 })).toBe("23514:market_state_starting_price_grid");
@@ -536,6 +541,25 @@ describe("the ledger repository", () => {
     const [one, two] = [await tenant.repositories.ledger.readAll(0, 2), await tenant.repositories.ledger.readAll(all[1]?.position ?? 0, 2)];
     expect(one.map((event) => event.businessKey)).toEqual(["page-1", "page-2"]);
     expect(two.map((event) => event.businessKey)).toEqual(["page-3"]);
+  });
+
+  it("sums what each user paid into a market and got back out of it, for that market only", async () => {
+    await runMigrations(pool, logger);
+    const tenant = await tenantStore(tenantId(25));
+    const bought = (tradeId: string, market: string, costMicro: number): LedgerEvent => ({
+      type: "SharesBought",
+      data: { tradeId, marketId: market, side: "YES", sharesMicro: costMicro * 2, costMicro, tradeSequence: 1, fills: [] },
+    });
+    const redeemed = (market: string, pairsMicro: number): LedgerEvent => ({ type: "PairsRedeemed", data: { redemptionId: `redeem-${market}`, marketId: market, pairsMicro } });
+    await append(tenant, userStreamId("b"), 0, [granted("g-b"), bought("t-1", marketId(1), 3_000_000), bought("t-2", marketId(1), 2_000_000), bought("t-3", marketId(2), 9_000_000), redeemed(marketId(1), 1_500_000)]);
+    await append(tenant, userStreamId("A"), 0, [bought("t-4", marketId(1), 7_000_000)]);
+    await append(tenant, botStreamId(marketId(1)), 0, [redeemed(marketId(1), 4_000_000)]);
+
+    expect(await tenant.repositories.ledger.marketPayments(marketId(1))).toEqual([
+      { streamId: userStreamId("A"), paidMicro: 7_000_000, returnedMicro: 0 },
+      { streamId: userStreamId("b"), paidMicro: 5_000_000, returnedMicro: 1_500_000 },
+    ]);
+    expect(await tenant.repositories.ledger.marketPayments(marketId(3))).toEqual([]);
   });
 
   it("lets exactly one of two racing first appends to a stream win", async () => {

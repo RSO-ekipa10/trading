@@ -1,6 +1,6 @@
 import { MARKET_STATUSES } from "../domain/market-state.js";
 import { MAX_OFFERS_PER_SIDE_LIMIT } from "../domain/order-book.js";
-import { MAX_PRICE_MICRO, MIN_PRICE_MICRO, PRICE_STEP_MICRO, SIDES } from "../domain/units.js";
+import { MAX_PRICE_MICRO, MIN_PRICE_MICRO, OUTCOMES, PRICE_STEP_MICRO, SIDES } from "../domain/units.js";
 import { MAX_BOT_PAGE_SIZE, MAX_LIMIT_PRICE_MICRO, MAX_PORTFOLIO_LIMIT } from "../usecases/support.js";
 
 // Route schemas. Input schemas validate; a response schema also whitelists what leaves, since the serializer drops
@@ -113,9 +113,9 @@ const portfolio = shape({
     type: "array",
     items: shape({
       marketId: id,
-      kind: { type: "string", enum: ["winnings", "returned"] },
+      kind: { type: "string", enum: ["winnings", "refund", "returned"] },
       amountMicro: whole,
-      outcome: { type: ["string", "null"], enum: [...SIDES, null] },
+      outcome: { type: ["string", "null"], enum: [...OUTCOMES, null] },
       paidAt: timestamp,
     }),
   },
