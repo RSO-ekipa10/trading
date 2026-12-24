@@ -13,6 +13,10 @@ describe("the metrics in src/main.ts", () => {
     expect(main).toContain("buildInternalApp({ logger, metrics, ");
   });
 
+  it("count the orders and sales of the public API on the same registry", () => {
+    expect(main).toMatch(/useCases: countTrades\( \{ [^}]*placeOrder: new PlaceOrder\(.*?sellShares: new SellShares\(.*?\}, metrics\.registry, \),/);
+  });
+
   it("are served on METRICS_PORT before the public port listens, and closed after the APIs", () => {
     const listener = main.indexOf("startMetricsServer(metrics.registry, { port: config.metricsPort })");
     expect(listener).toBeGreaterThan(-1);

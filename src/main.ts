@@ -3,6 +3,7 @@ import type { JWTVerifyGetKey } from "jose";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
+import { countTrades } from "./adapters/metrics/trading-metrics.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
 import type { ConsumerSpec } from "./adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "./adapters/nats/message-handlers.js";
@@ -173,7 +174,11 @@ async function main(): Promise<void> {
     logger,
     metrics,
     health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started },
-    useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getSaleQuote: new GetSaleQuote(deps), sellShares: new SellShares({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
+    // Orders and sales are counted on the same registry as the requests.
+    useCases: countTrades(
+      { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getSaleQuote: new GetSaleQuote(deps), sellShares: new SellShares({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
+      metrics.registry,
+    ),
     auth: publicAuthOptions(config, getKey),
   });
   // Without a broker nothing consumes the events of the other services, so a local run takes them on the internal port.

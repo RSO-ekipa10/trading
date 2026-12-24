@@ -398,6 +398,8 @@ platform (prom-client 15).
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
 | `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
+| `trading_trades_total` | counter | `kind` |
+| `trading_orders_refused_total` | counter | `kind`, `reason`, `market_status` |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` |
 | `db_pool_waiting_clients` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
@@ -410,6 +412,13 @@ platform (prom-client 15).
   an organization, or a service's token on the internal port. It is never read from a header or the body.
 - The duration histogram has no `tenant` label. A histogram is 14 series for each combination of labels, and anybody can
   create a tenant.
+- `trading_trades_total` counts executed trades: `kind` is `buy` (`POST /v1/trading/orders`) or `sale`
+  (`POST /v1/trading/sales`). An answer repeated from its `Idempotency-Key` trades nothing and is not counted.
+- `trading_orders_refused_total` counts refused orders and sales, both by `kind`. `reason` is the `code` of the problem
+  the caller got (`insufficient_credits`, `orders_paused`, ...), `internal_error` for a fault of the service, and
+  `market_status` is the market's status (`funded`, `open` past its close time, `closed`, `resolved`) when `reason` is
+  `market_not_open` and the refusal is about the status, else `none`. A request refused before the use case runs (no
+  token, not a trader, a body the schema rejects) is only in the HTTP series.
 - The two pool series are read at every scrape and exist only with a database.
 
 In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the container port `metrics` and the Pod annotations
@@ -565,7 +574,7 @@ projection equal and that the database reported no deadlock.
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders, sales and the portfolio), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the metrics module, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the metrics module and the counters of trades, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

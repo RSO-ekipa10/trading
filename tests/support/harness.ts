@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import type { JWTVerifyGetKey } from "jose";
 import { expect } from "vitest";
 import { createMetrics } from "../../src/adapters/metrics/metrics.js";
+import { countTrades } from "../../src/adapters/metrics/trading-metrics.js";
 import { createLogger } from "../../src/logger.js";
 import { tenantOfRequest } from "../../src/web/auth.js";
 import { buildInternalApp } from "../../src/web/internal-app.js";
@@ -69,7 +70,7 @@ export async function createHarness(options: HarnessOptions = {}) {
     logger,
     metrics,
     health: { ping: () => core.store.ping(), isDraining: () => switches.draining, isStarted: () => switches.started },
-    useCases: core.useCases,
+    useCases: countTrades(core.useCases, metrics.registry),
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
   });
   // Shared by the internal REST port and the gRPC server (tests/web/grpc-debits.test.ts).
