@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Fill } from "../../domain/ledger.js";
-import type { FundedMarket, OrderResult, PayoutEntry, Portfolio, PortfolioPosition, Quote, TradeEntry, TradingUseCases } from "../../usecases/use-cases.js";
+import type { FundedMarket, OrderResult, PayoutEntry, Portfolio, PortfolioPosition, Quote, SaleQuote, SaleResult, TradeEntry, TradingUseCases } from "../../usecases/use-cases.js";
 import { memberHook, traderHook } from "../auth.js";
 import type { RequestHook } from "../auth.js";
 import { actorOf, idempotencyKeyOf } from "../context.js";
@@ -16,6 +16,16 @@ interface OrderBody extends QuoteQuery {
   maxAveragePriceMicro?: number;
 }
 
+interface SaleQuoteQuery {
+  marketId: string;
+  side: string;
+  sharesMicro: number;
+}
+
+interface SaleRequest extends SaleQuoteQuery {
+  minProceedsMicro?: number;
+}
+
 const fillBody = ({ priceMicro, sharesMicro, costMicro }: Fill) => ({ priceMicro, sharesMicro, costMicro });
 
 /** A quote as `Quote` in contracts/openapi.yaml, the date as ISO text. */
@@ -23,6 +33,9 @@ const quoteBody = (quote: Quote) => ({ ...quote, fills: quote.fills.map(fillBody
 
 /** An executed order as `Order` in contracts/openapi.yaml. */
 const orderBody = (order: OrderResult) => ({ ...order, fills: order.fills.map(fillBody), executedAt: order.executedAt.toISOString() });
+
+const saleQuoteBody = (quote: SaleQuote) => ({ ...quote, fills: quote.fills.map(fillBody), quotedAt: quote.quotedAt.toISOString() });
+const saleBody = (sale: SaleResult) => ({ ...sale, fills: sale.fills.map(fillBody), executedAt: sale.executedAt.toISOString() });
 
 const positionBody = (position: PortfolioPosition) => ({ ...position, closeTime: position.closeTime?.toISOString() ?? null });
 const tradeBody = (trade: TradeEntry) => ({ ...trade, executedAt: trade.executedAt.toISOString() });
@@ -68,6 +81,33 @@ export function registerTradingRoutes(app: FastifyInstance, useCases: TradingUse
         maxAveragePriceMicro,
       });
       return reply.code(replayed ? 200 : 201).send(orderBody(result));
+    },
+  );
+
+  app.get<{ Querystring: SaleQuoteQuery }>(
+    "/v1/trading/sale-quote",
+    { schema: schemas.getSaleQuote, onRequest: authenticate, preValidation: memberHook },
+    async (request) => {
+      const { marketId, side, sharesMicro } = request.query;
+      return saleQuoteBody(await useCases.getSaleQuote.execute({ actor: actorOf(request), marketId: marketId.toLowerCase(), side, sharesMicro }));
+    },
+  );
+
+  // 201 and 200 as for an order.
+  app.post<{ Body: SaleRequest }>(
+    "/v1/trading/sales",
+    { schema: schemas.sellShares, onRequest: authenticate, preValidation: traderHook },
+    async (request, reply) => {
+      const { marketId, side, sharesMicro, minProceedsMicro } = request.body;
+      const { result, replayed } = await useCases.sellShares.execute({
+        actor: actorOf(request),
+        idempotencyKey: idempotencyKeyOf(request),
+        marketId: marketId.toLowerCase(),
+        side,
+        sharesMicro,
+        minProceedsMicro,
+      });
+      return reply.code(replayed ? 200 : 201).send(saleBody(result));
     },
   );
 

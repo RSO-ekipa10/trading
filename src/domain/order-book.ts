@@ -14,6 +14,8 @@ import {
   isMicroQuantity,
   isSide,
   parsePriceMicro,
+  mulDivFloor,
+  otherSide,
 } from "./units.js";
 import type { StreamDecision } from "./accounts.js";
 import type { AccountState, Fill, Holding } from "./ledger.js";
@@ -22,6 +24,8 @@ import type { Side } from "./units.js";
 // The order book of a market (ADR-019, ADR-041) holds only the bot's resting offers, a short list per side. A trader's
 // buy is a market order: it takes the cheapest offers first, everything in one transaction, and spends exactly its
 // amount or nothing (fill or kill: an amount the offers cannot absorb is refused, naming the largest one they can).
+// A sale buys too: a YES and a NO share together always pay 1 credit, so S shares of a side are sold by buying S shares
+// of the other side and redeeming the S pairs.
 
 const SIDES: readonly Side[] = ["YES", "NO"];
 
@@ -139,6 +143,69 @@ export function planBuy(offers: readonly Offer[], side: Side, budgetMicro: numbe
 /** A quote (GET /v1/trading/quote): the plan of a buy of `credits` now, without any change. */
 export const quoteBuy = (offers: readonly Offer[], side: Side, credits: number): BuyPlan => planBuy(offers, side, creditsToMicro(credits));
 
+// Planning a sale
+
+export interface SalePlan {
+  /** The side sold. */
+  side: Side;
+  /** Microshares sold, and as many of the other side bought. */
+  sharesMicro: number;
+  /** The whole book after the sale (both sides). */
+  remaining: Offer[];
+  /** The levels of the other side used, cheapest first. */
+  fills: Fill[];
+  /** The price of the dearest level used, of the side bought. */
+  worstPriceMicro: number;
+  /** What the shares of the other side cost. */
+  costMicro: number;
+  /** sharesMicro - costMicro: what comes to the seller. */
+  proceedsMicro: number;
+  /** floor(proceeds x 10^6 / shares): received per share sold. */
+  averagePriceMicro: number;
+}
+
+/** Takes exactly `sharesMicro` from `levels` (one side, cheapest first), which must hold at least that many. */
+function takeShares(levels: readonly Offer[], sharesMicro: number): Fill[] {
+  const fills: Fill[] = [];
+  let left = sharesMicro;
+  for (const { priceMicro, sharesMicro: offered } of levels) {
+    if (left === 0) break;
+    const taken = Math.min(left, offered);
+    fills.push({ priceMicro, sharesMicro: taken, costMicro: costOfShares(taken, priceMicro) });
+    left = subMicro(left, taken);
+  }
+  return fills;
+}
+
+/**
+ * Plans a sale of `sharesMicro` of `side` (also the sale quote). If the offers of the other side hold fewer shares:
+ * insufficient_liquidity, with `maxSharesMicro`. Each fill's cost rounds up, so the rounding stays in the bot's favour,
+ * and every price is below 1 credit, so the proceeds are never negative.
+ */
+export function planSale(offers: readonly Offer[], side: Side, sharesMicro: number): SalePlan {
+  if (!isMicroQuantity(sharesMicro) || sharesMicro < 1) throw new DomainError("invalid_shares", "sharesMicro must be a positive safe integer", "sharesMicro");
+  const bought = otherSide(side);
+  const levels = offersOf(offers, bought);
+  // BigInt: offers that are each valid can add up past the range of exact integers.
+  const offered = levels.reduce((sum, offer) => sum + BigInt(offer.sharesMicro), 0n);
+  if (offered < BigInt(sharesMicro)) {
+    throw new DomainError("insufficient_liquidity", "The offers of the market maker cannot take these shares now", "sharesMicro", { maxSharesMicro: Number(offered) });
+  }
+  const fills = takeShares(levels, sharesMicro);
+  const costMicro = total(fills, "costMicro");
+  const proceedsMicro = subMicro(sharesMicro, costMicro);
+  return {
+    side,
+    sharesMicro,
+    remaining: bookAfter(offers, bought, fills),
+    fills,
+    worstPriceMicro: fills.at(-1)?.priceMicro ?? 0,
+    costMicro,
+    proceedsMicro,
+    averagePriceMicro: mulDivFloor(proceedsMicro, MICROS_PER_UNIT, sharesMicro),
+  };
+}
+
 // Deciding a buy
 
 export interface BuyInput {
@@ -150,7 +217,7 @@ export interface BuyInput {
   side: Side;
   /** Whole credits to spend (the order's amount). */
   credits: number;
-  /** DM-18: fill only if the average price stays at or below this; null for no limit. */
+  /** Fill only if the average price stays at or below this; null for no limit. */
   maxAveragePriceMicro: number | null;
   /** The buyer's user account. */
   trader: AccountState;
@@ -178,11 +245,11 @@ interface Trade {
  * The bot's side of a trade: it delivers `sharesMicro` of `side` for `costMicro`, first creating the pairs it lacks
  * from its credits (the payment included). A backed book never fails this check.
  */
-function deliverFromBot(bot: AccountState, trade: Trade): { decision: StreamDecision; pairsCreatedMicro: number } {
+function deliverFromBot(bot: AccountState, trade: Trade, field: "amount" | "sharesMicro"): { decision: StreamDecision; pairsCreatedMicro: number } {
   const held = sharesOnSide(holdingOf(bot, bot.marketId ?? ""), trade.side);
   const pairsCreatedMicro = Math.max(0, subMicro(trade.sharesMicro, held));
   if (addMicro(bot.balanceMicro, trade.costMicro) < pairsCreatedMicro) {
-    throw new DomainError("insufficient_holdings", "The bot account cannot deliver these shares", "amount");
+    throw new DomainError("insufficient_holdings", "The bot account cannot deliver these shares", field);
   }
   const { tradeId, side, sharesMicro, costMicro, tradeSequence } = trade;
   return {
@@ -191,18 +258,22 @@ function deliverFromBot(bot: AccountState, trade: Trade): { decision: StreamDeci
   };
 }
 
-/**
- * A trader's buy (FL-A), decided on the states of both accounts: the trader pays exactly `credits`, the bot delivers
- * the planned microshares, first creating the pairs it lacks from its credits (the payment included).
- * Errors: insufficient_credits (balance), insufficient_liquidity (offers), price_limit_exceeded (DM-18),
- * insufficient_holdings (a book that was not backed; the bot account never goes below zero).
- */
-export function decideBuy(input: BuyInput): BuyDecision {
-  const { trader, bot, marketId, side, tradeId, tradeSequence, maxAveragePriceMicro } = input;
+function assertParties(trader: AccountState, bot: AccountState, marketId: string): void {
   if (trader.kind !== "user") throw new DomainError("invariant_violated", `${trader.streamId} is not a user account`);
   if (bot.kind !== "bot" || bot.marketId !== marketId) {
     throw new DomainError("invariant_violated", `${bot.streamId} is not the bot account of ${marketId}`);
   }
+}
+
+/**
+ * A trader's buy, decided on the states of both accounts: the trader pays exactly `credits`, the bot delivers
+ * the planned microshares, first creating the pairs it lacks from its credits (the payment included).
+ * Errors: insufficient_credits (balance), insufficient_liquidity (offers), price_limit_exceeded,
+ * insufficient_holdings (a book that was not backed; the bot account never goes below zero).
+ */
+export function decideBuy(input: BuyInput): BuyDecision {
+  const { trader, bot, marketId, side, tradeId, tradeSequence, maxAveragePriceMicro } = input;
+  assertParties(trader, bot, marketId);
 
   const budgetMicro = creditsToMicro(input.credits);
   if (budgetMicro > trader.balanceMicro) {
@@ -217,9 +288,69 @@ export function decideBuy(input: BuyInput): BuyDecision {
     });
   }
 
-  const delivery = deliverFromBot(bot, { tradeId, side, sharesMicro, costMicro, tradeSequence });
+  const delivery = deliverFromBot(bot, { tradeId, side, sharesMicro, costMicro, tradeSequence }, "amount");
   return {
     trader: decision(trader, [{ type: "SharesBought", data: { tradeId, marketId, side, sharesMicro, costMicro, tradeSequence, fills } }]),
+    bot: delivery.decision,
+    plan,
+    pairsCreatedMicro: delivery.pairsCreatedMicro,
+  };
+}
+
+// Deciding a sale
+
+export interface SaleInput {
+  marketId: string;
+  tradeId: string;
+  /** The market's trade sequence after this trade (the stored one + 1). */
+  tradeSequence: number;
+  offers: readonly Offer[];
+  /** The side sold. */
+  side: Side;
+  sharesMicro: number;
+  /** Sell only if the proceeds are at least this; null for no limit (a sale still has to return something). */
+  minProceedsMicro: number | null;
+  /** The seller's user account, with the market's position loaded. */
+  trader: AccountState;
+  /** The market's bot account, with the market's holding loaded. */
+  bot: AccountState;
+}
+
+export interface SaleDecision {
+  plan: SalePlan;
+  pairsCreatedMicro: number;
+  bot: StreamDecision;
+  trader: StreamDecision;
+}
+
+/**
+ * A trader's sale, decided on the states of both accounts: the trader gives up `sharesMicro` of `side` for the
+ * proceeds, and the bot delivers as many shares of the other side, which are redeemed with them.
+ * Errors: insufficient_shares (the position), insufficient_liquidity (offers), proceeds_below_minimum,
+ * insufficient_holdings (a book that was not backed).
+ */
+export function decideSale(input: SaleInput): SaleDecision {
+  const { trader, bot, marketId, side, sharesMicro, tradeId, tradeSequence } = input;
+  assertParties(trader, bot, marketId);
+
+  const heldMicro = sharesOnSide(holdingOf(trader, marketId), side);
+  if (sharesMicro > heldMicro) {
+    throw new DomainError("insufficient_shares", `The position holds fewer ${side} shares than the sale`, "sharesMicro", { heldMicro });
+  }
+  const plan = planSale(input.offers, side, sharesMicro);
+  const { costMicro, proceedsMicro, fills } = plan;
+  // Shares are never given away for nothing.
+  const minProceedsMicro = input.minProceedsMicro ?? 1;
+  if (proceedsMicro < minProceedsMicro) {
+    throw new DomainError("proceeds_below_minimum", "The proceeds would be below minProceedsMicro, which is at least 1", "minProceedsMicro", {
+      proceedsMicro,
+      minProceedsMicro,
+    });
+  }
+
+  const delivery = deliverFromBot(bot, { tradeId, side: otherSide(side), sharesMicro, costMicro, tradeSequence }, "sharesMicro");
+  return {
+    trader: decision(trader, [{ type: "SharesSold", data: { tradeId, marketId, side, sharesMicro, costMicro, proceedsMicro, tradeSequence, fills } }]),
     bot: delivery.decision,
     plan,
     pairsCreatedMicro: delivery.pairsCreatedMicro,

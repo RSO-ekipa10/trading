@@ -42,20 +42,27 @@ export interface MarketFundedData {
   amount: number;
 }
 
-/** A trade against the bot's offers. */
+export const TRADE_KINDS = ["buy", "sale"] as const;
+export type TradeKind = (typeof TRADE_KINDS)[number];
+
+/**
+ * A trade against the bot's offers. A sale buys shares of the other side from them, and this describes that buy: the
+ * book and the price move as for any buy of `side`.
+ */
 export interface TradeExecutedData {
   marketId: string;
   tradeId: string;
-  /** The trader's subject id. */
+  /** The trader's subject id: the buyer, or the seller of a sale. */
   userId: string;
   executedAt: string;
   /** The market's trade sequence after this trade (1, 2, ...); the bot sends it back as basedOnSequence. */
   tradeSequence: number;
-  /** The side bought from the bot's offers. */
+  kind: TradeKind;
+  /** The side bought from the bot's offers; for a sale the side other than the one sold. */
   side: Side;
-  /** Microshares of `side` bought (the trade's share volume). */
+  /** Microshares of `side` bought (the trade's share volume); a sale sells as many of the other side. */
   sharesMicro: number;
-  /** Microcredits paid for them (the trade's credit volume). */
+  /** Microcredits paid for them (the trade's credit volume). A seller received sharesMicro - costMicro. */
   costMicro: number;
   /** Of the side bought. */
   averagePriceMicro: number;

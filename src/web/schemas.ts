@@ -1,3 +1,4 @@
+import { TRADE_KINDS } from "../domain/events.js";
 import { MARKET_STATUSES } from "../domain/market-state.js";
 import { MAX_OFFERS_PER_SIDE_LIMIT } from "../domain/order-book.js";
 import { MAX_PRICE_MICRO, MIN_PRICE_MICRO, OUTCOMES, PRICE_STEP_MICRO, SIDES } from "../domain/units.js";
@@ -79,6 +80,9 @@ const quote = shape({
   quotedAt: timestamp,
 });
 
+/** What the trader holds of the market once the trade is made. */
+const position = shape({ marketId: id, yesMicro: whole, noMicro: whole });
+
 const order = shape({
   tradeId: text,
   marketId: id,
@@ -92,8 +96,26 @@ const order = shape({
   tradeSequence: whole,
   executedAt: timestamp,
   balanceMicro: whole,
-  position: shape({ marketId: id, yesMicro: whole, noMicro: whole }),
+  position,
 });
+
+/** Microshares or microcredits a request names. */
+const positiveMicro = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
+
+const sold = {
+  marketId: id,
+  side,
+  sharesMicro: whole,
+  proceedsMicro: whole,
+  averagePriceMicro: whole,
+  costMicro: whole,
+  fills: { type: "array", items: fill },
+  tradeSequence: whole,
+} as const;
+
+const saleQuote = shape({ ...sold, quotedAt: timestamp });
+
+const sale = shape({ tradeId: text, ...sold, executedAt: timestamp, balanceMicro: whole, position });
 
 const nullableText = { type: ["string", "null"] } as const;
 const nullableStatus = { type: ["string", "null"], enum: [...MARKET_STATUSES, null] } as const;
@@ -107,7 +129,18 @@ const portfolio = shape({
   },
   recentTrades: {
     type: "array",
-    items: shape({ tradeId: text, marketId: id, side, sharesMicro: whole, costMicro: whole, averagePriceMicro: whole, tradeSequence: whole, executedAt: timestamp }),
+    items: shape({
+      tradeId: text,
+      marketId: id,
+      kind: { type: "string", enum: [...TRADE_KINDS] },
+      side,
+      sharesMicro: whole,
+      costMicro: whole,
+      proceedsMicro: nullableWhole,
+      averagePriceMicro: whole,
+      tradeSequence: whole,
+      executedAt: timestamp,
+    }),
   },
   payouts: {
     type: "array",
@@ -182,6 +215,14 @@ export const schemas = {
       maxAveragePriceMicro: { type: "integer", minimum: 1, maximum: MAX_LIMIT_PRICE_MICRO },
     }),
     response: { 200: order, 201: order, ...failures },
+  },
+  getSaleQuote: {
+    querystring: strictBody(["marketId", "side", "sharesMicro"], { marketId: id, side, sharesMicro: positiveMicro }),
+    response: { 200: saleQuote, ...failures },
+  },
+  sellShares: {
+    body: strictBody(["marketId", "side", "sharesMicro"], { marketId: id, side, sharesMicro: positiveMicro, minProceedsMicro: positiveMicro }),
+    response: { 200: sale, 201: sale, ...failures },
   },
   localEvent: {
     body: { type: "object" },

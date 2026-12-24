@@ -23,9 +23,11 @@ import { FundMarket } from "./usecases/fund-market.js";
 import { GetBotBook } from "./usecases/get-bot-book.js";
 import { GetPortfolio } from "./usecases/get-portfolio.js";
 import { GetQuote } from "./usecases/get-quote.js";
+import { GetSaleQuote } from "./usecases/get-sale-quote.js";
 import { GrantCredits } from "./usecases/grant-credits.js";
 import { ListOpenMarkets } from "./usecases/list-open-markets.js";
 import { PlaceOrder } from "./usecases/place-order.js";
+import { SellShares } from "./usecases/sell-shares.js";
 import type { EventPublisher, Logger, ParkedEvent, Store } from "./usecases/ports.js";
 import { ChangeTenantStatus } from "./usecases/change-tenant-status.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
@@ -165,7 +167,7 @@ async function main(): Promise<void> {
   const publicApp = buildPublicApp({
     logger,
     health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started },
-    useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
+    useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getSaleQuote: new GetSaleQuote(deps), sellShares: new SellShares({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
     auth: publicAuthOptions(config, getKey),
   });
   // Without a broker nothing consumes the events of the other services, so a local run takes them on the internal port.

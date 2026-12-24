@@ -190,7 +190,7 @@ describe("decideBuy", () => {
     expect(thrown(() => buyYes(userWithBalance(6), botWithPairs(50))).code).toBe("insufficient_credits");
   });
 
-  it("refuses an average price above the limit and accepts one equal to it (DM-18)", () => {
+  it("refuses an average price above the limit and accepts one equal to it", () => {
     const error = thrown(() => buyYes(userWithBalance(100), botWithPairs(50), { maxAveragePriceMicro: 505_000 }));
     expect(error.code).toBe("price_limit_exceeded");
     expect(error.details).toEqual({ averagePriceMicro: 505_556, maxAveragePriceMicro: 505_000 });

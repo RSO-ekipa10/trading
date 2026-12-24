@@ -22,6 +22,7 @@ const tradeInput = {
   tradeId: "018f3c1e-7a00-7000-8000-00000000f001",
   marketId: MARKET_1,
   userId: TRADER,
+  kind: "buy" as const,
   sharesMicro: 10,
   costMicro: 6,
   averagePriceMicro: 600_000,
@@ -61,6 +62,16 @@ describe("TradeExecuted", () => {
     const no = tradeExecutedEvent({ ...tradeInput, side: "NO", lastPriceMicro: 300_000 }, ctx);
     expect([yes.data.yesPriceMicro, no.data.yesPriceMicro]).toEqual([300_000, 700_000]);
     expect(no.data.lastPriceMicro).toBe(300_000);
+  });
+
+  it("says of a sale that it is one, and the contract takes it with or without the kind", () => {
+    const sale = tradeExecutedEvent({ ...tradeInput, kind: "sale", side: "NO", lastPriceMicro: 300_000 }, ctx);
+    const { kind, ...withoutKind } = sale.data;
+
+    expect([kind, sale.data.yesPriceMicro]).toEqual(["sale", 700_000]);
+    expect(eventErrors("TradeExecutedEvent", sale)).toEqual([]);
+    expect(eventErrors("TradeExecutedEvent", { ...sale, data: withoutKind })).toEqual([]);
+    expect(eventErrors("TradeExecutedEvent", { ...sale, data: { ...sale.data, kind: "gift" } })).not.toEqual([]);
   });
 });
 

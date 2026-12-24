@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConcurrentUpdate } from "../../src/usecases/errors.js";
 import { TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE } from "../../src/domain/tenant.js";
-import { CREDIT, fundInput, grant, marketClosed, openMarket } from "../usecases/core.js";
+import { CREDIT, fundInput, grant, marketClosed, openMarket, order } from "../usecases/core.js";
 import { CREATOR, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER } from "../support/fakes.js";
 import { asTenantAdmin, asTrader, call, callInternal, createHarness, expectPublicContract, newKey, signService, withKey } from "../support/harness.js";
 import type { Answer, Harness } from "../support/harness.js";
@@ -16,6 +16,8 @@ const NOT_REGISTERED = asTrader("stranger", UNREGISTERED);
 const QUOTE = "/v1/trading/quote";
 const ORDERS = "/v1/trading/orders";
 const PORTFOLIO = "/v1/trading/portfolio";
+const SALE_QUOTE = "/v1/trading/sale-quote";
+const SALES = "/v1/trading/sales";
 
 /** A market that is funded but whose MarketOpened has not been handled yet. */
 async function fundedOnly(h: Harness, marketId: string): Promise<void> {
@@ -337,6 +339,101 @@ describe("POST /v1/trading/orders", () => {
       .snapshot()
       .outbox.find((row) => row.type === "si.chance.trading.TradeExecuted.v1" && (row.payload.data as { tradeId: string }).tradeId === answer.body?.["tradeId"]);
     expect(written?.payload).toMatchObject({ correlationid: "trace-order-1", subject: `market/${MARKET_1}` });
+  });
+});
+
+describe("selling over HTTP", () => {
+  let h: Harness;
+  const saleBody = (patch: Record<string, unknown> = {}) => ({ marketId: MARKET_1, side: "YES", sharesMicro: 10 * CREDIT, ...patch });
+  const sale = (body: unknown, key: string | null = newKey(h.core), user: TokenOptions = asTrader()) =>
+    call(h, "POST", SALES, { user, body, ...(key === null ? {} : { headers: withKey(key) }) });
+  const quoteSale = (query: string, user: TokenOptions = asTrader()) => call(h, "GET", `${SALE_QUOTE}?${query}`, { user });
+  /** A trader who holds 25 YES shares and has 90 credits, on a fresh market. */
+  beforeEach(async () => {
+    h = await createHarness();
+    await openMarket(h.core);
+    await grant(h.core, TRADER, 100);
+    await order(h.core, TRADER, { amount: 10 });
+  });
+  afterEach(() => h.close());
+
+  it("quotes a sale, sells with 201 and answers the same key with 200 and the same sale", async () => {
+    const quoted = await quoteSale(`marketId=${MARKET_1.toUpperCase()}&side=YES&sharesMicro=${10 * CREDIT}`);
+    expect(quoted.status).toBe(200);
+    expect(quoted.body).toMatchObject({ marketId: MARKET_1, proceedsMicro: 4 * CREDIT, costMicro: 6 * CREDIT, averagePriceMicro: 400_000, tradeSequence: 1 });
+    expectPublicContract(SALE_QUOTE, "GET", quoted);
+
+    const key = newKey(h.core);
+    const sold = await sale(saleBody({ minProceedsMicro: 4 * CREDIT }), key);
+    const again = await sale(saleBody({ minProceedsMicro: 4 * CREDIT }), key);
+
+    expect([sold.status, again.status]).toEqual([201, 200]);
+    expect(sold.body).toMatchObject({ proceedsMicro: 4 * CREDIT, balanceMicro: 94 * CREDIT, position: { yesMicro: 15 * CREDIT, noMicro: 0 }, tradeSequence: 2 });
+    expect(again.body).toEqual(sold.body);
+    expectPublicContract(SALES, "POST", sold);
+
+    const portfolio = await call(h, "GET", PORTFOLIO, { user: asTrader() });
+    expect(portfolio.body?.["recentTrades"]).toMatchObject([{ kind: "sale", proceedsMicro: 4 * CREDIT }, { kind: "buy", proceedsMicro: null }]);
+    expectPublicContract(PORTFOLIO, "GET", portfolio);
+  });
+
+  it("answers 409 with what is held, or with the proceeds and a fresh quote, and sells nothing", async () => {
+    const tooMany = await sale(saleBody({ sharesMicro: 25 * CREDIT + 1 }));
+    expect([tooMany.status, tooMany.body?.["code"], tooMany.body?.["heldMicro"]]).toEqual([409, "insufficient_shares", 25 * CREDIT]);
+    expectPublicContract(SALES, "POST", tooMany);
+
+    const below = await sale(saleBody({ minProceedsMicro: 5 * CREDIT }));
+    expect(below.status).toBe(409);
+    expect(below.body).toMatchObject({ code: "proceeds_below_minimum", proceedsMicro: 4 * CREDIT, minProceedsMicro: 5 * CREDIT, quote: { proceedsMicro: 4 * CREDIT, tradeSequence: 1 } });
+    expectPublicContract(SALES, "POST", below);
+
+    const tooLarge = await quoteSale(`marketId=${MARKET_1}&side=YES&sharesMicro=${1000 * CREDIT}`);
+    expect([tooLarge.status, tooLarge.body?.["maxSharesMicro"]]).toEqual([409, 300 * CREDIT]);
+    expectPublicContract(SALE_QUOTE, "GET", tooLarge);
+    expect(h.core.store.snapshot().tenantData[TENANT_A]?.ledger.filter((event) => event.type === "SharesSold")).toEqual([]);
+  });
+
+  it("answers 400 and names the field of a query, body or key that is not valid", async () => {
+    for (const [field, query] of [
+      ["sharesMicro", `marketId=${MARKET_1}&side=YES`],
+      ["sharesMicro", `marketId=${MARKET_1}&side=YES&sharesMicro=1.5`],
+      ["sharesMicro", `marketId=${MARKET_1}&side=YES&sharesMicro=9007199254740993`],
+      ["side", `marketId=${MARKET_1}&side=yes&sharesMicro=1`],
+      ["amount", `marketId=${MARKET_1}&side=YES&sharesMicro=1&amount=1`],
+    ] as const) {
+      const answer = await quoteSale(query);
+      expect(answer.status, query).toBe(400);
+      expect(fieldsOf(answer), query).toContain(field);
+    }
+    for (const [field, body] of [
+      ["sharesMicro", saleBody({ sharesMicro: 0 })],
+      ["sharesMicro", saleBody({ sharesMicro: "10" })],
+      ["sharesMicro", saleBody({ sharesMicro: Number.MAX_SAFE_INTEGER + 1 })],
+      ["minProceedsMicro", saleBody({ minProceedsMicro: 0 })],
+      ["side", saleBody({ side: "MAYBE" })],
+      ["userId", saleBody({ userId: "somebody-else" })],
+    ] as const) {
+      const answer = await sale(body);
+      expect(answer.status, JSON.stringify(body)).toBe(400);
+      expect(fieldsOf(answer), JSON.stringify(body)).toContain(field);
+      expectPublicContract(SALES, "POST", answer);
+    }
+    const keyless = await sale(saleBody(), null);
+    expect(keyless.status).toBe(400);
+    expectPublicContract(SALES, "POST", keyless);
+  });
+
+  it("is for traders only, and refused in a suspended organization, which still gets a quote", async () => {
+    const admin = await sale(saleBody(), newKey(h.core), asTenantAdmin());
+    expect(admin.status).toBe(403);
+    expectPublicContract(SALES, "POST", admin);
+    expect((await quoteSale(`marketId=${MARKET_1}&side=YES&sharesMicro=${CREDIT}`, asTenantAdmin())).status).toBe(200);
+
+    await h.core.useCases.changeTenantStatus.execute({ eventId: "status-1", eventType: TENANT_SUSPENDED_TYPE, tenantId: TENANT_A, correlationId: null, status: "suspended", statusVersion: 1 });
+    const refused = await sale(saleBody());
+    expect([refused.status, refused.body?.["code"]]).toEqual([403, "tenant_suspended"]);
+    expectPublicContract(SALES, "POST", refused);
+    expect((await quoteSale(`marketId=${MARKET_1}&side=YES&sharesMicro=${CREDIT}`)).status).toBe(200);
   });
 });
 

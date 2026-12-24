@@ -168,7 +168,7 @@ describe("who may use trading (403)", () => {
 
     const order = await call(h, "POST", "/v1/trading/orders", { user, headers: withKey(newKey(h.core)), body: ORDER });
     expect(order.status).toBe(403);
-    expect(order.body).toMatchObject({ code: "forbidden", detail: "Only traders place orders" });
+    expect(order.body).toMatchObject({ code: "forbidden", detail: "Only traders buy and sell shares" });
   });
 
   it("lets a trader quote, read the portfolio, without funded markets, and order", async () => {
@@ -231,7 +231,7 @@ describe("who may use trading (403)", () => {
     expect(trader.status).not.toBe(403);
     const admin = await order({ sub: "mix-2", roles: ["trader"], memberships: { [TENANT_A]: [TENANT_ADMIN_GROUP] } });
     expect(admin.status).toBe(403);
-    expect(admin.body).toMatchObject({ detail: "Only traders place orders" });
+    expect(admin.body).toMatchObject({ detail: "Only traders buy and sell shares" });
     const others = await call(h, "GET", PORTFOLIO, { user: { sub: "mix-3", roles: ["offline_access", "uma_authorization"], memberships: { [TENANT_A]: [TRADER_GROUP] } } });
     expect(others.status).toBe(200);
   });

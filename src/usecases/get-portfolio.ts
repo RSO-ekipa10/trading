@@ -2,7 +2,7 @@ import { withdrawableCredits } from "../domain/accounts.js";
 import type { AccountState } from "../domain/ledger.js";
 import { nonEmptyPositions, userStreamId } from "../domain/ledger.js";
 import type { MarketState } from "../domain/market-state.js";
-import { averagePriceMicro } from "../domain/units.js";
+import { MICROS_PER_UNIT, averagePriceMicro, mulDivFloor } from "../domain/units.js";
 import { TenantNotReady, guardDomain } from "./errors.js";
 import type { RecordedLedgerEvent, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { DEFAULT_PORTFOLIO_LIMIT, MAX_PORTFOLIO_LIMIT, pageSize } from "./support.js";
@@ -11,9 +11,12 @@ import type { FundedMarket, GetPortfolioUseCase, PayoutEntry, Portfolio, Portfol
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 function toTrade(event: RecordedLedgerEvent): TradeEntry[] {
-  if (event.type !== "SharesBought") return [];
+  if (event.type !== "SharesBought" && event.type !== "SharesSold") return [];
   const { tradeId, marketId, side, sharesMicro, costMicro, tradeSequence } = event.data;
-  return [{ tradeId, marketId, side, sharesMicro, costMicro, averagePriceMicro: averagePriceMicro(costMicro, sharesMicro) ?? 0, tradeSequence, executedAt: event.recordedAt }];
+  const trade = { tradeId, marketId, side, sharesMicro, costMicro, tradeSequence, executedAt: event.recordedAt };
+  if (event.type === "SharesBought") return [{ ...trade, kind: "buy", proceedsMicro: null, averagePriceMicro: averagePriceMicro(costMicro, sharesMicro) ?? 0 }];
+  const { proceedsMicro } = event.data;
+  return [{ ...trade, kind: "sale", proceedsMicro, averagePriceMicro: mulDivFloor(proceedsMicro, MICROS_PER_UNIT, sharesMicro) }];
 }
 
 const PAYOUT_TYPES = ["PositionSettled", "PositionRefunded", "HoldingsReturned"] as const;
@@ -66,14 +69,14 @@ export class GetPortfolio implements GetPortfolioUseCase {
     const positions = positionsOf(account, await copiesOf(marketStates, heldIds));
 
     const newest = { order: "desc", limit } as const;
-    const bought = await ledger.readStream(streamId, { types: ["SharesBought"], ...newest });
+    const traded = await ledger.readStream(streamId, { types: ["SharesBought", "SharesSold"], ...newest });
     const paid = await ledger.readStream(streamId, { types: PAYOUT_TYPES, ...newest });
 
     return {
       balanceMicro: account?.balanceMicro ?? 0,
       withdrawableCredits: account ? withdrawableCredits(account) : 0,
       positions,
-      recentTrades: bought.flatMap(toTrade),
+      recentTrades: traded.flatMap(toTrade),
       payouts: paid.filter(isPayout).map(toPayout),
       fundedMarkets: actor.role === "tenant-admin" ? await this.fundedBy(actor.userId, accounts, marketStates) : null,
     };

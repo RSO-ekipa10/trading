@@ -1,4 +1,5 @@
 import type { MarketEventNotice, PaymentEventNotice } from "../domain/consumed.js";
+import type { TradeKind } from "../domain/events.js";
 import type { Fill } from "../domain/ledger.js";
 import type { MarketStatus } from "../domain/market-state.js";
 import type { Offer } from "../domain/order-book.js";
@@ -163,6 +164,68 @@ export type PlacedOrder = {
  */
 export type PlaceOrderUseCase = UseCase<PlaceOrderInput, PlacedOrder>;
 
+export type SaleQuoteInput = {
+  actor: Actor;
+  marketId: string;
+  /** The side to sell, "YES" or "NO"; the domain checks it. */
+  side: string;
+  /** Microshares to sell. */
+  sharesMicro: number;
+};
+
+export type SaleQuote = {
+  marketId: string;
+  /** The side sold. */
+  side: Side;
+  sharesMicro: number;
+  /** What the sale would add to the balance: sharesMicro - costMicro. */
+  proceedsMicro: number;
+  /** Received per share sold, rounded down. */
+  averagePriceMicro: number;
+  /** What as many shares of the other side cost, level by level. */
+  costMicro: number;
+  fills: Fill[];
+  /** The market's trade sequence the quote was made on. */
+  tradeSequence: number;
+  quotedAt: Date;
+};
+
+/**
+ * Prices a sale without placing it; traders and tenant admins.
+ * Errors: ValidationFailed, NotFound, MarketNotOpen, Conflict insufficient_liquidity, TenantNotReady.
+ */
+export type GetSaleQuoteUseCase = UseCase<SaleQuoteInput, SaleQuote>;
+
+export type SellSharesInput = SaleQuoteInput & {
+  /** The Idempotency-Key header as it came; the use case checks its form. */
+  idempotencyKey: string | undefined;
+  /** Sell only when the proceeds are at least this (microcredits). */
+  minProceedsMicro?: number | undefined;
+};
+
+export type SaleResult = Omit<SaleQuote, "quotedAt"> & {
+  tradeId: string;
+  /** The market's trade sequence after this trade. */
+  tradeSequence: number;
+  executedAt: Date;
+  balanceMicro: number;
+  position: { marketId: string; yesMicro: number; noMicro: number };
+};
+
+export type PlacedSale = {
+  result: SaleResult;
+  /** True when the Idempotency-Key had completed before and nothing was sold again. */
+  replayed: boolean;
+};
+
+/**
+ * A trader's sale of shares it holds, fill or kill, in one transaction; tenant admins are refused. Orders and sales
+ * share the user's Idempotency-Keys, and a completed key answers as for an order.
+ * Errors: Forbidden, ValidationFailed, NotFound, MarketNotOpen, Conflict insufficient_shares or insufficient_liquidity,
+ * ProceedsBelowMinimum, IdempotencyKeyReused, OrdersPaused, ConcurrentUpdate, TenantNotReady, TenantSuspended.
+ */
+export type SellSharesUseCase = UseCase<SellSharesInput, PlacedSale>;
+
 export type PortfolioInput = {
   actor: Actor;
   /** At most this many recent trades and, separately, payouts (1 to 100, default 20). */
@@ -179,14 +242,19 @@ export type PortfolioPosition = {
   closeTime: Date | null;
 };
 
-/** A buy of the caller. */
+/** A buy or a sale of the caller. */
 export type TradeEntry = {
   tradeId: string;
   marketId: string;
+  kind: TradeKind;
+  /** The side bought, or the side sold. */
   side: Side;
   sharesMicro: number;
+  /** What the shares bought cost; for a sale, those of the other side. */
   costMicro: number;
-  /** What each share cost on average, rounded up. */
+  /** What a sale added to the balance; null for a buy. */
+  proceedsMicro: number | null;
+  /** Per share: paid for a buy, rounded up; received for a sale, rounded down. */
   averagePriceMicro: number;
   tradeSequence: number;
   executedAt: Date;
@@ -239,6 +307,8 @@ export type GetPortfolioUseCase = UseCase<PortfolioInput, Portfolio>;
 export interface TradingUseCases {
   getQuote: GetQuoteUseCase;
   placeOrder: PlaceOrderUseCase;
+  getSaleQuote: GetSaleQuoteUseCase;
+  sellShares: SellSharesUseCase;
   getPortfolio: GetPortfolioUseCase;
 }
 

@@ -1,7 +1,7 @@
 asyncapi: 3.0.0
 info:
   title: Chance trading events
-  version: 0.1.0
+  version: 0.2.0
   description: |
     The integration events the trading service publishes to NATS JetStream, and the events it consumes from other
     services.
@@ -85,8 +85,8 @@ channels:
   tenantSuspended:
     address: chance.tenants.TenantSuspended.{tenantId}
     description: |
-      Read from the stream TENANTS. Trading keeps the tenant's status and refuses new orders while it is suspended. An
-      event applies only when its `data.statusVersion` is above the version trading holds for the tenant.
+      Read from the stream TENANTS. Trading keeps the tenant's status and refuses new orders and sales while it is
+      suspended. An event applies only when its `data.statusVersion` is above the version trading holds for the tenant.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
@@ -95,7 +95,7 @@ channels:
         $ref: '#/components/messages/TenantSuspended'
   tenantReactivated:
     address: chance.tenants.TenantReactivated.{tenantId}
-    description: Read from the stream TENANTS. The tenant may place orders again; the same version rule applies.
+    description: Read from the stream TENANTS. The tenant may trade again; the same version rule applies.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
@@ -363,6 +363,11 @@ components:
         Every price refers to the side that was bought, except `yesPriceMicro`. Market-data derives `price_yes` as
         `yesPriceMicro` / 1 000 000, takes the volume in credits from `costMicro` (microcredits) and the volume in
         shares from `sharesMicro` (microshares).
+
+        A sale (`kind: sale`) of S shares of one side buys S shares of the other side from the market maker's offers
+        and redeems the S pairs, and its event describes that buy: `side` is the side other than the one sold,
+        `sharesMicro` is S, and the cost and the prices are of the side bought. The book and the price move as for any
+        buy of `side`, so a reader that ignores `kind` stays right. The seller received `sharesMicro - costMicro`.
       properties:
         tradeId:
           type: string
@@ -372,7 +377,15 @@ components:
           format: uuid
         userId:
           type: string
-          description: The subject of the buyer.
+          description: The subject of the trader, the buyer or for a sale the seller.
+        kind:
+          type: string
+          enum:
+            - buy
+            - sale
+          description: |
+            `buy` for an order, `sale` for a sale. Optional, so that events published before sales existed stay valid;
+            an event without it is a buy. trading always sends it.
         side:
           $ref: '#/components/schemas/Side'
         sharesMicro:

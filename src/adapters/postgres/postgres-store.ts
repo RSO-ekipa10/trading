@@ -335,9 +335,9 @@ function ledgerOver(db: Db, tenantId: string): LedgerRepository {
       const found = await db.query<{ stream_id: string; paid: string; returned: string }>(
         `SELECT stream_id,
                 coalesce(sum((data ->> 'costMicro')::bigint) FILTER (WHERE type = 'SharesBought'), 0)::text AS paid,
-                coalesce(sum((data ->> 'pairsMicro')::bigint) FILTER (WHERE type = 'PairsRedeemed'), 0)::text AS returned
+                coalesce(sum(coalesce(data ->> 'proceedsMicro', data ->> 'pairsMicro')::bigint) FILTER (WHERE type <> 'SharesBought'), 0)::text AS returned
            FROM ${table}
-          WHERE type IN ('SharesBought', 'PairsRedeemed') AND data ->> 'marketId' = $1 AND stream_id LIKE 'account:%'
+          WHERE type IN ('SharesBought', 'SharesSold', 'PairsRedeemed') AND data ->> 'marketId' = $1 AND stream_id LIKE 'account:%'
           GROUP BY stream_id
           ORDER BY stream_id COLLATE "C"`,
         [marketId.toLowerCase()],

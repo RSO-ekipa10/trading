@@ -44,7 +44,7 @@ export const TENANT_CREATED_TYPE = "si.chance.tenants.TenantCreated.v1";
 export const TENANT_SUSPENDED_TYPE = "si.chance.tenants.TenantSuspended.v1";
 export const TENANT_REACTIVATED_TYPE = "si.chance.tenants.TenantReactivated.v1";
 
-/** Whether the tenant's organization may place orders. A suspended one is frozen; reads and withdrawals go on. */
+/** Whether the tenant's organization may trade. A suspended one is frozen; reads and withdrawals go on. */
 export type TenantStatus = "active" | "suspended";
 
 /** What the registry holds of a tenant that no event has changed: active, at version 0 (DM-04). */

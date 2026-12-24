@@ -61,15 +61,16 @@ export function parseStreamId(streamId: string): { kind: "user"; userId: string 
 
 // Events ----------------------------------------------------------------------------------------------------------
 
-/** One price level of a buy: `sharesMicro` bought at `priceMicro` for `costMicro`. */
+/** One price level of a trade: `sharesMicro` bought at `priceMicro` for `costMicro`. */
 export interface Fill {
   sharesMicro: number;
   priceMicro: number;
   costMicro: number;
 }
 
-// A buy is SharesBought on the trader's stream and BotSharesSold on the bot's: one event per stream. PairsRedeemed turns
-// pairs back into credits and is valid on both kinds of stream; no decision writes it yet.
+// A buy is SharesBought on the trader's stream and a sale is SharesSold; either one is BotSharesSold on the bot's: one
+// event per stream. PairsRedeemed turns pairs back into credits and is valid on both kinds of stream; no decision writes
+// it yet.
 export type LedgerEvent =
   /** Test credits: seed data only, never a starting bonus. Key: grantId. */
   | { type: "CreditsGranted"; data: { grantId: string; amountMicro: number; reason: string } }
@@ -85,6 +86,13 @@ export type LedgerEvent =
   | { type: "BotFunded"; data: { marketId: string; creatorId: string; amountMicro: number } }
   /** A trader's buy from the bot's offers. Key: tradeId. */
   | { type: "SharesBought"; data: { tradeId: string; marketId: string; side: Side; sharesMicro: number; costMicro: number; tradeSequence: number; fills: Fill[] } }
+  /**
+   * A trader's sale: `sharesMicro` of `side` leave the position. As many shares of the other side are bought from the
+   * bot's offers for `costMicro` (`fills`) and the pairs are redeemed, so `proceedsMicro` = sharesMicro - costMicro
+   * comes in. One event, not a buy and a redemption: the buy alone would take a balance below its cost under zero.
+   * Key: tradeId.
+   */
+  | { type: "SharesSold"; data: { tradeId: string; marketId: string; side: Side; sharesMicro: number; costMicro: number; proceedsMicro: number; tradeSequence: number; fills: Fill[] } }
   /**
    * The bot's side of a trade. When the bot holds fewer shares of `side` than it sells, it first turns credits into
    * `pairsCreatedMicro` new pairs (the trader's payment of this trade included); one event keeps every recorded state
@@ -252,6 +260,19 @@ const RULES: { [T in LedgerEventType]: EventRule<T> } = {
     apply: (state, d) => {
       const [yes, no] = onSide(d.side, d.sharesMicro);
       return changeHolding(changeBalance(state, -d.costMicro), d.marketId, yes, no);
+    },
+  },
+  SharesSold: {
+    on: ["user"],
+    key: (d) => d.tradeId,
+    apply: (state, d) => {
+      invariant(
+        isMicroQuantity(d.sharesMicro) && isMicroQuantity(d.costMicro) && isMicroQuantity(d.proceedsMicro) && subMicro(d.sharesMicro, d.costMicro) === d.proceedsMicro,
+        `SharesSold of ${state.streamId} needs proceeds equal to the shares sold less the cost of the other side`,
+      );
+      // The other side is bought and redeemed at once, so its holding does not move.
+      const [yes, no] = onSide(d.side, d.sharesMicro);
+      return changeHolding(changeBalance(state, d.proceedsMicro), d.marketId, -yes, -no);
     },
   },
   // Unique per market and owner, so the key carries the stream.
