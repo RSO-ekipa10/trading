@@ -12,3 +12,7 @@ runtime:
   ORDER_AMOUNT_MAX: "100000"
   MAX_OFFERS_PER_SIDE: "10"
   ORDERS_ENABLED: "true"
+
+# Only takes effect where the cluster has a network policy engine.
+networkPolicy:
+  enabled: true
