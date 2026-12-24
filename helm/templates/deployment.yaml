@@ -13,7 +13,8 @@ spec:
   template:
     metadata:
       annotations:
-        {{- merge (dict "checksum/config" $configHash) (default dict .Values.podAnnotations) | toYaml | nindent 8 }}
+        {{- $annotations := dict "checksum/config" $configHash "prometheus.io/scrape" "true" "prometheus.io/port" (toString .Values.metrics.port) "prometheus.io/path" "/metrics" }}
+        {{- merge $annotations (default dict .Values.podAnnotations) | toYaml | nindent 8 }}
       labels:
         {{- include "trading.selectorLabels" . | nindent 8 }}
     spec:
@@ -36,6 +37,9 @@ spec:
               name: {{ $name }}
               containerPort: {{ $port }}
             {{- end }}
+            - protocol: TCP
+              name: metrics
+              containerPort: {{ .Values.metrics.port }}
           envFrom:
             - configMapRef: { name: {{ $fullname }} }
             - secretRef: { name: {{ .Values.existingSecret }}, optional: true }

@@ -16,7 +16,13 @@ service:
   # Public API and health probes, the port the gateway routes to.
   port: 8080
 
+# GET /metrics, on a port of its own that the Service does not expose: Prometheus finds it on the Pod by the scrape
+# annotations.
+metrics:
+  port: 9464
+
 replicaCount: 1
+# The prometheus.io/* annotations are the chart's own, from metrics.port, and are refused here.
 podAnnotations: {}
 
 # Settings that hold secrets (DATABASE_URL, login included) come from this Secret as environment variables. The pipeline
@@ -25,8 +31,8 @@ podAnnotations: {}
 existingSecret: trading-env
 
 # Startup settings without secrets, rendered into a ConfigMap as strings. The environment is read only at start, so a
-# change restarts the Pods. README.md describes each setting; PORT, INTERNAL_PORT, GRPC_PORT and RUNTIME_CONFIG_FILE
-# come from the chart, and the keys of "runtime" below belong there, so that a value has one source only.
+# change restarts the Pods. README.md describes each setting; PORT, INTERNAL_PORT, GRPC_PORT, METRICS_PORT and
+# RUNTIME_CONFIG_FILE come from the chart, and the keys of "runtime" below belong there, so that a value has one source only.
 env:
   APP_ENV: production
   # After SIGTERM the Pod keeps serving for this long with readiness at 503, then closes. Delay plus the 10 seconds a
@@ -122,6 +128,9 @@ networkPolicy:
       - markets
       - payments
       - market-maker
+  # Where Prometheus runs: every Pod of this namespace may reach the metrics port.
+  metrics:
+    namespace: monitoring
   egress:
     dnsNamespaceLabels:
       kubernetes.io/metadata.name: kube-system

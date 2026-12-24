@@ -21,6 +21,11 @@ declare module "fastify" {
   }
 }
 
+/** What records the request metrics of an application; src/adapters/metrics/metrics.ts is one. */
+export interface RequestMetrics {
+  attach(app: FastifyInstance): void;
+}
+
 /** A client-chosen correlation id ends up in logs and headers, so it may only use plain characters. */
 const CORRELATION_ID_FORMAT = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -106,9 +111,9 @@ export function actorOf(request: FastifyRequest): Actor {
 
 /**
  * The base of both applications: request ids, correlation ids, strict body validation, problem details, the no-store
- * header of the API and the route list. Each port adds its own routes and hooks.
+ * header of the API, the request metrics when given and the route list. Each port adds its own routes and hooks.
  */
-export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number }): FastifyInstance {
+export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number; metrics?: RequestMetrics | undefined }): FastifyInstance {
   const logger: FastifyBaseLogger = options.logger;
   const app: FastifyInstance = Fastify({
     loggerInstance: logger,
@@ -125,6 +130,7 @@ export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number }
   app.decorateRequest("auth", null);
   app.decorateRequest("service", null);
   correlateRequests(app);
+  options.metrics?.attach(app);
 
   // INF-02: every /v1 answer says Cache-Control: private, no-store.
   app.addHook("onSend", (request, reply, payload, done) => {
