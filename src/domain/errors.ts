@@ -19,7 +19,9 @@ const REFUSED_BY_STATE_CODES = [
   "insufficient_credits",
   "insufficient_liquidity",
   "insufficient_holdings",
+  "insufficient_shares",
   "price_limit_exceeded",
+  "proceeds_below_minimum",
   "market_not_open",
   "market_closed",
 ] as const;

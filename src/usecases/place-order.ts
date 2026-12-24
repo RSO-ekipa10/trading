@@ -21,7 +21,7 @@ type Order = {
   maxAveragePriceMicro: number | null;
 };
 
-/** DM-18's limit, as the contract bounds it: a whole number of microcredits per share from 1 to 999 999. */
+/** The price limit, as the contract bounds it: a whole number of microcredits per share from 1 to 999 999. */
 function parseLimit(limit: number | undefined): number | null {
   if (limit === undefined) return null;
   if (Number.isInteger(limit) && limit >= 1 && limit <= MAX_LIMIT_PRICE_MICRO) return limit;
@@ -35,14 +35,14 @@ function storedResult(stored: unknown): OrderResult {
 }
 
 /**
- * A trader's buy (FL-A), one transaction: the idempotency key, the market copy (open, before its close time), the
+ * A trader's buy, one transaction: the idempotency key, the market copy (open, before its close time), the
  * balance, fills from the cheapest offer up with the pairs the bot lacks made first, the appends on both streams, the
- * projections, the offers that remain, the trade sequence plus one and TradeExecuted in the outbox (REL-01). A lost
+ * projections, the offers that remain, the trade sequence plus one and TradeExecuted in the outbox. A lost
  * race (LedgerConflict) decides the whole order again. A refusal rolls everything back, the claimed key too, so a
  * refused order can be sent again.
  *
  * The checks come in this order: role, the shape of the request, the tenant, the key (a completed one answers with its
- * stored result even after ORDER_AMOUNT_MAX was lowered, orders were paused or the tenant was suspended, REL-03), the
+ * stored result even after ORDER_AMOUNT_MAX was lowered, orders were paused or the tenant was suspended), the
  * tenant's suspension and the runtime rules (for a newly claimed key only), the market.
  * Lock order: the market row, the bot account, the trader's account.
  */
@@ -135,6 +135,7 @@ export class PlaceOrder implements PlaceOrderUseCase {
         tradeId,
         marketId,
         userId: actor.userId,
+        kind: "buy",
         side,
         sharesMicro: plan.sharesMicro,
         costMicro: plan.costMicro,

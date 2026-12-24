@@ -82,7 +82,7 @@ describe("stream ids", () => {
 describe("event types", () => {
   it("are listed once each, split by the kind of stream that may hold them", () => {
     expect(new Set(LEDGER_EVENT_TYPES).size).toBe(LEDGER_EVENT_TYPES.length);
-    expect(LEDGER_EVENT_TYPES).toHaveLength(15);
+    expect(LEDGER_EVENT_TYPES).toHaveLength(16);
     expect(USER_EVENT_TYPES).toContain("SharesBought");
     expect(BOT_EVENT_TYPES).toContain("BotSharesSold");
     expect(USER_EVENT_TYPES).not.toContain("BotFunded");
@@ -104,6 +104,12 @@ describe("business keys", () => {
       "SharesBought",
       USER_STREAM,
       { type: "SharesBought", data: { tradeId: "t-1", marketId: MARKET_1, side: "YES", sharesMicro: 1, costMicro: 1, tradeSequence: 1, fills: [] } },
+      "t-1",
+    ],
+    [
+      "SharesSold",
+      USER_STREAM,
+      { type: "SharesSold", data: { tradeId: "t-1", marketId: MARKET_1, side: "YES", sharesMicro: 2, costMicro: 1, proceedsMicro: 1, tradeSequence: 2, fills: [] } },
       "t-1",
     ],
     ["PositionSettled", USER_STREAM, { type: "PositionSettled", data: settlement }, `${MARKET_1}/${USER_STREAM}`],

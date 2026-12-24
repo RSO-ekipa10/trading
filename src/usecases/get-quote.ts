@@ -10,7 +10,7 @@ import type { GetQuoteUseCase, Quote, QuoteInput } from "./use-cases.js";
 /**
  * What a buy of `amount` credits would cost now: the plan of the fills from the cheapest offer up, and no change to
  * anything. The next trade moves the book, so a quote is no promise; an order that must not pay more says so with
- * maxAveragePriceMicro (DM-18). Traders and tenant admins may ask.
+ * maxAveragePriceMicro. Traders and tenant admins may ask.
  */
 export class GetQuote implements GetQuoteUseCase {
   constructor(private readonly deps: UseCaseDeps) {}

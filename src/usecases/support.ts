@@ -27,7 +27,7 @@ export const PAYMENT_EVENTS_CONSUMER = "payment-events";
  */
 export const PARK_AFTER_DELIVERIES = 20;
 
-/** How many unacknowledged messages one consumer holds; the version guards (DM-04) make market events order-free. */
+/** How many unacknowledged messages one consumer holds; the version guards make market events order-free. */
 export const CONSUMER_MAX_ACK_PENDING = 10;
 
 /** Idempotency scope of market funding; the key is the market id. */
@@ -149,9 +149,9 @@ export const MAX_LIMIT_PRICE_MICRO = 999_999;
 // --- Roles ---
 
 /** What a caller who is not a trader is told, on the route and in the use case alike. */
-export const TRADERS_ONLY_MESSAGE = "Only traders place orders";
+export const TRADERS_ONLY_MESSAGE = "Only traders buy and sell shares";
 
-/** Orders are for traders; a tenant admin resolves markets and does not trade in them. */
+/** Orders and sales are for traders; a tenant admin resolves markets and does not trade in them. */
 export function requireTrader(role: TradingRole): void {
   if (role !== "trader") throw new Forbidden(TRADERS_ONLY_MESSAGE);
 }

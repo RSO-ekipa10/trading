@@ -134,6 +134,14 @@ export function wholeCredits(microcredits: number): number {
   return Number(BigInt(microcredits) / MICROS);
 }
 
+// Shares ----------------------------------------------------------------------------------------------------------
+
+/** A number of microshares a request names: a positive safe integer. */
+export function parseShares(value: unknown): number {
+  if (isMicroQuantity(value) && value >= 1) return value;
+  throw new DomainError("invalid_shares", "sharesMicro must be a positive safe integer", "sharesMicro");
+}
+
 // Prices ----------------------------------------------------------------------------------------------------------
 
 /** A price on the grid: from MIN_PRICE_MICRO to MAX_PRICE_MICRO in steps of PRICE_STEP_MICRO. */

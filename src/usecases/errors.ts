@@ -70,7 +70,7 @@ export class Conflict extends UseCaseError {
 
 /** The market takes no such request now: not open yet, closed, resolved or past its close time. */
 export class MarketNotOpen extends Conflict {
-  constructor(message = "The market does not take orders now", extra: Readonly<Record<string, unknown>> = {}) {
+  constructor(message = "The market does not take trades now", extra: Readonly<Record<string, unknown>> = {}) {
     super("market_not_open", message, extra);
   }
 }
@@ -82,10 +82,17 @@ export class StaleSequence extends Conflict {
   }
 }
 
-/** DM-18: the average price would be above the caller's limit, so nothing was bought; `details.quote` is a fresh quote. */
+/** The average price would be above the caller's limit, so nothing was bought; `details.quote` is a fresh quote. */
 export class PriceLimitExceeded extends Conflict {
   constructor(details: Readonly<Record<string, unknown>>) {
     super("price_limit_exceeded", "The price moved above maxAveragePriceMicro; nothing was bought", details);
+  }
+}
+
+/** The proceeds would be below the caller's limit, so nothing was sold; `details.quote` is a fresh sale quote. */
+export class ProceedsBelowMinimum extends Conflict {
+  constructor(details: Readonly<Record<string, unknown>>) {
+    super("proceeds_below_minimum", "The proceeds would be below minProceedsMicro; nothing was sold", details);
   }
 }
 
@@ -135,14 +142,14 @@ export class TenantNotReady extends Unavailable {
 /** The tenant's organization is suspended: it can read and withdraw, but not trade (HTTP 403). */
 export class TenantSuspended extends UseCaseError {
   constructor() {
-    super("forbidden", "tenant_suspended", "This organization is suspended; it cannot place orders until it is reactivated");
+    super("forbidden", "tenant_suspended", "This organization is suspended; it cannot trade until it is reactivated");
   }
 }
 
-/** ORDERS_ENABLED=false pauses new orders (ADR-037); quotes and everything else go on. */
+/** ORDERS_ENABLED=false pauses new orders and sales (ADR-037); quotes and everything else go on. */
 export class OrdersPaused extends Unavailable {
   constructor(retryAfterSeconds = ORDERS_PAUSED_RETRY_AFTER_SECONDS) {
-    super("orders_paused", "New orders are paused; try again later", retryAfterSeconds);
+    super("orders_paused", "New orders and sales are paused; try again later", retryAfterSeconds);
   }
 }
 
@@ -171,7 +178,9 @@ const MAPPING: Record<DomainErrorCode, Mapping> = {
   market_not_open: "not_open",
   insufficient_liquidity: "conflict",
   insufficient_holdings: "conflict",
+  insufficient_shares: "conflict",
   price_limit_exceeded: "conflict",
+  proceeds_below_minimum: "conflict",
   market_closed: "conflict",
   amount_out_of_range: "bug",
   invariant_violated: "bug",
