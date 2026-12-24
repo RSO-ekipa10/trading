@@ -208,6 +208,11 @@ export function authenticate(options: AuthOptions): RequestHook {
   };
 }
 
+/** The tenant of the user token this service verified; null without one, a service's token included. */
+export function tenantOfRequest(request: FastifyRequest): string | null {
+  return request.auth?.tenantId?.toLowerCase() ?? null;
+}
+
 /** A user of a tenant who may use trading: the token's tenant and role, never the request's. */
 export interface Member {
   userId: string;

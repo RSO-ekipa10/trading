@@ -4,6 +4,7 @@
 #   http      the API gateway, and the smoke test Pod of this release
 #   internal  Pods whose label app.kubernetes.io/name is in networkPolicy.internal.allowedApps; never the gateway
 #   grpc      Pods whose label app.kubernetes.io/name is in networkPolicy.grpc.allowedApps
+#   metrics   the namespace of Prometheus, networkPolicy.metrics.namespace
 # Out: PostgreSQL, NATS, the identity provider (it serves the signing keys of the tokens) and DNS. Trading calls no other
 # service, so nothing else is open. The smoke test Pod carries the same selector labels but has to reach the Service, so
 # the policy leaves it out. Sources and destinations are Pods of the release's namespace.
@@ -43,6 +44,11 @@ spec:
         - podSelector:
             matchExpressions:
               - { key: app.kubernetes.io/name, operator: In, values: {{ toJson .Values.networkPolicy.grpc.allowedApps }} }
+    # Any Pod of that namespace: the scraper's labels differ from one Prometheus chart to the next.
+    - ports:
+        - { port: metrics, protocol: TCP }
+      from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ quote .Values.networkPolicy.metrics.namespace }} } }
   egress:
     {{- range $target := list "postgres" "nats" "keycloak" }}
     {{- with get $.Values.networkPolicy.egress $target }}

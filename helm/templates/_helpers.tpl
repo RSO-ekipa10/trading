@@ -22,11 +22,11 @@ internal: {{ .Values.service.internalPort }}
 grpc: {{ .Values.service.grpcPort }}
 {{- end -}}
 
-{{/* The NetworkPolicy admits other callers to each port, so no two may share one. The service refuses that as well. */}}
+{{/* The NetworkPolicy admits other callers to each port, the metrics port included, so no two may share one. The service refuses that as well. */}}
 {{- define "trading.checkPorts" -}}
-{{- $ports := values (include "trading.ports" . | fromYaml) -}}
+{{- $ports := append (values (include "trading.ports" . | fromYaml)) (.Values.metrics.port | float64) -}}
 {{- if ne (len $ports) (len (uniq $ports)) -}}
-{{- fail "service.port, service.internalPort and service.grpcPort must differ: the NetworkPolicy admits other callers to each" -}}
+{{- fail "service.port, service.internalPort, service.grpcPort and metrics.port must differ: the NetworkPolicy admits other callers to each" -}}
 {{- end -}}
 {{- end -}}
 

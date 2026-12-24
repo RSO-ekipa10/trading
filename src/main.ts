@@ -2,6 +2,7 @@ import { createRemoteJWKSet } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
 import type { ConsumerSpec } from "./adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "./adapters/nats/message-handlers.js";
@@ -39,6 +40,7 @@ import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEve
 import { DebitsGrpcServer } from "./web/grpc/debits-server.js";
 import { buildInternalApp } from "./web/internal-app.js";
 import { buildPublicApp } from "./web/public-app.js";
+import { tenantOfRequest } from "./web/auth.js";
 import type { AuthOptions } from "./web/auth.js";
 import type { ServiceAuthOptions } from "./web/service-auth.js";
 
@@ -164,8 +166,12 @@ async function main(): Promise<void> {
   // Both ports trust the same issuer and keys, so they share one key set and its cache.
   const getKey = createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS });
 
+  // One registry for both applications; the service calls of the internal port have no tenant label.
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
+
   const publicApp = buildPublicApp({
     logger,
+    metrics,
     health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started },
     useCases: { getQuote: new GetQuote(deps), placeOrder: new PlaceOrder({ ...deps, rules }), getSaleQuote: new GetSaleQuote(deps), sellShares: new SellShares({ ...deps, rules }), getPortfolio: new GetPortfolio(deps) },
     auth: publicAuthOptions(config, getKey),
@@ -181,6 +187,7 @@ async function main(): Promise<void> {
   const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isDraining: () => draining });
   const internalApp = buildInternalApp({
     logger,
+    metrics,
     local,
     useCases: {
       fundMarket: new FundMarket(deps),
@@ -194,6 +201,8 @@ async function main(): Promise<void> {
 
   // The first read comes before the first request, so the startup rules are the file's.
   await runtimeConfig?.start();
+  const metricsServer = await startMetricsServer(metrics.registry, { port: config.metricsPort });
+  logger.info({ port: metricsServer.port }, "Serving GET /metrics");
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
   logger.info({ port: config.port }, "Listening");
   // Callers of the internal port retry, and none of their requests can be served before the schema is there.
@@ -214,6 +223,8 @@ async function main(): Promise<void> {
       closeServer: async () => {
         await Promise.all([publicApp.close(), internalApp.close(), grpcServer.close()]);
         await runtimeConfig?.stop();
+        // The metrics go last, so that the requests being finished can still be scraped.
+        await metricsServer.close();
       },
       stopConsumer: async () => {
         await Promise.all(consumers.map((consumer) => consumer.stop()));

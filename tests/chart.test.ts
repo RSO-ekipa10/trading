@@ -141,7 +141,7 @@ describe("the NetworkPolicy", () => {
 
   it("is part of the values schema, which asks for every part of it and refuses unknown ones", () => {
     expect(schema.required).toContain("networkPolicy");
-    expect(schema.properties.networkPolicy.required).toEqual(["enabled", "gatewayNamespaceLabels", "gatewayPodLabels", "internal", "grpc", "egress"]);
+    expect(schema.properties.networkPolicy.required).toEqual(["enabled", "gatewayNamespaceLabels", "gatewayPodLabels", "internal", "grpc", "metrics", "egress"]);
     expect(schema.properties.networkPolicy.additionalProperties).toBe(false);
   });
 
@@ -151,5 +151,32 @@ describe("the NetworkPolicy", () => {
     const pattern = new RegExp(schema.definitions.apps.items.pattern);
     for (const value of ["markets", "market-maker", "a", "app.v1_x"]) expect(pattern.test(value), value).toBe(true);
     for (const value of ["", "-markets", "markets-", "a b", "a/b"]) expect(pattern.test(value), value).toBe(false);
+  });
+});
+
+// Without any one of these the chart still renders, and Prometheus silently scrapes nothing.
+describe("the metrics port", () => {
+  const deployment = chartFile("helm/templates/deployment.yaml");
+  const schema = JSON.parse(chartFile("helm/values.schema.json")) as Record<string, any>;
+
+  it("is 9464, one value for the container, the annotations and the service", () => {
+    expect(chartFile("helm/values.yaml")).toMatch(/^metrics:\r?\n {2}port: 9464$/m);
+    expect(deployment).toMatch(/name: metrics\s+containerPort: \{\{ \.Values\.metrics\.port \}\}/);
+    expect(deployment).toContain('"prometheus.io/scrape" "true" "prometheus.io/port" (toString .Values.metrics.port) "prometheus.io/path" "/metrics"');
+    expect(chartFile("helm/templates/configmap.yaml")).toContain("METRICS_PORT: {{ .Values.metrics.port | quote }}");
+  });
+
+  it("cannot be set twice or to a port of the service", () => {
+    expect(chartFile("helm/templates/_helpers.tpl")).toContain('append (values (include "trading.ports" . | fromYaml)) (.Values.metrics.port | float64)');
+    expect(schema.properties.env.propertyNames.not.enum).toContain("METRICS_PORT");
+    expect(new RegExp(schema.properties.podAnnotations.propertyNames.not.pattern).test("prometheus.io/port")).toBe(true);
+  });
+
+  it("is open in the network policy to the namespace monitoring only, and stays out of the Service", () => {
+    expect(chartFile("helm/values.yaml")).toMatch(/^ {2}metrics:\r?\n {4}namespace: monitoring$/m);
+    expect(chartFile("helm/templates/networkpolicy.yaml")).toMatch(
+      /- \{ port: metrics, protocol: TCP \}\s+from:\s+- namespaceSelector: \{ matchLabels: \{ kubernetes\.io\/metadata\.name: \{\{ quote \.Values\.networkPolicy\.metrics\.namespace \}\} \} \}/,
+    );
+    expect(chartFile("helm/templates/service.yaml") + chartFile("helm/templates/service-grpc.yaml")).not.toContain("metrics");
   });
 });

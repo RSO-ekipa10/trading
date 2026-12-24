@@ -31,6 +31,7 @@ describe("loadConfig", () => {
       port: 8080,
       internalPort: 8081,
       grpcPort: 8082,
+      metricsPort: 9464,
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       internalAuth: { audience: "chance", clientClaim: "azp", marketsClientId: "markets", paymentsClientId: "payments", marketMakerClientId: "market-maker" },
       logLevel: "info",
@@ -79,6 +80,7 @@ describe("loadConfig", () => {
       PORT: "9000",
       INTERNAL_PORT: "9001",
       GRPC_PORT: "9002",
+      METRICS_PORT: "9003",
       LOG_LEVEL: "debug",
       ORDER_AMOUNT_MAX: "500",
       MAX_OFFERS_PER_SIDE: "4",
@@ -103,6 +105,7 @@ describe("loadConfig", () => {
       port: 9000,
       internalPort: 9001,
       grpcPort: 9002,
+      metricsPort: 9003,
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
       internalAuth: { audience: "chance-internal", clientClaim: "client_id", marketsClientId: "m", paymentsClientId: "p", marketMakerClientId: "mm" },
       logLevel: "debug",
@@ -123,11 +126,17 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...DEPLOYED_ENV, PAYMENTS_CLIENT_ID: "markets" })).toEqual(["MARKETS_CLIENT_ID, PAYMENTS_CLIENT_ID and MARKET_MAKER_CLIENT_ID must differ"]);
   });
 
+  it("refuses the metrics on the port of an API", () => {
+    const clash = ["PORT, INTERNAL_PORT, GRPC_PORT and METRICS_PORT must differ: the NetworkPolicy admits other callers to each"];
+    for (const taken of ["8080", "8081", "8082"]) expect(problemsOf({ ...DEPLOYED_ENV, METRICS_PORT: taken })).toEqual(clash);
+    expect(problemsOf({ ...DEPLOYED_ENV, GRPC_PORT: "9464" })).toEqual(clash);
+  });
+
   it("reads GRPC_PORT, 8082 also in a local run, and refuses two APIs on one port", () => {
     expect(loadConfig({ APP_ENV: "local" }).grpcPort).toBe(8082);
     expect(problemsOf({ ...DEPLOYED_ENV, GRPC_PORT: "65536" })).toEqual(["GRPC_PORT must be an integer from 1 to 65535"]);
 
-    const clash = ["PORT, INTERNAL_PORT and GRPC_PORT must differ: the NetworkPolicy admits other callers to each"];
+    const clash = ["PORT, INTERNAL_PORT, GRPC_PORT and METRICS_PORT must differ: the NetworkPolicy admits other callers to each"];
     for (const env of [{ INTERNAL_PORT: "8080" }, { GRPC_PORT: "8080" }, { GRPC_PORT: "8081" }, { PORT: "8082" }]) {
       expect(problemsOf({ ...DEPLOYED_ENV, ...env }), JSON.stringify(env)).toEqual(clash);
     }

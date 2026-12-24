@@ -66,6 +66,8 @@ export interface Config {
   internalPort: number;
   /** The gRPC debit of payments (contracts/trading-debit.proto). */
   grpcPort: number;
+  /** Where GET /metrics listens; no API is served there, and no API port serves it. */
+  metricsPort: number;
   auth: AuthConfig;
   internalAuth: InternalAuthConfig;
   /** Startup value of a runtime key, as are the trading rules. */
@@ -290,8 +292,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The cluster uses 8081; a local run takes 8091 because its identity provider already listens on 8081.
   const internalPort = settings.integer("INTERNAL_PORT", isLocal ? LOCAL_INTERNAL_PORT : 8081, 1, 65535);
   const grpcPort = settings.integer("GRPC_PORT", 8082, 1, 65535);
-  if (new Set([port, internalPort, grpcPort]).size < 3) {
-    problems.push("PORT, INTERNAL_PORT and GRPC_PORT must differ: the NetworkPolicy admits other callers to each");
+  const metricsPort = settings.integer("METRICS_PORT", 9464, 1, 65535);
+  if (new Set([port, internalPort, grpcPort, metricsPort]).size < 4) {
+    problems.push("PORT, INTERNAL_PORT, GRPC_PORT and METRICS_PORT must differ: the NetworkPolicy admits other callers to each");
   }
 
   // The connection string carries the password, so it is required in every deployed run and never printed.
@@ -320,6 +323,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     internalPort,
     grpcPort,
+    metricsPort,
     auth,
     internalAuth,
     logLevel: runtime.logLevel,

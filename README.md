@@ -16,8 +16,9 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 |---|---|---|
 | `APP_ENV` | `production` | Lowercase letters, digits and dashes. `local` is a development run |
 | `PORT` | `8080` | Port of the public HTTP server (1 to 65535) |
-| `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT` and `GRPC_PORT`. A local identity provider listens on 8081, hence 8091 |
-| `GRPC_PORT` | `8082` | Port of the gRPC debit (1 to 65535), different from `PORT` and `INTERNAL_PORT`, see "gRPC debit" |
+| `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT`, `GRPC_PORT` and `METRICS_PORT`. A local identity provider listens on 8081, hence 8091 |
+| `GRPC_PORT` | `8082` | Port of the gRPC debit (1 to 65535), different from `PORT`, `INTERNAL_PORT` and `METRICS_PORT`, see "gRPC debit" |
+| `METRICS_PORT` | `9464` | Port of the listener that serves `GET /metrics` (1 to 65535), different from the three above, see "Metrics" |
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
 | `AUTH_AUDIENCE` | required (local: `chance`) | The audience (`aud`) tokens must carry |
@@ -386,6 +387,35 @@ On the public port, without a token:
 Errors are problem details (RFC 9457, `application/problem+json`). Every answer under `/v1/` carries
 `Cache-Control: private, no-store`; the probes do not.
 
+## Metrics
+
+`GET /metrics` answers in the Prometheus text format on `METRICS_PORT` (9464), a listener of its own that answers 404 to
+every other path. No API port serves it, so the gateway has nothing to route there.
+[`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts) is the same module in every Node service of the
+platform (prom-client 15).
+
+| Series | Type | Labels |
+|---|---|---|
+| `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
+| `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` |
+| `db_pool_waiting_clients` | gauge | none |
+| `process_*`, `nodejs_*` | prom-client's default process metrics | |
+
+- The HTTP series cover the public and the internal port. **gRPC calls are not in them**: a debit over gRPC shows only
+  in the logs.
+- `route` is the route's template (`/v1/trading/orders`), or `unmatched` when no route matched, so an id or a raw URL
+  never becomes a label value.
+- `tenant` is the organization of the user token the service verified, or `none`: no token, a rejected one, one without
+  an organization, or a service's token on the internal port. It is never read from a header or the body.
+- The duration histogram has no `tenant` label. A histogram is 14 series for each combination of labels, and anybody can
+  create a tenant.
+- The two pool series are read at every scrape and exist only with a database.
+
+In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the container port `metrics` and the Pod annotations
+`prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path`. The Service does not expose it, and rendering
+fails when it equals a port of the Service.
+
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service shuts down in two steps, so that a rolling deploy does not fail requests
@@ -394,7 +424,7 @@ that were already on their way:
 1. **Drain.** `GET /health/ready` answers 503 and the gRPC health check `NOT_SERVING` from this moment. The service
    keeps serving for `SHUTDOWN_DELAY_MS`, the time the load balancer needs to stop sending requests.
 2. **Close.** The HTTP and gRPC servers stop accepting requests and finish the ones in flight (a gRPC call still running
-   after 5 seconds is cut off), then the runtime file watcher stops, the three consumers finish the message in hand, the
+   after 5 seconds is cut off), then the runtime file watcher and the metrics listener stop, the three consumers finish the message in hand, the
    relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool ends and the
    process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
@@ -535,7 +565,7 @@ projection equal and that the database reported no deadlock.
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders, sales and the portfolio), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the metrics module, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
@@ -558,7 +588,7 @@ The integration tests run in their own workflow,
 a breaking change of them (see [`contracts/README.md`](contracts/README.md)).
 
 The image holds `dist/`, the `migrations` the service applies at start, the `.proto` files of `contracts/` and the
-production dependencies, exposes ports 8080, 8081 and 8082, and runs as a non-root user on a read-only file system.
+production dependencies, exposes ports 8080, 8081, 8082 and 9464, and runs as a non-root user on a read-only file system.
 `docker build -t trading .` builds it.
 
 Settings that are secrets reach the Pod through the Secret `trading-env` (`existingSecret`), which the pipeline creates from
@@ -576,9 +606,10 @@ the Pod pulls the image by digest.
 With `networkPolicy.enabled` the chart also creates a NetworkPolicy, which is off by default. The public port admits the
 API gateway (and the smoke test of the release) and the internal port the Pods whose label `app.kubernetes.io/name` is
 `markets`, `payments` or `market-maker`; the gateway never reaches it. The gRPC port admits only the Pods of
-`networkPolicy.grpc.allowedApps` (`payments`). The Pods may open connections to PostgreSQL, NATS and the identity
+`networkPolicy.grpc.allowedApps` (`payments`), and the metrics port only the namespace
+`networkPolicy.metrics.namespace` (`monitoring`). The Pods may open connections to PostgreSQL, NATS and the identity
 provider (which serves the signing keys) and to DNS, and to nothing else. A policy filters by port and not by path,
-hence a port for each API; the chart refuses two that are equal. It needs a network policy engine in the cluster.
+hence a port for each API and one for the metrics; the chart refuses two that are equal. It needs a network policy engine in the cluster.
 
 The chart is checked with `helm lint` and `kubeconform` on the dev and the prod values:
 

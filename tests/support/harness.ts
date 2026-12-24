@@ -3,7 +3,9 @@ import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import type { JWTVerifyGetKey } from "jose";
 import { expect } from "vitest";
+import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { createLogger } from "../../src/logger.js";
+import { tenantOfRequest } from "../../src/web/auth.js";
 import { buildInternalApp } from "../../src/web/internal-app.js";
 import { buildPublicApp } from "../../src/web/public-app.js";
 import type { ServiceAuthOptions } from "../../src/web/service-auth.js";
@@ -62,8 +64,10 @@ export async function createHarness(options: HarnessOptions = {}) {
   const switches: { keyFailure: Error | null; draining: boolean; started: boolean } = { keyFailure: null, draining: false, started: true };
   const getKey: JWTVerifyGetKey = (header, token) => (switches.keyFailure ? Promise.reject(switches.keyFailure) : sharedKeys.getKey(header, token));
 
+  const metrics = createMetrics({ tenantOf: tenantOfRequest });
   const publicApp = buildPublicApp({
     logger,
+    metrics,
     health: { ping: () => core.store.ping(), isDraining: () => switches.draining, isStarted: () => switches.started },
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
@@ -72,6 +76,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const serviceAuth: ServiceAuthOptions = { jwks: getKey, issuer: ISSUER, audience: options.internalAudience ?? AUDIENCE, clientClaim: "azp", clients: { ...CLIENT_IDS } };
   const internalApp = buildInternalApp({
     logger,
+    metrics,
     useCases: core.useCases,
     local: options.local ? core.useCases : null,
     auth: serviceAuth,
@@ -85,6 +90,7 @@ export async function createHarness(options: HarnessOptions = {}) {
     logLines,
     logger,
     serviceAuth,
+    registry: metrics.registry,
     /** Pretends the process got SIGTERM and is in the drain delay (or is running again). */
     setDraining(value: boolean): void {
       switches.draining = value;
