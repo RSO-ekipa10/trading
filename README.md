@@ -264,11 +264,14 @@ key, a bot event on a user stream or an off-grid price is refused by the databas
 The SQL files are in [`migrations/`](migrations), `shared/` and `tenant/`, numbered `001_`, `002_`, ... and run in that
 numeric order. Nothing runs in an existing file twice: each schema records every applied file with a checksum in its own
 `schema_migrations` table, and a file that was edited after it ran stops the start. Changes go into a new file.
+A file waits at most 2 seconds for a lock (`lock_timeout`), because an `ALTER TABLE` that waits for a table also blocks
+every query that comes after it, those of the version still serving included; its schema then stays as it was.
 
 - **At start** the service migrates `shared` and then every registered tenant schema, all under one advisory lock, so
   several Pods that start together take turns and the later ones find nothing to do. The public port listens first
-  and the probes answer 503 until the migrations are done; a database that is not up yet is tried again twenty times,
-  three seconds apart (each try waits up to three seconds to connect), and then the start fails. The internal and the
+  and the probes answer 503 until the migrations are done. A run that fails, because the database is not up yet or a
+  file did not get its lock, is tried again, twenty tries in all, three seconds apart (each waits up to three seconds
+  to connect), and then the start fails. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.

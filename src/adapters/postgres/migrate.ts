@@ -12,6 +12,15 @@ import { withClient } from "./connection.js";
  */
 export const MIGRATION_LOCK_KEY = 737_001;
 
+/**
+ * How long a file waits for a lock. While an ALTER TABLE waits for one, every later statement on that table queues
+ * behind it, those of the version that still serves included.
+ */
+export const MIGRATION_LOCK_TIMEOUT_MS = 2000;
+
+/** PostgreSQL's lock_not_available, which a lock_timeout raises. */
+const LOCK_NOT_AVAILABLE = "55P03";
+
 const MIGRATION_FILE = /^(\d{3,})_[a-z0-9_]+\.sql$/;
 
 export type MigrationFolders = {
@@ -63,7 +72,8 @@ export async function readMigrationFiles(folder: URL): Promise<MigrationFile[]> 
 /**
  * Brings one schema up to date inside the caller's open transaction: creates it with its own migration table, then runs
  * the files that table does not list, in order. A file whose checksum differs from the recorded one stops the run,
- * because an applied file is never edited; the change belongs in a new one. Returns the versions applied.
+ * because an applied file is never edited; the change belongs in a new one. The lock timeout stays in the transaction
+ * from the first file that runs. Returns the versions applied.
  */
 async function migrateSchema(db: Db, schema: string, kind: "shared" | "tenant", files: readonly MigrationFile[], logger: Logger): Promise<string[]> {
   const history = `${quoteIdentifier(schema)}.schema_migrations`;
@@ -81,15 +91,25 @@ async function migrateSchema(db: Db, schema: string, kind: "shared" | "tenant", 
     if (known === file.checksum) continue;
     if (known !== undefined) throw new Error(`Migration ${file.version} of schema ${schema} was changed after it was applied`);
 
-    if (kind === "tenant") {
-      // The setting lasts until the transaction ends; the caller's later statements get their own path back, not a
-      // path left over from here. After a failure the transaction is dead anyway.
-      const before = (await db.query<{ path: string }>("SELECT current_setting('search_path') AS path")).rows[0]?.path ?? "";
-      await db.query("SELECT set_config('search_path', $1, true)", [quoteIdentifier(schema)]);
-      await db.query(file.sql);
-      await db.query("SELECT set_config('search_path', $1, true)", [before]);
-    } else {
-      await db.query(file.sql);
+    // In milliseconds, and for this transaction only: waiting for the migration lock is not limited by it.
+    await db.query(`SET LOCAL lock_timeout = ${MIGRATION_LOCK_TIMEOUT_MS}`);
+    try {
+      if (kind === "tenant") {
+        // The setting lasts until the transaction ends; the caller's later statements get their own path back, not a
+        // path left over from here. After a failure the transaction is dead anyway.
+        const before = (await db.query<{ path: string }>("SELECT current_setting('search_path') AS path")).rows[0]?.path ?? "";
+        await db.query("SELECT set_config('search_path', $1, true)", [quoteIdentifier(schema)]);
+        await db.query(file.sql);
+        await db.query("SELECT set_config('search_path', $1, true)", [before]);
+      } else {
+        await db.query(file.sql);
+      }
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== LOCK_NOT_AVAILABLE) throw error;
+      throw new Error(
+        `Migration ${file.version} of schema ${schema} did not get a lock within ${MIGRATION_LOCK_TIMEOUT_MS} ms, because another transaction holds it; nothing of it was kept`,
+        { cause: error },
+      );
     }
     await db.query(`INSERT INTO ${history} (version, checksum) VALUES ($1, $2)`, [file.version, file.checksum]);
     logger.info({ migration: file.version, schema }, "Applied a migration");

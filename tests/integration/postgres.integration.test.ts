@@ -294,6 +294,34 @@ describe("tenant migrations", () => {
   });
 });
 
+describe("a migration that needs a table in use", () => {
+  it("gives up after the lock timeout instead of holding up the queries behind it, and applies at the next run", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(7);
+    await tenantStore(tenant);
+    const schema = tenantSchemaName(tenant);
+    const accounts = `${tenantSchemaIdentifier(tenant)}.accounts`;
+    const folders = await foldersWith("locked", { "900_add_note.sql": "ALTER TABLE accounts ADD COLUMN note text;" });
+
+    // The version that still serves is in the middle of a transaction that has read the table.
+    const busy = await pool.connect();
+    try {
+      await busy.query("BEGIN");
+      await busy.query(`SELECT count(*) FROM ${accounts}`);
+
+      await expect(runMigrations(pool, logger, folders)).rejects.toThrow(/^Migration 900_add_note\.sql of schema tenant_[0-9a-f]{32} did not get a lock within 2000 ms/);
+      expect(await columnsOf(schema, "accounts")).not.toContain("note");
+      // Nothing waits for the table any more, so a new query is answered while that transaction is still open.
+      expect((await pool.query(`SELECT count(*) FROM ${accounts}`)).rowCount).toBe(1);
+      await busy.query("COMMIT");
+    } finally {
+      busy.release();
+    }
+
+    expect((await runMigrations(pool, logger, folders)).tenants[schema]).toEqual(["900_add_note.sql"]);
+  });
+});
+
 // --- Connections ---
 
 describe("connection failures", () => {

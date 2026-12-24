@@ -1,7 +1,7 @@
 import type { Logger } from "./usecases/ports.js";
 
 /**
- * A database that is still starting when the Pod does gets this many tries, `pauseMs` apart (and up to three seconds
+ * A database that is still starting when the Pod does, or a table in use, gets this many tries, `pauseMs` apart (and up to three seconds
  * each to connect). The startup probe of the chart has to outlast 20 x 6 s, so keep helm/values.yaml in step.
  */
 export const MIGRATION_ATTEMPTS = 20;
@@ -23,7 +23,7 @@ export async function migrateWhenReachable({ migrate, logger, attempts = MIGRATI
       return;
     } catch (error) {
       if (attempt >= attempts) throw error;
-      logger.warn({ attempt, err: error }, "The database is not ready for migrations, trying again");
+      logger.warn({ attempt, err: error }, "The migrations did not run; trying again");
       await sleep(pauseMs);
     }
   }
