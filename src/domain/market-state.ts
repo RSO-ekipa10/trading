@@ -175,7 +175,7 @@ function fundingOrTimeRefusal(state: MarketState, now: Date): string | null {
 }
 
 /**
- * Why the market takes no orders now, or null when it does: it must be open (MarketOpened processed, MarketClosed not
+ * Why the market takes no trades now, or null when it does: it must be open (MarketOpened processed, MarketClosed not
  * yet), funded, and before its stored close time.
  */
 export function tradingRefusal(state: MarketState, now: Date): string | null {

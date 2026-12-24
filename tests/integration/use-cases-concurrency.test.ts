@@ -22,6 +22,7 @@ import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
 import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
 import { ReplaceBotOrders } from "../../src/usecases/replace-bot-orders.js";
 import { ReplayLedger } from "../../src/usecases/replay-ledger.js";
+import { SellShares } from "../../src/usecases/sell-shares.js";
 import { RecordingLogger, TestRules, actor, serviceCaller } from "../support/fakes.js";
 
 // The real use cases on a real PostgresStore, called at the same time (npm run test:integration). The memory store runs
@@ -47,6 +48,7 @@ function buildUseCases() {
   const deps = { store, clock: systemClock, ids: randomIds, logger };
   return {
     placeOrder: new PlaceOrder({ ...deps, rules }),
+    sellShares: new SellShares({ ...deps, rules }),
     fundMarket: new FundMarket(deps),
     debitWithdrawal: new DebitWithdrawal(deps),
     getBotBook: new GetBotBook({ ...deps, rules }),
@@ -545,5 +547,102 @@ describe("ReplaceBotOrders racing orders", () => {
     expect(await deadlockCount()).toBe(deadlocksAtStart);
     // With no order in flight, a replacement based on the current sequence applies.
     await quote(market, bookA);
+  });
+});
+
+// --- 7. Sales racing each other, orders, a replacement and the resolution ---
+
+const sellOf = (tenant: string, market: string, userId: string, side: Side, sharesMicro: number, key: string) => ({
+  actor: actor(userId, "trader", tenant),
+  idempotencyKey: key,
+  marketId: market,
+  side,
+  sharesMicro,
+});
+
+const heldIn = (accounts: readonly AccountState[], userId: string, market: string) => accounts.find((account) => account.streamId === `account:${userId}`)?.positions[market];
+
+const salesBy = async (tenant: string, userId: string): Promise<number> =>
+  (await (await storeOf(tenant)).repositories.ledger.readStream(`account:${userId}`, { types: ["SharesSold"] })).length;
+
+type Sale = { result: { tradeId: string; proceedsMicro: number }; replayed: boolean };
+
+describe("sales racing sales, orders and a replacement", () => {
+  it("never sell more than is held and sell once for one key", async () => {
+    const tenant = await registerTenant(10);
+    const market = marketNo(500);
+    await launchMarket(tenant, market, "creator-1", 2000, bookOf(400_000, 600_000, 1_000_000_000));
+    const holders = numbers(1, 6).map((n) => `holder-${String(n)}`);
+    const buyers = numbers(1, 6).map((n) => `late-${String(n)}`);
+    for (const user of [...holders, ...buyers]) await giveCredits(tenant, user, 100);
+    for (const holder of holders) await cases.placeOrder.execute(buyOf(tenant, market, holder, "YES", 40));
+    const deadlocksAtStart = await deadlockCount();
+
+    // Each holder sells all of its 100 shares under two keys, the first of them sent twice.
+    const sales = holders.flatMap((holder) => ["first", "first", "second"].map((name) => () => cases.sellShares.execute(sellOf(tenant, market, holder, "YES", 100_000_000, `sale-${holder}-${name}`))));
+    const orders = buyers.map((buyer) => () => cases.placeOrder.execute(buyOf(tenant, market, buyer, "NO", 30)));
+    const book = await cases.getBotBook.execute({ caller: MARKET_MAKER, marketId: market });
+    const replace = () => cases.replaceBotOrders.execute({ caller: MARKET_MAKER, marketId: market, basedOnSequence: book.tradeSequence, offers: bookOf(400_000, 600_000, 900_000_000) });
+    const [startedSales, startedOrders, startedReplace] = launchTogether<unknown>(sales, orders, [replace]);
+    const [sold, placed, replaced] = await Promise.all([Promise.allSettled(startedSales ?? []), Promise.allSettled(startedOrders ?? []), Promise.allSettled(startedReplace ?? [])]);
+
+    expect(failureCodes(placed)).toEqual([]);
+    expect(failureCodes(replaced).filter((code) => code !== "stale_sequence")).toEqual([]);
+    expect(failureCodes(sold).filter((code) => code !== "insufficient_shares")).toEqual([]);
+    const answers = successesOf(sold) as Sale[];
+    expect(answers.filter((answer) => !answer.replayed)).toHaveLength(holders.length);
+    expect(new Set(answers.map((answer) => answer.result.tradeId)).size).toBe(holders.length);
+
+    const accounts = await accountsIn(tenant);
+    expectNoNegatives(accounts);
+    for (const holder of holders) {
+      expect(await salesBy(tenant, holder), holder).toBe(1);
+      expect(heldIn(accounts, holder, market), holder).toBeUndefined();
+      // Bought at 0.40 and sold against offers at 0.60: everything comes back.
+      expect(balanceIn(accounts, holder), holder).toBe(creditsToMicro(100));
+    }
+    expect((await (await storeOf(tenant)).repositories.marketStates.find(market))?.tradeSequence).toBe(18);
+    expect(worthOf(accounts)).toBe(creditsToMicro(2000 + 12 * 100));
+    await expectReplayAgrees(tenant);
+    expect(await deadlockCount()).toBe(deadlocksAtStart);
+  });
+});
+
+describe("a resolution racing sales", () => {
+  it.each(["YES", "INVALID"] as const)("%s: a sale is paid for before the settlement or refused after it, and settles only what is left", async (outcome) => {
+    const tenant = await registerTenant(outcome === "YES" ? 11 : 12);
+    const market = marketNo(outcome === "YES" ? 510 : 520);
+    // Twelve holders buy 1200 shares between them; the 2000 credits of funding back 1500 a side.
+    await launchMarket(tenant, market, "creator-1", 2000, bookOf(400_000, 600_000, 1_500_000_000));
+    const holders = numbers(1, 12).map((n) => `${outcome.toLowerCase()}-holder-${String(n)}`);
+    for (const holder of holders) {
+      await giveCredits(tenant, holder, 100);
+      await cases.placeOrder.execute(buyOf(tenant, market, holder, "YES", 40));
+    }
+    const deadlocksAtStart = await deadlockCount();
+
+    const sales = holders.map((holder, index) => () => cases.sellShares.execute(sellOf(tenant, market, holder, "YES", index % 2 === 0 ? 100_000_000 : 33_333_333, `sale-${holder}`)));
+    const resolutions = numbers(1, 2).map(() => () => cases.recordMarketEvent.execute(resolutionOf(tenant, market, "creator-1", outcome)));
+    const [startedSales, startedResolutions] = launchTogether<unknown>(sales, resolutions);
+    const [sold, settled] = await Promise.all([Promise.allSettled(startedSales ?? []), Promise.allSettled(startedResolutions ?? [])]);
+
+    expect(failureCodes(settled)).toEqual([]);
+    expect(successesOf(settled).filter((result) => result === "settled")).toHaveLength(1);
+    expect(failureCodes(sold).filter((code) => code !== "market_not_open")).toEqual([]);
+
+    const accounts = await accountsIn(tenant);
+    expectNoNegatives(accounts);
+    expect(accounts.flatMap((account) => Object.keys(account.positions))).toEqual([]);
+    for (const [index, holder] of holders.entries()) {
+      const answer = sold[index];
+      const proceeds = answer?.status === "fulfilled" ? (answer.value as Sale).result.proceedsMicro : 0;
+      const shares = proceeds === 0 ? 0 : index % 2 === 0 ? 100_000_000 : 33_333_333;
+      // YES pays a credit for each share kept; INVALID gives back the 40 paid less what the sale brought.
+      const expected = outcome === "YES" ? creditsToMicro(60) + proceeds + (100_000_000 - shares) : creditsToMicro(100);
+      expect(balanceIn(accounts, holder), holder).toBe(expected);
+    }
+    expect(worthOf(accounts)).toBe(creditsToMicro(2000 + 12 * 100));
+    await expectReplayAgrees(tenant);
+    expect(await deadlockCount()).toBe(deadlocksAtStart);
   });
 });

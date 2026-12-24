@@ -8,9 +8,11 @@ import { FundMarket } from "../../src/usecases/fund-market.js";
 import { GetBotBook } from "../../src/usecases/get-bot-book.js";
 import { GetPortfolio } from "../../src/usecases/get-portfolio.js";
 import { GetQuote } from "../../src/usecases/get-quote.js";
+import { GetSaleQuote } from "../../src/usecases/get-sale-quote.js";
 import { GrantCredits } from "../../src/usecases/grant-credits.js";
 import { ListOpenMarkets } from "../../src/usecases/list-open-markets.js";
 import { PlaceOrder } from "../../src/usecases/place-order.js";
+import { SellShares } from "../../src/usecases/sell-shares.js";
 import type { Actor, Store, TenantRepositories } from "../../src/usecases/ports.js";
 import { ChangeTenantStatus } from "../../src/usecases/change-tenant-status.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
@@ -48,6 +50,8 @@ export async function createCore({ provision = true, autoProvision = false }: Co
     getQuote: new GetQuote(deps),
     getPortfolio: new GetPortfolio(deps),
     placeOrder: new PlaceOrder({ ...deps, rules }),
+    getSaleQuote: new GetSaleQuote(deps),
+    sellShares: new SellShares({ ...deps, rules }),
     provisionTenant: new ProvisionTenant(deps),
     changeTenantStatus: new ChangeTenantStatus(deps),
     recordMarketEvent: new RecordMarketEvent(deps),
@@ -201,6 +205,21 @@ export function order(core: Core, userId: string, options: OrderOptions, tenantI
   return core.useCases.placeOrder.execute({ actor: trader(userId, tenantId), idempotencyKey: key, marketId, side, amount, ...(maxAveragePriceMicro === undefined ? {} : { maxAveragePriceMicro }) });
 }
 
+export interface SaleOptions {
+  marketId?: string;
+  side?: Side;
+  sharesMicro: number;
+  /** The Idempotency-Key; a fresh one for every call unless given. */
+  key?: string;
+  minProceedsMicro?: number;
+}
+
+/** A trader's sale, by default of YES in the first market, with a key of its own. */
+export function sell(core: Core, userId: string, options: SaleOptions, tenantId = TENANT_A) {
+  const { marketId = MARKET_1, side = "YES", sharesMicro, key = `key-${core.ids.newId()}`, minProceedsMicro } = options;
+  return core.useCases.sellShares.execute({ actor: trader(userId, tenantId), idempotencyKey: key, marketId, side, sharesMicro, ...(minProceedsMicro === undefined ? {} : { minProceedsMicro }) });
+}
+
 // --- Events of payments ---
 
 /** DepositSucceeded of payments, with fresh event and deposit ids unless given. */
@@ -259,7 +278,7 @@ export function systemValue(core: Core, tenantId = TENANT_A): number {
   return cash + Object.values(yes).reduce((sum, shares) => sum + shares, 0);
 }
 
-/** The stored projections equal the replay of the ledger (DM-07). */
+/** The stored projections equal the replay of the ledger. */
 export async function expectReplayEqual(core: Core, tenantId = TENANT_A): Promise<void> {
   const { differences } = await core.useCases.replayLedger.execute({ tenantId, rebuild: false });
   expect(differences).toEqual([]);

@@ -121,7 +121,10 @@ export function decideSettlement(input: SettlementInput): SettlementDecision {
 // that has to be exactly what entered it: the creator's funding plus what the traders paid, less what they took out. Each
 // trader gets back that net payment, never below zero, and the creator the rest.
 //
-// A trader who turned pairs back into credits at a profit keeps it: the credits may be withdrawn already. When such
+// The net payment is what the buys cost less what the sales brought in, over the whole market: a trader who sold part is
+// refunded what it has not got back, whatever it still holds, and one who sold everything at a loss is refunded the loss.
+//
+// A trader who sold at a profit keeps it: the credits may be withdrawn already. When such
 // profits exceed the funding, the market holds less than the traders are owed. Every refund is then cut in proportion,
 // rounded down, and the creator gets only what the rounding leaves over (ADR-060), fewer microcredits than traders.
 
@@ -130,7 +133,7 @@ export interface MarketPayment {
   streamId: string;
   /** Paid for shares: the cost of every buy. */
   paidMicro: number;
-  /** Credits taken back out by redeeming pairs. */
+  /** Credits taken back out: the proceeds of sales and redeemed pairs. */
   returnedMicro: number;
 }
 

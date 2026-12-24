@@ -3,13 +3,13 @@ import type { LedgerMeta } from "../domain/ledger.js";
 import { natsSubject } from "../domain/events.js";
 import { isMarketId } from "../domain/ledger.js";
 import type { MarketState } from "../domain/market-state.js";
-import type { BuyPlan } from "../domain/order-book.js";
+import type { BuyPlan, SalePlan } from "../domain/order-book.js";
 import type { Side } from "../domain/units.js";
 import { isTenantId } from "../domain/tenant.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
 import { ConcurrentUpdate, Forbidden, LedgerConflict, NotFound, ValidationFailed } from "./errors.js";
 import type { Caller, IdGenerator, OutboxMessage, ServiceCaller, Store, TenantStore, TradingRole } from "./ports.js";
-import type { BotMarket, Quote } from "./use-cases.js";
+import type { BotMarket, Quote, SaleQuote } from "./use-cases.js";
 
 // --- Names: inbox consumers and idempotency scopes ---
 
@@ -36,7 +36,7 @@ export const FUNDING_SCOPE = "funding";
 /** Idempotency scope of the withdrawal debits; the key is the withdrawal id and is kept for good. */
 export const DEBIT_SCOPE = "debit";
 
-/** An order key belongs to its user, so two users may pick the same one. */
+/** An order key belongs to its user, so two users may pick the same one; sales share it. */
 export const ORDER_SCOPE_PREFIX = "order:";
 
 /** How long the key of an order is kept; funding and debit keys are business keys and stay for good. */
@@ -44,7 +44,7 @@ export const ORDER_KEY_RETENTION_MS = 7 * 24 * 3_600_000;
 
 export const orderScope = (userId: string): string => ORDER_SCOPE_PREFIX + userId;
 
-/** An order's Idempotency-Key: 8 to 128 visible ASCII characters, which a UUID fits. */
+/** The Idempotency-Key of an order or a sale: 8 to 128 visible ASCII characters, which a UUID fits. */
 const IDEMPOTENCY_KEY_FORM = /^[!-~]{8,128}$/;
 
 export function parseIdempotencyKey(header: string | undefined): string {
@@ -195,4 +195,9 @@ export async function storeOfMarket(store: Store, marketId: string): Promise<{ t
 export function quoteOf(marketId: string, side: Side, amount: number, plan: BuyPlan, tradeSequence: number, quotedAt: Date): Quote {
   const { sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills } = plan;
   return { marketId, side, amount, sharesMicro, costMicro, averagePriceMicro, worstPriceMicro, fills, tradeSequence, quotedAt };
+}
+
+export function saleQuoteOf(marketId: string, plan: SalePlan, tradeSequence: number, quotedAt: Date): SaleQuote {
+  const { side, sharesMicro, proceedsMicro, averagePriceMicro, costMicro, fills } = plan;
+  return { marketId, side, sharesMicro, proceedsMicro, averagePriceMicro, costMicro, fills, tradeSequence, quotedAt };
 }

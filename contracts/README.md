@@ -6,7 +6,7 @@ drift apart.
 
 | File | Describes |
 |---|---|
-| `openapi.yaml` | OpenAPI 3.1 for the public port, served through the gateway under `/v1/trading`: quotes, orders (with `Idempotency-Key`), the portfolio and the health probes. |
+| `openapi.yaml` | OpenAPI 3.1 for the public port, served through the gateway under `/v1/trading`: quotes, orders and sales (both with `Idempotency-Key`), a quote for either, the portfolio and the health probes. |
 | `internal.openapi.yaml` | OpenAPI 3.1 for the internal port (8081), which the gateway does not route: market funding for markets, debits for payments, and the book and offers endpoints for the market maker. |
 | `trading-debit.proto` | Protocol Buffers 3, the gRPC service `chance.trading.v1.Debits` on port 8082 (not routed by the gateway): the debit of a withdrawal for payments, the same operation as `POST /v1/internal/debits`. |
 | `health.proto` | The standard gRPC health service `grpc.health.v1.Health`, unchanged from the gRPC project, served on the same port. |

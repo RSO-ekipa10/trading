@@ -1,11 +1,11 @@
 openapi: 3.1.0
 info:
   title: Chance trading public API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     The public HTTP interface of the trading service. A caller can ask for a quote, place a buy order against the
-    market maker's resting offers, and read the portfolio (balance, positions, recent trades, payouts). Tenant admins
-    also see the markets they funded.
+    market maker's resting offers, sell shares back while the market is open, and read the portfolio (balance,
+    positions, recent trades, payouts). Tenant admins also see the markets they funded.
 
     Authentication and tenancy
     - All endpoints except the health probes need a bearer JWT from the identity provider. A missing or invalid token
@@ -15,25 +15,25 @@ info:
     - The role is the single group listed under `organization.<alias>.groups` in the token: `/trader` or
       `/tenant-admin`. Anything else gets `403`: no tenant, no group, both groups, an unknown group, a realm role named
       `trader` or `tenant-admin`, or the realm role `platform-admin` (which sees no tenant data at all).
-    - Only traders may place orders. Tenant admins settle markets, so their orders get `403`.
+    - Only traders may place orders and sell. Tenant admins settle markets, so their orders and sales get `403`.
 
     Suspended organizations
-    - The platform admin can suspend an organization. Until it is reactivated, `POST /v1/trading/orders` answers `403`
-      with the code `tenant_suspended`. Quotes and the portfolio work as before, and so do deposits and withdrawals, so
-      members can still see and withdraw their credits.
+    - The platform admin can suspend an organization. Until it is reactivated, `POST /v1/trading/orders` and
+      `POST /v1/trading/sales` answer `403` with the code `tenant_suspended`. Quotes and the portfolio work as before,
+      and so do deposits and withdrawals, so members can still see and withdraw their credits.
 
     Units
     - `amount` is a whole number of credits (1 credit = 1 EUR cent, the unit payments uses).
     - Every other quantity is an exact integer in micro-units. Fields ending in `Micro` hold microcredits
       (1 credit = 1 000 000) or microshares (1 share = 1 000 000, a winning share pays 1 credit). Prices are
       microcredits per share, so `550000` means 0.55.
-    - A buy spends exactly its `amount`, filling the cheapest offers first. Rounding favours the market's bot account
-      and stays below one micro-unit per fill.
+    - A buy spends exactly its `amount` and a sale gives up exactly its `sharesMicro`, filling the cheapest offers
+      first. Rounding favours the market's bot account and stays below one micro-unit per fill.
 
     Errors and headers
     - Errors are RFC 9457 `application/problem+json` with a stable `code`. The problem `type` is
       `urn:chance:problem:<code with dashes>`. Some problems add members such as `maxAmount` or `quote`.
-    - Any authenticated endpoint can answer `503` with `Retry-After`. Orders have two more reasons for it:
+    - Any authenticated endpoint can answer `503` with `Retry-After`. Orders and sales have two more reasons for it:
       `orders_paused` and `concurrent_update`.
     - Every API response has `Cache-Control: private, no-store` and `X-Correlation-Id`.
 
@@ -44,7 +44,7 @@ servers:
     description: Local run of the public port. The internal API listens on a separate port.
 tags:
   - name: Trading
-    description: Quotes, orders and the portfolio of the caller.
+    description: Quotes, orders, sales and the portfolio of the caller.
   - name: Health
     description: Kubernetes probes.
 security:
@@ -162,6 +162,122 @@ paths:
           $ref: '#/components/responses/TradeConflict'
         '422':
           description: The Idempotency-Key belongs to an earlier order with a different body (code `idempotency_key_reused`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/trading/sale-quote:
+    get:
+      tags:
+        - Trading
+      operationId: getSaleQuote
+      summary: Price a sale of `sharesMicro` of `side` without placing it
+      description: |
+        Selling S shares of one side buys S shares of the other side from the market maker's offers, cheapest first,
+        and redeems the S pairs for 1 credit each, since a YES and a NO share together always pay that. The proceeds
+        are S less what the other side's shares cost. Nothing is changed, and the caller's position is not looked at.
+        Open to traders and tenant admins. The next trade moves the book, so a sale that must not return less sets
+        `minProceedsMicro`.
+      parameters:
+        - name: marketId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/Side'
+        - name: sharesMicro
+          in: query
+          required: true
+          description: Microshares of `side` to sell
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+      responses:
+        '200':
+          description: The computed quote
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SaleQuote'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SaleConflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/trading/sales:
+    post:
+      tags:
+        - Trading
+      operationId: sellShares
+      summary: Sell `sharesMicro` of `side` while the market is open (traders only)
+      description: |
+        Buys as many shares of the other side from the offers as are sold, fill or kill, and redeems the pairs, in one
+        transaction: the position loses `sharesMicro` of `side` and the balance gains `proceedsMicro`, which is
+        `sharesMicro` less `costMicro`. The caller must hold at least that many shares, the market must be open and not
+        past its close time, and a sale that would return nothing is refused.
+
+        The `Idempotency-Key` header works as for an order, and orders and sales share the caller's keys: a repeat with
+        the same body gets `200`, another body, an order's too, gets `422`. Refused sales are not remembered.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaleRequest'
+      responses:
+        '201':
+          description: The shares were sold
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sale'
+        '200':
+          description: The key was already used with this body. The earlier result is returned and nothing was sold again.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sale'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: |
+            The token does not allow sales (code `forbidden`), or the caller's organization is suspended (code
+            `tenant_suspended`). Nothing is sold and the `Idempotency-Key` is not remembered. A key that completed
+            before still answers `200` with its stored result.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SaleConflict'
+        '422':
+          description: The Idempotency-Key belongs to an earlier request with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
@@ -300,8 +416,8 @@ components:
       in: header
       required: true
       description: |
-        Picked by the client for each order, 8 to 128 printable ASCII characters. A UUID works well. A key identifies
-        one request from one caller.
+        Picked by the client for each order or sale, 8 to 128 printable ASCII characters. A UUID works well. A key
+        identifies one request from one caller; orders and sales share the caller's keys.
       schema:
         type: string
         pattern: '^[\x21-\x7e]{8,128}$'
@@ -327,7 +443,7 @@ components:
     Forbidden:
       description: |
         Code `forbidden`. The token does not carry a permitted role, belongs to a platform admin, or names no tenant. On
-        the order endpoint a tenant admin is refused as well.
+        the order and sale endpoints a tenant admin is refused as well.
       content:
         application/problem+json:
           schema:
@@ -353,13 +469,27 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    SaleConflict:
+      description: |
+        The sale cannot be made at the moment and nothing was changed. The `code` gives the reason:
+        - `market_not_open`: as for a buy.
+        - `insufficient_liquidity`: the resting offers cannot take the shares. `maxSharesMicro` is the most shares of
+          the other side they hold.
+        - `insufficient_shares` (the sale only): the position holds fewer shares of `side` than `sharesMicro`.
+          `heldMicro` is what it holds.
+        - `proceeds_below_minimum` (the sale only): the proceeds would be below `minProceedsMicro`, or nothing at all.
+          `proceedsMicro`, `minProceedsMicro` and `quote`, a current quote for the same shares, say by how much.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/SaleProblem'
     ServiceUnavailable:
       description: |
         Repeat the request once the `Retry-After` time has passed. The `code` gives the reason:
         - `identity_provider_unavailable`: the signing keys could not be loaded, so the token was not checked.
         - `tenant_not_ready`: this service has not finished setting up the caller's tenant.
-        - `orders_paused` (orders only): the runtime setting `ORDERS_ENABLED` has switched new orders off.
-        - `concurrent_update` (orders only): the accounts kept changing while the order was being decided.
+        - `orders_paused` (orders and sales): the runtime setting `ORDERS_ENABLED` has switched new orders and sales off.
+        - `concurrent_update` (orders and sales): the accounts kept changing while the request was being decided.
       headers:
         Retry-After:
           description: How many seconds to wait before repeating the request
@@ -553,6 +683,124 @@ components:
           $ref: '#/components/schemas/Microcredits'
         position:
           $ref: '#/components/schemas/Position'
+    SaleQuote:
+      type: object
+      required:
+        - marketId
+        - side
+        - sharesMicro
+        - proceedsMicro
+        - averagePriceMicro
+        - costMicro
+        - fills
+        - tradeSequence
+        - quotedAt
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        side:
+          $ref: '#/components/schemas/Side'
+        sharesMicro:
+          $ref: '#/components/schemas/Microshares'
+        proceedsMicro:
+          $ref: '#/components/schemas/Microcredits'
+        averagePriceMicro:
+          type: integer
+          minimum: 0
+          maximum: 999999
+          description: Received per share sold, rounded down (floor(proceeds x 10^6 / shares)).
+        costMicro:
+          $ref: '#/components/schemas/Microcredits'
+        fills:
+          type: array
+          description: The levels of the other side bought, cheapest first.
+          items:
+            $ref: '#/components/schemas/Fill'
+        tradeSequence:
+          type: integer
+          minimum: 0
+          description: The market's trade sequence at the time the quote was computed.
+        quotedAt:
+          type: string
+          format: date-time
+    SaleRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - side
+        - sharesMicro
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        side:
+          $ref: '#/components/schemas/Side'
+        sharesMicro:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          description: Microshares of `side` to sell; the position must hold at least this many.
+        minProceedsMicro:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          description: Price protection. The shares are sold only if the proceeds are at least this many microcredits.
+    Sale:
+      type: object
+      required:
+        - tradeId
+        - marketId
+        - side
+        - sharesMicro
+        - proceedsMicro
+        - averagePriceMicro
+        - costMicro
+        - fills
+        - tradeSequence
+        - executedAt
+        - balanceMicro
+        - position
+      properties:
+        tradeId:
+          type: string
+          format: uuid
+        marketId:
+          type: string
+          format: uuid
+        side:
+          $ref: '#/components/schemas/Side'
+        sharesMicro:
+          $ref: '#/components/schemas/Microshares'
+        proceedsMicro:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          description: Added to the balance, `sharesMicro` less `costMicro`.
+        averagePriceMicro:
+          type: integer
+          minimum: 1
+          maximum: 999999
+          description: Received per share sold, rounded down (floor(proceeds x 10^6 / shares)).
+        costMicro:
+          $ref: '#/components/schemas/Microcredits'
+        fills:
+          type: array
+          description: The levels of the other side bought, cheapest first.
+          items:
+            $ref: '#/components/schemas/Fill'
+        tradeSequence:
+          type: integer
+          minimum: 1
+          description: The market's trade sequence once this trade is counted.
+        executedAt:
+          type: string
+          format: date-time
+        balanceMicro:
+          $ref: '#/components/schemas/Microcredits'
+        position:
+          $ref: '#/components/schemas/Position'
     PortfolioPosition:
       allOf:
         - $ref: '#/components/schemas/Position'
@@ -580,9 +828,11 @@ components:
       required:
         - tradeId
         - marketId
+        - kind
         - side
         - sharesMicro
         - costMicro
+        - proceedsMicro
         - averagePriceMicro
         - tradeSequence
         - executedAt
@@ -592,16 +842,29 @@ components:
         marketId:
           type: string
           format: uuid
+        kind:
+          type: string
+          enum:
+            - buy
+            - sale
+          description: Whether the shares of `side` were bought or sold.
         side:
           $ref: '#/components/schemas/Side'
         sharesMicro:
           $ref: '#/components/schemas/Microshares'
         costMicro:
           $ref: '#/components/schemas/Microcredits'
+          description: What the shares bought cost; for a sale, those of the other side.
+        proceedsMicro:
+          description: What a sale added to the balance; null for a buy.
+          oneOf:
+            - $ref: '#/components/schemas/Microcredits'
+            - type: 'null'
         averagePriceMicro:
           type: integer
           minimum: 1
-          description: Cost per share in microcredits, rounded up (ceil(cost x 10^6 / shares)).
+          description: |
+            Per share in microcredits. For a buy what was paid, rounded up; for a sale what was received, rounded down.
         tradeSequence:
           type: integer
           minimum: 1
@@ -628,8 +891,8 @@ components:
             - returned
           description: |
             `winnings` is the pay-out for winning shares. `refund` is what the caller paid into a market resolved
-            `INVALID`, less what it had taken out, and a part of that when the market held less than all traders were
-            owed. `returned` is what the bot account of a market the caller funded still held at settlement.
+            `INVALID`, less what it had taken out (the proceeds of its sales), and a part of that when the market held less
+            than all traders were owed. `returned` is what the bot account of a market the caller funded still held at settlement.
         amountMicro:
           $ref: '#/components/schemas/Microcredits'
         outcome:
@@ -710,8 +973,42 @@ components:
                 $ref: '#/components/schemas/FundedMarket'
             - type: 'null'
     Problem:
-      type: object
       description: RFC 9457 problem details. Extension members depend on the `code`.
+      allOf:
+        - $ref: '#/components/schemas/ProblemBase'
+        - type: object
+          properties:
+            quote:
+              description: A current quote, sent with `price_limit_exceeded`.
+              $ref: '#/components/schemas/Quote'
+    SaleProblem:
+      description: A problem of a sale or a sale quote, with the members their codes add.
+      allOf:
+        - $ref: '#/components/schemas/ProblemBase'
+        - type: object
+          properties:
+            maxSharesMicro:
+              type: integer
+              minimum: 0
+              description: Sent with `insufficient_liquidity`.
+            heldMicro:
+              type: integer
+              minimum: 0
+              description: Sent with `insufficient_shares`.
+            proceedsMicro:
+              type: integer
+              minimum: 0
+              description: Sent with `proceeds_below_minimum`, what the sale would return now.
+            minProceedsMicro:
+              type: integer
+              minimum: 1
+              description: Sent with `proceeds_below_minimum`, the minimum in force (1 when the request named none).
+            quote:
+              description: A current sale quote, sent with `proceeds_below_minimum`.
+              $ref: '#/components/schemas/SaleQuote'
+    ProblemBase:
+      type: object
+      description: The members every problem may carry, whatever was asked.
       required:
         - type
         - title
@@ -756,9 +1053,6 @@ components:
         withdrawableCredits:
           type: integer
           minimum: 0
-        quote:
-          description: A current quote, sent with `price_limit_exceeded`.
-          $ref: '#/components/schemas/Quote'
         marketStatus:
           description: Sent with `market_not_open`. Named apart from `status`, which is the HTTP status.
           $ref: '#/components/schemas/MarketStatus'

@@ -1,10 +1,10 @@
 import { parseMarketId } from "../domain/ledger.js";
-import { assertTradable } from "../domain/market-state.js";
 import { quoteBuy } from "../domain/order-book.js";
 import { parseCreditAmount, parseSide } from "../domain/units.js";
-import { NotFound, TenantNotReady, guardDomain } from "./errors.js";
+import { guardDomain } from "./errors.js";
 import type { UseCaseDeps } from "./ports.js";
 import { quoteOf } from "./support.js";
+import { readQuoteBook } from "./trading.js";
 import type { GetQuoteUseCase, Quote, QuoteInput } from "./use-cases.js";
 
 /**
@@ -19,17 +19,7 @@ export class GetQuote implements GetQuoteUseCase {
     const marketId = guardDomain(() => parseMarketId(rawId));
     const side = guardDomain(() => parseSide(rawSide));
     const amount = guardDomain(() => parseCreditAmount(rawAmount));
-    const tenant = await this.deps.store.forTenant(actor.tenantId);
-    if (tenant === null) throw new TenantNotReady();
-
-    const { marketStates, botOrders } = tenant.repositories;
-    const market = await marketStates.find(marketId);
-    if (market === null) throw new NotFound();
-    const now = this.deps.clock.now();
-    guardDomain(() => assertTradable(market, now));
-
-    // Sequence first, book second: a trade in between leaves the quote older than its number, never newer.
-    const { offers } = await botOrders.get(marketId);
+    const { market, offers, now } = await readQuoteBook(this.deps, actor.tenantId, marketId);
     const plan = guardDomain(() => quoteBuy(offers, side, amount));
     return quoteOf(marketId, side, amount, plan, market.tradeSequence, now);
   }

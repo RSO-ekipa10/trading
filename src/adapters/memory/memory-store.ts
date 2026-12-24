@@ -258,11 +258,11 @@ class MemoryLedger implements LedgerRepository {
     return this.access.run(() => {
       const payments = new Map<string, MarketPayment>();
       for (const row of this.rows) {
-        if ((row.type !== "SharesBought" && row.type !== "PairsRedeemed") || row.data.marketId !== marketId) continue;
+        if ((row.type !== "SharesBought" && row.type !== "SharesSold" && row.type !== "PairsRedeemed") || row.data.marketId !== marketId) continue;
         if (parseStreamId(row.streamId)?.kind !== "user") continue;
         const payment = payments.get(row.streamId) ?? { streamId: row.streamId, paidMicro: 0, returnedMicro: 0 };
         if (row.type === "SharesBought") payment.paidMicro = addMicro(payment.paidMicro, row.data.costMicro);
-        else payment.returnedMicro = addMicro(payment.returnedMicro, row.data.pairsMicro);
+        else payment.returnedMicro = addMicro(payment.returnedMicro, row.type === "SharesSold" ? row.data.proceedsMicro : row.data.pairsMicro);
         payments.set(row.streamId, payment);
       }
       return [...payments.values()].sort((a, b) => byText(a.streamId, b.streamId));

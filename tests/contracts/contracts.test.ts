@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { natsSubject } from "../../src/domain/events.js";
 import type { EventName } from "../../src/domain/events.js";
 import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE, readTenantEvent } from "../../src/domain/tenant.js";
-import { DEFAULT_OFFERS, grant, marketClosed, marketResolved, openMarket, order, withdrawalFailed } from "../usecases/core.js";
+import { CREDIT, DEFAULT_OFFERS, grant, marketClosed, marketResolved, openMarket, order, sell, withdrawalFailed } from "../usecases/core.js";
 import { asyncapi, internalOpenapi, marketsFundingContract, openapi, paymentsAsyncapi, paymentsDebitContract, tenantsAsyncapi } from "../support/contracts.js";
 import { documentedStatuses, eventErrors, eventErrorsIn, requestErrorsIn, responseErrorsIn, schemaErrorsIn } from "../support/contracts.js";
 import { CREATOR, MARKET_1, MARKET_2, TENANT_A, TRADER } from "../support/fakes.js";
@@ -38,7 +38,7 @@ const resolveResponse = (doc: Doc, response: Doc): Doc => (response["$ref"] ? do
 
 // The two OpenAPI files of the service follow the same rules, so the checks are written once.
 describe.each([
-  { name: "contracts/openapi.yaml (public)", doc: openapi, unsecured: ["/health/live", "/health/ready", "/health/startup"], operations: 6, secured: 3 },
+  { name: "contracts/openapi.yaml (public)", doc: openapi, unsecured: ["/health/live", "/health/ready", "/health/startup"], operations: 8, secured: 5 },
   { name: "contracts/internal.openapi.yaml (internal)", doc: internalOpenapi, unsecured: [] as string[], operations: 5, secured: 5 },
 ])("$name", ({ doc, unsecured, operations, secured }) => {
   it("is OpenAPI 3.1 with a bearer scheme, unique operation ids and references that resolve", () => {
@@ -155,6 +155,12 @@ const post = (x: Harness, key: string | null, body: unknown, user: TokenOptions 
 /** A GET of the public port as a trader, or as nobody with `null`. */
 const get = (x: Harness, url: string, user: TokenOptions | null = asTrader()) => call(x, "GET", url, user === null ? {} : { user });
 
+const saleQuoteOf = (sharesMicro: number, marketId = MARKET_1) => `/v1/trading/sale-quote?marketId=${marketId}&side=YES&sharesMicro=${sharesMicro}`;
+const sale = (patch: Record<string, unknown> = {}) => ({ marketId: MARKET_1, side: "YES", sharesMicro: CREDIT, ...patch });
+const sellPost = (x: Harness, key: string | null, body: unknown, user: TokenOptions = asTrader()) =>
+  call(x, "POST", "/v1/trading/sales", { user, body, ...(key === null ? {} : { headers: withKey(key) }) });
+const REPEATED_SALE_KEY = "key-for-the-repeated-sale";
+
 type Scenario = [route: string, status: number, provoke: (x: Harness) => Promise<Answer>];
 
 const publicScenarios: Scenario[] = [
@@ -181,6 +187,30 @@ const publicScenarios: Scenario[] = [
   ["POST /v1/trading/orders", 409, (x) => post(x, newKey(x.core), buy({ amount: 131 }))],
   ["POST /v1/trading/orders", 422, (x) => post(x, REPEATED_KEY, buy({ amount: 8 }))],
   ["POST /v1/trading/orders", 503, (x) => withOrdersPaused(x, () => post(x, newKey(x.core), buy()))],
+  ["GET /v1/trading/sale-quote", 200, (x) => get(x, saleQuoteOf(CREDIT))],
+  ["GET /v1/trading/sale-quote", 400, (x) => get(x, saleQuoteOf(0))],
+  ["GET /v1/trading/sale-quote", 401, (x) => get(x, saleQuoteOf(CREDIT), null)],
+  ["GET /v1/trading/sale-quote", 403, (x) => get(x, saleQuoteOf(CREDIT), asPlatformAdmin())],
+  ["GET /v1/trading/sale-quote", 404, (x) => get(x, saleQuoteOf(CREDIT, UNKNOWN_MARKET))],
+  ["GET /v1/trading/sale-quote", 409, (x) => get(x, saleQuoteOf(100_000 * CREDIT))],
+  ["GET /v1/trading/sale-quote", 503, (x) => withoutKeys(x, () => get(x, saleQuoteOf(CREDIT)))],
+  // The orders above left the trader the shares that are sold here.
+  ["POST /v1/trading/sales", 201, (x) => sellPost(x, newKey(x.core), sale())],
+  [
+    "POST /v1/trading/sales",
+    200,
+    async (x) => {
+      await sellPost(x, REPEATED_SALE_KEY, sale());
+      return sellPost(x, REPEATED_SALE_KEY, sale());
+    },
+  ],
+  ["POST /v1/trading/sales", 400, (x) => sellPost(x, null, sale())],
+  ["POST /v1/trading/sales", 401, (x) => call(x, "POST", "/v1/trading/sales", { headers: withKey(newKey(x.core)), body: sale() })],
+  ["POST /v1/trading/sales", 403, (x) => sellPost(x, newKey(x.core), sale(), asTenantAdmin())],
+  ["POST /v1/trading/sales", 404, (x) => sellPost(x, newKey(x.core), sale({ marketId: UNKNOWN_MARKET }))],
+  ["POST /v1/trading/sales", 409, (x) => sellPost(x, newKey(x.core), sale({ side: "NO", sharesMicro: 10_000 * CREDIT }))],
+  ["POST /v1/trading/sales", 422, (x) => sellPost(x, REPEATED_SALE_KEY, sale({ sharesMicro: 2 * CREDIT }))],
+  ["POST /v1/trading/sales", 503, (x) => withOrdersPaused(x, () => sellPost(x, newKey(x.core), sale()))],
   ["GET /v1/trading/portfolio", 200, (x) => get(x, "/v1/trading/portfolio")],
   ["GET /v1/trading/portfolio", 400, (x) => get(x, "/v1/trading/portfolio?limit=0")],
   ["GET /v1/trading/portfolio", 401, (x) => get(x, "/v1/trading/portfolio", null)],
@@ -380,6 +410,8 @@ describe("the request bodies of the contracts", () => {
     const sendBook = (body: unknown) => internal(own, "PUT", ordersUrl(MARKET_1), "market-maker", { body });
     const sendOrder = (body: unknown) => post(own, newKey(own.core), body);
 
+    const sendSale = (body: unknown) => sellPost(own, newKey(own.core), body);
+
     const cases: Array<[string, Doc, string, string, unknown, (body: unknown) => Promise<Answer>]> = [
       ["funding", internalOpenapi, FUNDING, "post", known, sendFunding],
       ["funding of nothing", internalOpenapi, FUNDING, "post", { ...known, amount: 0 }, sendFunding],
@@ -391,6 +423,11 @@ describe("the request bodies of the contracts", () => {
       ["order with a price limit", openapi, "/v1/trading/orders", "post", buy({ maxAveragePriceMicro: 500_000 }), sendOrder],
       ["order with a price limit of zero", openapi, "/v1/trading/orders", "post", buy({ maxAveragePriceMicro: 0 }), sendOrder],
       ["order of a side that does not exist", openapi, "/v1/trading/orders", "post", buy({ side: "MAYBE" }), sendOrder],
+      ["sale with a minimum", openapi, "/v1/trading/sales", "post", sale({ minProceedsMicro: 1 }), sendSale],
+      ["sale with a minimum of zero", openapi, "/v1/trading/sales", "post", sale({ minProceedsMicro: 0 }), sendSale],
+      ["sale of no shares", openapi, "/v1/trading/sales", "post", sale({ sharesMicro: 0 }), sendSale],
+      ["sale of a part of a microshare", openapi, "/v1/trading/sales", "post", sale({ sharesMicro: 1.5 }), sendSale],
+      ["sale with a field of its own", openapi, "/v1/trading/sales", "post", sale({ amount: 1 }), sendSale],
     ];
     for (const [name, doc, path, method, body, send] of cases) {
       const acceptedByContract = requestErrorsIn(doc, path, method, body).length === 0;
@@ -418,6 +455,7 @@ describe("contracts/asyncapi.yaml", () => {
     await grant(own.core, TRADER, 500);
     await order(own.core, TRADER, { amount: 10 });
     await order(own.core, TRADER, { amount: 10, side: "NO" });
+    await sell(own.core, TRADER, { sharesMicro: CREDIT });
     expect((await debit(own, WITHDRAWAL_1, 20)).status).toBe(200);
     await own.core.useCases.recordPaymentEvent.execute(withdrawalFailed(own.core, WITHDRAWAL_1, TRADER, 20));
     await own.core.useCases.recordMarketEvent.execute(marketResolved(own.core, "YES"));
@@ -478,7 +516,7 @@ describe("contracts/asyncapi.yaml", () => {
 
     expect(yes?.["yesPriceMicro"]).toBe(yes?.["lastPriceMicro"]);
     expect(no?.["yesPriceMicro"]).toBe(1_000_000 - Number(no?.["lastPriceMicro"]));
-    expect(data.map((trade) => trade["tradeSequence"])).toEqual([1, 2]);
+    expect(data.map((trade) => [trade["tradeSequence"], trade["kind"], trade["side"]])).toEqual([[1, "buy", "YES"], [2, "buy", "NO"], [3, "sale", "NO"]]);
     await own.close();
   });
 
@@ -494,7 +532,7 @@ describe("contracts/asyncapi.yaml", () => {
       ["the type of another event", { ...good, type: "si.chance.trading.MarketFunded.v1" }],
       ["the source of another service", { ...good, source: "/chance/markets" }],
       ["an id that is no UUID", { ...good, id: "not-a-uuid" }],
-      // Personal data must not slip into an event (DM-14).
+      // Personal data must not slip into an event.
       ["a field the contract does not know", { ...good, data: { ...good["data"], email: "someone@example.test" } }],
       ["a YES price that is no price", { ...good, data: { ...good["data"], yesPriceMicro: 5 } }],
     ];

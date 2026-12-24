@@ -3,8 +3,9 @@
 The trading service of **Chance**: it keeps the credits, positions and trades of each tenant (an organization). So far
 the service reads its configuration, writes JSON logs, answers the three health probes, shuts down gracefully, keeps
 tenants, credits and the ledger in PostgreSQL (one schema per tenant), lets traders quote and buy shares from the market
-maker's offers, and shows each user their portfolio. Payments takes a withdrawal's credits over REST or gRPC. Every
-change that other services care about leaves through a transactional outbox to the NATS stream `TRADING`.
+maker's offers and sell them back while the market is open, and shows each user their portfolio. Payments takes a
+withdrawal's credits over REST or gRPC. Every change that other services care about leaves through a transactional outbox
+to the NATS stream `TRADING`.
 
 ## Configuration
 
@@ -33,7 +34,7 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
 | `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
-| `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders; quotes and the internal API keep working |
+| `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders and sales; quotes and the internal API keep working |
 | `RUNTIME_CONFIG_FILE` | none | Path of the watched runtime file (the chart sets `/etc/trading/runtime/runtime.env`); without it no file is watched |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | How often that file is read again (1000 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | Drain time after SIGTERM (0 to 15000), see "Shutdown" |
@@ -94,11 +95,18 @@ token; the contract is [`contracts/openapi.yaml`](contracts/openapi.yaml).
 |---|---|---|
 | `GET /v1/trading/quote?marketId=&side=&amount=` | trader, tenant admin | What `amount` credits would buy now: shares, cost, average and worst price, the fills and the `tradeSequence` the quote was made on. `409 market_not_open`, `409 insufficient_liquidity` with the largest whole `maxAmount` the offers can take |
 | `POST /v1/trading/orders` | trader | Buys `side` (`YES` or `NO`) of `marketId` for exactly `amount` credits from the cheapest offers, all or nothing. `Idempotency-Key` is required (8 to 128 visible ASCII characters). `201` bought, `200` a repeat of a key that completed before |
-| `GET /v1/trading/portfolio?limit=` | trader, tenant admin | The caller's `balanceMicro`, the `withdrawableCredits` a withdrawal could take now, the `positions` with the market's question, status and close time, the `recentTrades` and `payouts` (newest first, at most `limit` each, 1 to 100, default 20) and, for a tenant admin, the `fundedMarkets` with what each returned at settlement (`null` for a trader). A user without an account sees zeros |
+| `GET /v1/trading/sale-quote?marketId=&side=&sharesMicro=` | trader, tenant admin | What a sale of `sharesMicro` microshares of `side` would return now: the `proceedsMicro`, the price per share and the cost and fills of the other side. `409 market_not_open`, `409 insufficient_liquidity` with the most shares `maxSharesMicro` |
+| `POST /v1/trading/sales` | trader | Sells `sharesMicro` microshares of `side` held in `marketId`, all or nothing. `Idempotency-Key` as for an order, from the same keys of the caller. `201` sold, `200` a repeat |
+| `GET /v1/trading/portfolio?limit=` | trader, tenant admin | The caller's `balanceMicro`, the `withdrawableCredits` a withdrawal could take now, the `positions` with the market's question, status and close time, the `recentTrades` (buys and sales, told apart by `kind`) and `payouts` (newest first, at most `limit` each, 1 to 100, default 20) and, for a tenant admin, the `fundedMarkets` with what each returned at settlement (`null` for a trader). A user without an account sees zeros |
 
 The body of an order is `{marketId, side, amount, maxAveragePriceMicro?}`, and unknown fields are `400`. With
 `maxAveragePriceMicro` the order is refused with `409 price_limit_exceeded`, carrying a fresh `quote`, when its average
 price would be higher.
+
+The body of a sale is `{marketId, side, sharesMicro, minProceedsMicro?}`. Selling S shares of one side buys S shares of
+the other side from the bot's offers and redeems the S pairs for 1 credit each, so the proceeds are S less what those
+shares cost. With `minProceedsMicro` the sale is refused with `409 proceeds_below_minimum`, carrying a fresh `quote`,
+when it would return less; a sale that would return nothing is always refused.
 
 The user token follows token contract v2, where a user may belong to several organizations (the tenants):
 
@@ -110,34 +118,36 @@ The user token follows token contract v2, where a user may belong to several org
 - **Platform admin.** `platform-admin` stays a realm role (`AUTH_ROLES_CLAIM`). It is `403` on every trading endpoint,
   also when the token names an organization.
 
-A tenant admin may ask for quotes but never orders (`403`). The tenant always comes from the token, never from the
-request.
+A tenant admin may ask for quotes but never orders or sells (`403`). The tenant always comes from the token, never
+from the request.
 
 - `401`: the token is missing or wrong (expired, bad signature, wrong issuer or audience, unknown key).
 - `409` on an order: `market_not_open` (not open, not funded or past its close time), `insufficient_credits`,
-  `insufficient_liquidity`, `price_limit_exceeded`. A refused order is not stored under its key, so the key can be used
-  again once the cause is gone.
-- `403 tenant_suspended` on an order: the organization is suspended (see "Suspended organizations").
+  `insufficient_liquidity`, `price_limit_exceeded`. On a sale: `market_not_open`, `insufficient_shares` (with
+  `heldMicro`), `insufficient_liquidity`, `proceeds_below_minimum`. A refused request is not stored under its key,
+  so the key can be used again once the cause is gone.
+- `403 tenant_suspended` on an order or a sale: the organization is suspended (see "Suspended organizations").
 - `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
 - `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
   (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
-  changing under the order (`concurrent_update`) or orders are paused (`orders_paused`, runtime key `ORDERS_ENABLED`).
-- An amount above `ORDER_AMOUNT_MAX` is `400`. A retry of an order that already went through answers `200` with the
-  stored result, even after the maximum was lowered, orders were paused or the organization was suspended.
+  changing under the request (`concurrent_update`) or trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`).
+- An amount above `ORDER_AMOUNT_MAX` is `400`; the setting does not limit sales. A retry of an order or a sale that
+  already went through answers `200` with the stored result, even after the maximum was lowered, trading was paused or
+  the organization was suspended.
 
 ## Suspended organizations
 
 The platform admin can suspend an organization. The tenants service then publishes `TenantSuspended`, and
 `TenantReactivated` when it works again; trading keeps each tenant's status from them (see "Consumed events").
 
-While a tenant is suspended, `POST /v1/trading/orders` answers `403` with the code `tenant_suspended`
-(`urn:chance:problem:tenant-suspended`) and nothing is bought. The refused order stores no key, so the same order can be
-sent again after the reactivation. A key that completed before still answers `200` with its stored result: nothing is
-bought a second time.
+While a tenant is suspended, `POST /v1/trading/orders` and `POST /v1/trading/sales` answer `403` with the code
+`tenant_suspended` (`urn:chance:problem:tenant-suspended`) and nothing is traded. The refused request stores no key, so
+it can be sent again after the reactivation. A key that completed before still answers `200` with its stored result:
+nothing is traded a second time.
 
 Everything else keeps working, so members can still see their credits and withdraw them: quotes and the portfolio,
 deposits, the debit and the refund of a withdrawal, settlement of a resolved market, funding a market, and the market
-maker's routes on the internal port. The status is read when an order arrives, so a suspension holds from the next
+maker's routes on the internal port. The status is read when a request arrives, so a suspension holds from the next
 request on and a reactivation lifts it the same way.
 
 ## Internal API
@@ -218,10 +228,10 @@ and positions are a projection of those events that can be rebuilt from them.
   bot; its owner is the market's creator. A stream's events have the versions 1, 2, 3 and so on, and an append names the
   version it expects the stream to be at.
 - **Event types.** On user streams: `CreditsGranted` (test credits), `DepositCredited`, `WithdrawalDebited`,
-  `WithdrawalRefunded`, `MarketFundingPaid`, `SharesBought`, `PositionSettled`, `PositionRefunded`, `HoldingsReturned`,
-  `PairsRedeemed`. On bot streams: `BotFunded`, `BotSharesSold`, `BotSettled`, `BotVoided`, `BotHoldingsReturned`,
-  `PairsRedeemed`. These types stay
-  inside the service; the events other services read are separate ones.
+  `WithdrawalRefunded`, `MarketFundingPaid`, `SharesBought`, `SharesSold`, `PositionSettled`, `PositionRefunded`,
+  `HoldingsReturned`, `PairsRedeemed`. On bot streams: `BotFunded`, `BotSharesSold`, `BotSettled`, `BotVoided`,
+  `BotHoldingsReturned`, `PairsRedeemed`. These types stay inside the service; the events other services read are
+  separate ones.
 - **Append-only.** The ledger table refuses `UPDATE`, `DELETE` and `TRUNCATE` with a trigger, whichever statement or tool
   sends it. The trigger is a guard against mistakes and against the service's own code paths: the one database
   role owns the table and could drop the trigger, so someone who holds the credentials is not stopped (ADR-056). A
@@ -235,6 +245,9 @@ and positions are a projection of those events that can be rebuilt from them.
   `BotSharesSold` on the bot's, the market's trade sequence plus one and one `TradeExecuted` in the outbox. The locks
   are taken in one order (the market's row, the bot account, then the trader's account), so two orders never sell one
   offer twice or overdraw an account. A refused order leaves nothing behind, its `Idempotency-Key` included.
+- **Selling.** A sale is one `SharesSold` on the trader's stream and a `BotSharesSold` of the other side on the bot's,
+  in one transaction with the same locks as a buy. One event covers the purchase and the redemption, so a trader without
+  credits can sell: a purchase recorded on its own would take the balance below zero.
 - **Replay.** Folding the events of a stream gives its balance and positions; the stored projections must equal that.
   `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
   every scenario. `npm run replay` does it for the database (see "Commands").
@@ -283,10 +296,11 @@ When `MarketResolved` arrives, the market is settled in the same transaction. Th
 - **YES or NO.** Each winning share pays one microcredit to its holder, the bot account's shares included, and what the
   bot account then holds goes back to the creator. Losing shares are worth nothing.
 - **INVALID.** The market is cancelled: every share is voided, the bot account's included, each trader gets back what it
-  paid into the market (from the ledger, less any pairs it turned back into credits, never below zero) and the creator
-  gets the rest. Before anything is written the market has to add up: the bot account's credits plus one microcredit per
-  share pair equal the funding plus the traders' net payments. If they do not, nothing changes and the event is parked
-  after its deliveries.
+  paid into the market and has not taken out (from the ledger: the cost of its buys less the proceeds of its sales,
+  never below zero) and the creator gets the rest. A trader who sold part of a position is refunded the difference, not
+  the price of the shares it still holds; one who sold everything at a loss is refunded the loss. Before anything is
+  written the market has to add up: the bot account's credits plus one microcredit per share pair equal the funding plus
+  the traders' net payments. If they do not, nothing changes and the event is parked after its deliveries.
 - **Shortfall (ADR-060).** A trader who took out more than it paid keeps the profit. If that leaves the market with less
   than the other traders are owed, each refund is cut in proportion and rounded down, and the creator gets only the
   microcredits the rounding leaves over.
@@ -299,7 +313,7 @@ structured JSON. [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) has the pa
 | Event | Written when |
 |---|---|
 | `MarketFunded` | the creator's funding became share pairs in the bot's account |
-| `TradeExecuted` | a trader bought from the bot's offers |
+| `TradeExecuted` | a trader bought from the bot's offers, or sold (`kind`); a sale is described as the buy of the other side it makes |
 | `MarketSettled` | a resolved market paid its winners (or refunded its traders) and returned the bot's holdings |
 | `WithdrawalRefunded` | the credits of a failed withdrawal went back to the user |
 
@@ -475,7 +489,7 @@ Follow-ups outside this repository: create the three clients in the identity pro
 built from a copy of `trading-debit.proto` that dials `trading-grpc`. Create the organization secret `TRADING_ENV` with
 `DATABASE_URL` as its content (the pipeline turns it into the Secret `trading-env`). The ledger's write protection is
 what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
-only would add the rest.
+only would add the rest. The web app does not offer sales yet.
 
 Before `networkPolicy.enabled` is switched on in a cluster, check the labels it selects by against the real Pods
 (`networkPolicy.gatewayNamespaceLabels`, `gatewayPodLabels`, `internal.allowedApps`, `grpc.allowedApps` and the `egress`
@@ -499,22 +513,23 @@ funding and debit calls are checked against the copies of markets' and payments'
 out of the coverage threshold, because only a server can run them; so are the three command line entry points, which
 only read their arguments.
 
-`npm run test:integration` starts PostgreSQL 18 and NATS with Testcontainers and is not part of `npm test`. Against NATS it checks
-the stream and the consumers as the broker sees them, and that three relays on one store put 30 events on the stream in the
-order of writing, one at a time and each once. Against PostgreSQL it covers the
-migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
-provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
-transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
-market's events, settlement racing orders, refunds racing withdrawals, a replay racing appends, repeated money events and the market maker's
-replacement racing orders. After each race the tests check that no balance or holding is negative, that the credits are
-conserved, that the replay finds every projection equal and that the database reported no deadlock.
+`npm run test:integration` starts PostgreSQL 18 and NATS with Testcontainers and is not part of `npm test`. Against NATS
+it checks the stream and the consumers as the broker sees them, and that three relays on one store put 30 events on the
+stream in the order of writing, one at a time and each once. Against PostgreSQL it covers the migrations (order by
+number, checksums, several instances starting at once, a new tenant under load, a failed provisioning leaving nothing
+behind), the constraints of every table, each repository, a connection that dies in a transaction, and the real use
+cases called at the same time on one market: orders with repeated keys, funding racing the market's events, settlement
+racing orders, refunds racing withdrawals, a replay racing appends, repeated money events, the market maker's
+replacement racing orders, and sales racing each other, orders, a replacement and the resolution. After each race the
+tests check that no balance or holding is negative, that the credits are conserved, that the replay finds every
+projection equal and that the database reported no deadlock.
 
 ## Layout
 
 | Path | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders and the portfolio), their errors and helpers | the domain |
+| `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders, sales and the portfolio), their errors and helpers | the domain |
 | `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |

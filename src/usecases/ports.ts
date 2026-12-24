@@ -31,7 +31,7 @@ export type TradingRules = {
   orderAmountMax: number;
   /** Most offers the bot may rest on one side. */
   maxOffersPerSide: number;
-  /** False pauses new orders; everything else goes on. */
+  /** False pauses new orders and sales; everything else goes on. */
   ordersEnabled: boolean;
 };
 

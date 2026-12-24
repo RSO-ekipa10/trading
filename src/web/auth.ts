@@ -239,7 +239,7 @@ export const memberHook: RequestHook = checkingHook((request) => {
   requireMember(request);
 });
 
-/** preValidation hook of the order route: only traders place orders; tenant admins are refused before the body is read. */
+/** preValidation hook of the order and sale routes: only traders buy and sell; tenant admins are refused before the body is read. */
 export const traderHook: RequestHook = checkingHook((request) => {
   if (requireMember(request).role !== "trader") throw new HttpError(403, "forbidden", TRADERS_ONLY_MESSAGE);
 });

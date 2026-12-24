@@ -85,8 +85,8 @@ channels:
   tenantSuspended:
     address: chance.tenants.TenantSuspended.{tenantId}
     description: |
-      Read from the stream TENANTS. Trading keeps the tenant's status and refuses new orders while it is suspended. An
-      event applies only when its `data.statusVersion` is above the version trading holds for the tenant.
+      Read from the stream TENANTS. Trading keeps the tenant's status and refuses new orders and sales while it is
+      suspended. An event applies only when its `data.statusVersion` is above the version trading holds for the tenant.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
@@ -95,7 +95,7 @@ channels:
         $ref: '#/components/messages/TenantSuspended'
   tenantReactivated:
     address: chance.tenants.TenantReactivated.{tenantId}
-    description: Read from the stream TENANTS. The tenant may place orders again; the same version rule applies.
+    description: Read from the stream TENANTS. The tenant may trade again; the same version rule applies.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
