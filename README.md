@@ -62,10 +62,9 @@ update). The Deployment's checksum annotation leaves it out on purpose: a change
 minute and does not restart them. The four keys live only there, so a value never has two sources.
 `ORDERS_ENABLED=false` pauses trading in an incident without a deploy.
 
-**Changing a runtime key in the cluster.** The default way is a release:
-`helm upgrade trading ./helm -n prod --reuse-values --set-string runtime.<KEY>=<value>`, previewed first with
-`--dry-run=server`. Editing the ConfigMap `trading-runtime` by hand is only the incident path. The next deploy from the
-pipeline renders the values in Git again, so a lasting change goes into `helm/values-prod.yaml` through a pull request.
+**Changing a runtime key in the cluster.** Argo CD runs the chart, so a key changes in Git: a pull request in the
+repository [`deployments`](https://github.com/RSO-ekipa10/deployments) sets `runtime.<KEY>` under `settings` of `trading` in
+`apps/values.yaml`, with the value in quotes. A change made by hand in the cluster is undone.
 
 ## API
 
@@ -530,10 +529,9 @@ events cannot be folded, nothing is rebuilt.
   routed.
 
 Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
-`TRADING_BASE_URL` and markets' `trading.port` at the internal port, and have the pipeline pass `AUTH_ISSUER` for prod
-(the chart leaves it empty so that a deploy without it stops at start). For the debit over gRPC, payments needs a client
+`TRADING_BASE_URL` and markets' `trading.port` at the internal port. For the debit over gRPC, payments needs a client
 built from a copy of `trading-debit.proto` that dials `trading-grpc`. Create the organization secret `TRADING_ENV` with
-`DATABASE_URL` as its content (the pipeline turns it into the Secret `trading-env`). The ledger's write protection is
+`DATABASE_URL` as its content (`deployments` turns it into the Secret `trading-env`). The ledger's write protection is
 what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
 only would add the rest. The web app does not offer sales yet.
 
@@ -591,8 +589,11 @@ The lint fails when an inner layer imports an outer one.
 ## Delivery
 
 Pull requests run the organization's shared pipeline: workflow lint, lint, type check, tests with coverage, chart checks
-and an image build. A merge to `main` also pushes the image to Docker Hub; the deploy is switched off in the workflow (`deploy: false`). The workflow is
-[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
+and an image build. A merge to `main` also pushes the image to Docker Hub and releases the version: the pipeline writes the
+commit and the image digest into the repository [`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings it
+into the namespace `prod` and runs the smoke test of the chart. A version that fails is taken back. To go back by hand,
+revert the release commit there, or run the pipeline here with the older commit; neither undoes a migration. The
+workflow is [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml).
 
 The integration tests run in their own workflow,
 [`.github/workflows/integration.yml`](.github/workflows/integration.yml), on every pull request and push to `main`.
@@ -603,7 +604,7 @@ The image holds `dist/`, the `migrations` the service applies at start, the `.pr
 production dependencies, exposes ports 8080, 8081, 8082 and 9464, and runs as a non-root user on a read-only file system.
 `docker build -t trading .` builds it.
 
-Settings that are secrets reach the Pod through the Secret `trading-env` (`existingSecret`), which the pipeline creates from
+Settings that are secrets reach the Pod through the Secret `trading-env` (`existingSecret`), which `deployments` creates from
 the organization secret `TRADING_ENV` and which holds `DATABASE_URL`; the reference is optional, so the chart renders and
 lints without it. The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
 connection, which is below the probe's timeout of 4 seconds.

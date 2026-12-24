@@ -62,7 +62,7 @@
       "additionalProperties": false,
       "properties": { "port": { "$ref": "#/definitions/port" } }
     },
-    "existingSecret": { "type": "string", "minLength": 1, "description": "The Secret with the settings that hold secrets (DATABASE_URL); the pipeline creates it." },
+    "existingSecret": { "type": "string", "minLength": 1, "description": "The Secret with the settings that hold secrets (DATABASE_URL); the repository deployments creates it." },
     "env": {
       "type": "object",
       "description": "Startup settings without secrets. The chart renders PORT, INTERNAL_PORT and GRPC_PORT from service.*, METRICS_PORT from metrics.port and RUNTIME_CONFIG_FILE from the mount; the runtime keys have their own block; DATABASE_URL belongs in the Secret. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
