@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { withClient } from "../../src/adapters/postgres/connection.js";
-import { MIGRATIONS_DIRS, runMigrations, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
+import { MIGRATIONS_DIRS, MIGRATION_LOCK_KEY, runMigrations, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
 import type { MigrationFolders } from "../../src/adapters/postgres/migrate.js";
 import { OUTBOX_RELAY_LOCK_KEY, PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { botStreamId, emptyBotAccount, emptyUserAccount, userStreamId } from "../../src/domain/ledger.js";
@@ -264,6 +264,23 @@ describe("tenant migrations", () => {
 
     expect(await upgradeTenantSchema(pool, tenant, logger, folders)).toEqual([]);
     expect(await newer.forTenant("00000000-0000-7000-8000-00000000ffff")).toBeNull();
+  });
+
+  it("do not wait for the migration lock on first use when nothing is missing", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(8);
+    await tenantStore(tenant);
+
+    // Another Pod is migrating.
+    const other = await pool.connect();
+    try {
+      await other.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
+      const found = await Promise.race([new PostgresStore(pool, logger).forTenant(tenant), sleep(5000).then(() => "still waiting")]);
+      expect(found).toMatchObject({ tenantId: tenant });
+    } finally {
+      await other.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]);
+      other.release();
+    }
   });
 
   it("provision a tenant once when many requests name it at the same time", async () => {

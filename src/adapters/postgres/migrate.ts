@@ -21,6 +21,9 @@ export const MIGRATION_LOCK_TIMEOUT_MS = 2000;
 /** PostgreSQL's lock_not_available, which a lock_timeout raises. */
 const LOCK_NOT_AVAILABLE = "55P03";
 
+/** A file gave up waiting for a table; the same run can succeed a moment later. */
+export class MigrationLockTimeout extends Error {}
+
 const MIGRATION_FILE = /^(\d{3,})_[a-z0-9_]+\.sql$/;
 
 export type MigrationFolders = {
@@ -106,7 +109,7 @@ async function migrateSchema(db: Db, schema: string, kind: "shared" | "tenant", 
       }
     } catch (error) {
       if ((error as { code?: unknown }).code !== LOCK_NOT_AVAILABLE) throw error;
-      throw new Error(
+      throw new MigrationLockTimeout(
         `Migration ${file.version} of schema ${schema} did not get a lock within ${MIGRATION_LOCK_TIMEOUT_MS} ms, because another transaction holds it; nothing of it was kept`,
         { cause: error },
       );
@@ -116,6 +119,13 @@ async function migrateSchema(db: Db, schema: string, kind: "shared" | "tenant", 
     applied.push(file.version);
   }
   return applied;
+}
+
+/** Whether the migration table of a registered tenant's schema lists every file as it is. Takes no lock. */
+async function hasEveryFile(db: Db, schema: string, files: readonly MigrationFile[]): Promise<boolean> {
+  const { rows } = await db.query<{ version: string; checksum: string }>(`SELECT version, checksum FROM ${quoteIdentifier(schema)}.schema_migrations`);
+  const recorded = new Map(rows.map((row) => [row.version, row.checksum]));
+  return files.every((file) => recorded.get(file.version) === file.checksum);
 }
 
 /** BEGIN, `work`, COMMIT on one connection. A connection whose rollback fails is handed to `discard`. */
@@ -158,12 +168,14 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, folders: Migr
 }
 
 /**
- * Brings the schema of an already registered tenant up to date in a transaction of its own, after waiting for any
- * migration or provisioning in progress. Returns the versions applied.
+ * Brings the schema of an already registered tenant up to date. One that has every file is left after a read; only one
+ * that is behind waits for the migration lock, in a transaction of its own. A waiter holds a connection of the pool, so
+ * every tenant's first use waiting there would leave none for requests. Returns the versions applied.
  */
 export async function upgradeTenantSchema(pool: pg.Pool, tenantId: string, logger: Logger, folders: MigrationFolders = MIGRATIONS_DIRS): Promise<string[]> {
   const schema = tenantSchemaName(tenantId);
   const files = await readMigrationFiles(folders.tenant);
+  if (await hasEveryFile(pool, schema, files)) return [];
   return withClient(pool, (client, discard) =>
     inOwnTransaction(client, discard, async () => {
       await client.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_KEY]);

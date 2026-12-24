@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { MIGRATIONS_DIRS, provisionTenantSchema, readMigrationFiles } from "../../src/adapters/postgres/migrate.js";
+import { MIGRATIONS_DIRS, provisionTenantSchema, readMigrationFiles, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
+import { PostgresStore } from "../../src/adapters/postgres/postgres-store.js";
 import { tenantSchemaName } from "../../src/domain/tenant.js";
+import { TenantNotReady } from "../../src/usecases/errors.js";
 import { TENANT_A } from "../support/fakes.js";
 
 type Db = Parameters<typeof provisionTenantSchema>[0];
@@ -47,5 +49,52 @@ describe("the lock timeout of a migration", () => {
     const { db } = connectionThatRefuses((sql) => sql.includes("CREATE TABLE accounts"), failure);
 
     await expect(provision(db)).rejects.toBe(failure);
+  });
+});
+
+describe("the first use of a tenant's schema", () => {
+  /** A pool whose schema records `applied`; a connection taken from it for the migration lock is noted. */
+  function poolRecording(applied: { version: string; checksum: string }[], refuse: (sql: string) => Error | null = () => null) {
+    const connections: string[][] = [];
+    const answer = (sql: string) => {
+      const refusal = refuse(sql);
+      if (refusal !== null) return Promise.reject(refusal);
+      if (sql.includes("shared.tenant_registry")) return Promise.resolve({ rows: [{}], rowCount: 1 });
+      return Promise.resolve({ rows: sql.startsWith("SELECT version, checksum") ? applied : [] });
+    };
+    const connect = () => {
+      const statements: string[] = [];
+      connections.push(statements);
+      const query = (sql: string) => (statements.push(sql), answer(sql));
+      return Promise.resolve({ query, on: () => {}, removeListener: () => {}, release: () => {} });
+    };
+    return { pool: { query: answer, connect } as unknown as Parameters<typeof upgradeTenantSchema>[0], connections };
+  }
+
+  it("takes no connection for the migration lock when the schema has every file", async () => {
+    const { pool, connections } = poolRecording(await readMigrationFiles(MIGRATIONS_DIRS.tenant));
+
+    expect(await upgradeTenantSchema(pool, TENANT_A, silent)).toEqual([]);
+    expect(connections).toEqual([]);
+  });
+
+  it("runs the missing files under the lock when the schema is behind", async () => {
+    const [first, ...newer] = await readMigrationFiles(MIGRATIONS_DIRS.tenant);
+    const { pool, connections } = poolRecording([first!]);
+
+    expect(await upgradeTenantSchema(pool, TENANT_A, silent)).toEqual(newer.map((file) => file.version));
+    expect(connections).toHaveLength(1);
+    expect(connections[0]).toContain("SELECT pg_advisory_xact_lock($1)");
+  });
+
+  it("tells the caller to try again when a missing file does not get its lock, and tries again itself", async () => {
+    const [first, second] = await readMigrationFiles(MIGRATIONS_DIRS.tenant);
+    let locked = true;
+    const { pool } = poolRecording([first!], (sql) => (locked && sql === second!.sql ? Object.assign(new Error("lock timeout"), { code: "55P03" }) : null));
+    const store = new PostgresStore(pool, silent);
+
+    await expect(store.forTenant(TENANT_A)).rejects.toBeInstanceOf(TenantNotReady);
+    locked = false;
+    expect(await store.forTenant(TENANT_A)).toMatchObject({ tenantId: TENANT_A });
   });
 });

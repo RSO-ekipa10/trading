@@ -276,7 +276,9 @@ every query that comes after it, those of the version still serving included; it
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
-  older version may have provisioned that tenant during a rollout.
+  older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
+  takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is
+  told to try again (`503`, gRPC `UNAVAILABLE`).
 - **Connections.** Every connection checked out of the pool has an error listener while it is out, and one that failed
   is destroyed instead of returned, so a database that drops a connection costs a request and never the process.
 
