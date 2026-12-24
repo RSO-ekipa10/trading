@@ -38,6 +38,8 @@ export interface HarnessOptions extends CoreOptions {
   internalAudience?: string;
   /** Build the internal application with the local events route, as a run without a broker does. */
   local?: boolean;
+  /** The level of the collected log; default "info". */
+  logLevel?: string;
 }
 
 /** A log destination that keeps what pino writes, one entry per line. */
@@ -53,7 +55,7 @@ function captureLogOutput(lines: string[]): Writable {
 /** The public application over a memory store, with a logger that collects its lines. `core` is what it runs on. */
 export async function createHarness(options: HarnessOptions = {}) {
   const logLines: string[] = [];
-  const logger = createLogger("info", captureLogOutput(logLines));
+  const logger = createLogger(options.logLevel ?? "info", captureLogOutput(logLines));
   const core = await createCore(options);
 
   // State a test flips from outside: the key lookup failing (an identity provider out of reach) and the drain delay.

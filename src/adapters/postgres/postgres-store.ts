@@ -1,5 +1,5 @@
 import pg from "pg";
-import { LedgerConflict } from "../../usecases/errors.js";
+import { LedgerConflict, TenantNotReady } from "../../usecases/errors.js";
 import { isTenantId, parseTenantId, tenantSchemaIdentifier } from "../../domain/tenant.js";
 import { sortOffers } from "../../domain/order-book.js";
 import { businessKeyOf } from "../../domain/ledger.js";
@@ -13,7 +13,7 @@ import type { AccountRepository, BotOrderBook, BotOrderRepository, IdempotencyRe
 import type { MarketStateRepository, OutboxRepository, TenantRegistry, WithdrawalDirectory } from "../../usecases/ports.js";
 import type { Logger, OutboxRow, ParkedEvent, ParkedEventRepository, RecordedLedgerEvent, SharedRepositories, Store, TenantRepositories, TenantStore } from "../../usecases/ports.js";
 import { withClient } from "./connection.js";
-import { MIGRATIONS_DIRS, provisionTenantSchema, upgradeTenantSchema } from "./migrate.js";
+import { MIGRATIONS_DIRS, MigrationLockTimeout, provisionTenantSchema, upgradeTenantSchema } from "./migrate.js";
 import type { MigrationFolders } from "./migrate.js";
 
 /** A pool (each statement on its own connection) or the one connection of an open transaction. */
@@ -724,7 +724,9 @@ export class PostgresStore implements Store {
         (error: unknown) => {
           // The next call tries again.
           this.upToDate.delete(tenantId);
-          throw error;
+          if (!(error instanceof MigrationLockTimeout)) throw error;
+          this.logger.warn({ err: error, tenantId }, "A tenant's schema could not be brought up to date yet");
+          throw new TenantNotReady();
         },
       );
       this.upToDate.set(tenantId, check);

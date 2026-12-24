@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { withClient } from "../../src/adapters/postgres/connection.js";
-import { MIGRATIONS_DIRS, runMigrations, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
+import { MIGRATIONS_DIRS, MIGRATION_LOCK_KEY, runMigrations, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
 import type { MigrationFolders } from "../../src/adapters/postgres/migrate.js";
 import { OUTBOX_RELAY_LOCK_KEY, PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { botStreamId, emptyBotAccount, emptyUserAccount, userStreamId } from "../../src/domain/ledger.js";
@@ -266,6 +266,23 @@ describe("tenant migrations", () => {
     expect(await newer.forTenant("00000000-0000-7000-8000-00000000ffff")).toBeNull();
   });
 
+  it("do not wait for the migration lock on first use when nothing is missing", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(8);
+    await tenantStore(tenant);
+
+    // Another Pod is migrating.
+    const other = await pool.connect();
+    try {
+      await other.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
+      const found = await Promise.race([new PostgresStore(pool, logger).forTenant(tenant), sleep(5000).then(() => "still waiting")]);
+      expect(found).toMatchObject({ tenantId: tenant });
+    } finally {
+      await other.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]);
+      other.release();
+    }
+  });
+
   it("provision a tenant once when many requests name it at the same time", async () => {
     await runMigrations(pool, logger);
     const tenant = tenantId(5);
@@ -291,6 +308,34 @@ describe("tenant migrations", () => {
     expect(await store.repositories.tenants.isRegistered(tenant)).toBe(false);
     expect(await tablesOf(tenantSchemaName(tenant))).toEqual([]);
     await expect(store.repositories.tenants.provision(tenant, now)).rejects.toThrow("inside a transaction only");
+  });
+});
+
+describe("a migration that needs a table in use", () => {
+  it("gives up after the lock timeout instead of holding up the queries behind it, and applies at the next run", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(7);
+    await tenantStore(tenant);
+    const schema = tenantSchemaName(tenant);
+    const accounts = `${tenantSchemaIdentifier(tenant)}.accounts`;
+    const folders = await foldersWith("locked", { "900_add_remark.sql": "ALTER TABLE accounts ADD COLUMN remark text;" });
+
+    // The version that still serves is in the middle of a transaction that has read the table.
+    const busy = await pool.connect();
+    try {
+      await busy.query("BEGIN");
+      await busy.query(`SELECT count(*) FROM ${accounts}`);
+
+      await expect(runMigrations(pool, logger, folders)).rejects.toThrow(/^Migration 900_add_remark\.sql of schema tenant_[0-9a-f]{32} did not get a lock within 2000 ms/);
+      expect(await columnsOf(schema, "accounts")).not.toContain("remark");
+      // Nothing waits for the table any more, so a new query is answered while that transaction is still open.
+      expect((await pool.query(`SELECT count(*) FROM ${accounts}`)).rowCount).toBe(1);
+      await busy.query("COMMIT");
+    } finally {
+      busy.release();
+    }
+
+    expect((await runMigrations(pool, logger, folders)).tenants[schema]).toEqual(["900_add_remark.sql"]);
   });
 });
 

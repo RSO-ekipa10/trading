@@ -12,6 +12,16 @@ const REDACTED_PATHS = [
 ];
 
 /**
+ * Node puts the bytes of a request it could not parse on the error as `rawPacket`, token and all; Fastify logs that
+ * error at trace level. Redaction cannot find a token inside bytes, so the field goes.
+ */
+function serializeError(error: unknown): unknown {
+  const serialized: unknown = pino.stdSerializers.err(error as Error);
+  if (typeof serialized === "object" && serialized !== null && "rawPacket" in serialized) delete serialized.rawPacket;
+  return serialized;
+}
+
+/**
  * Logger that writes one JSON object per line (ADR-026). Request headers that carry credentials and every field
  * named like a secret are replaced by "[redacted]" wherever they appear in a log line.
  */
@@ -20,6 +30,7 @@ export function createLogger(level: string, destination?: DestinationStream): Lo
     level,
     base: { service: "trading" },
     timestamp: pino.stdTimeFunctions.isoTime,
+    serializers: { err: serializeError },
     redact: { paths: REDACTED_PATHS, censor: "[redacted]" },
   };
   return pino(options, destination);

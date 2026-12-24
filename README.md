@@ -31,7 +31,7 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `NATS_URL` | required (local: none, events are only logged) | The NATS server with JetStream, `nats://host:4222` or `tls://host:4222` |
 | `OUTBOX_POLL_MS` | `300` | Wait between two polls of the outbox while it is empty (50 to 60 000) |
 | `STREAM_MAX_AGE_DAYS` | `30` | How long the stream `TRADING` keeps a message, and the relay a published outbox row (1 to 365). Every service should run with the same value, see "Events" |
-| `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. At `trace`, a request that cannot be parsed is logged without its bytes |
 | `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
 | `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
 | `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders and sales; quotes and the internal API keep working |
@@ -264,16 +264,21 @@ key, a bot event on a user stream or an off-grid price is refused by the databas
 The SQL files are in [`migrations/`](migrations), `shared/` and `tenant/`, numbered `001_`, `002_`, ... and run in that
 numeric order. Nothing runs in an existing file twice: each schema records every applied file with a checksum in its own
 `schema_migrations` table, and a file that was edited after it ran stops the start. Changes go into a new file.
+A file waits at most 2 seconds for a lock (`lock_timeout`), because an `ALTER TABLE` that waits for a table also blocks
+every query that comes after it, those of the version still serving included; its schema then stays as it was.
 
 - **At start** the service migrates `shared` and then every registered tenant schema, all under one advisory lock, so
   several Pods that start together take turns and the later ones find nothing to do. The public port listens first
-  and the probes answer 503 until the migrations are done; a database that is not up yet is tried again twenty times,
-  three seconds apart (each try waits up to three seconds to connect), and then the start fails. The internal and the
+  and the probes answer 503 until the migrations are done. A run that fails, because the database is not up yet or a
+  file did not get its lock, is tried again, twenty tries in all, three seconds apart (each waits up to three seconds
+  to connect), and then the start fails. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
-  older version may have provisioned that tenant during a rollout.
+  older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
+  takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is
+  told to try again (`503`, gRPC `UNAVAILABLE`).
 - **Connections.** Every connection checked out of the pool has an error listener while it is out, and one that failed
   is destroyed instead of returned, so a database that drops a connection costs a request and never the process.
 
