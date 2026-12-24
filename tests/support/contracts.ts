@@ -49,6 +49,34 @@ const dereference = (doc: Doc, response: Doc): Doc =>
 
 const JSON_MEDIA_TYPES = ["application/json", "application/problem+json"];
 
+/** A JSON body of an OpenAPI document: its schema and the examples beside it. */
+export interface DescribedBody {
+  where: string;
+  /** Null for a request body. */
+  status: number | null;
+  schema: Doc;
+  examples: unknown[];
+}
+
+/** Every JSON body of every operation, shared responses filled in. */
+export function describedBodies(doc: Doc): DescribedBody[] {
+  const bodies = (where: string, status: number | null, holder: Doc | undefined): DescribedBody[] =>
+    Object.entries((holder?.["content"] ?? {}) as Record<string, Doc>)
+      .filter(([type]) => JSON_MEDIA_TYPES.includes(type))
+      .map(([, { schema, example, examples }]) => {
+        const named = Object.values((examples ?? {}) as Record<string, { value: unknown }>).map(({ value }) => value);
+        return { where, status, schema, examples: example === undefined ? named : [example, ...named] };
+      });
+  const operations = Object.values(doc["paths"] as Record<string, Record<string, Doc>>).flatMap((item) => Object.values(item));
+  return operations.flatMap(({ operationId, requestBody, responses }) => [
+    ...bodies(`${operationId} request`, null, requestBody),
+    ...Object.entries(responses as Record<string, Doc>).flatMap(([status, declared]) => bodies(`${operationId} ${status}`, Number(status), dereference(doc, declared))),
+  ]);
+}
+
+/** Errors of a value against a schema found in an OpenAPI document; empty means valid. */
+export const describedBodyErrors = (doc: Doc, schema: Doc, value: unknown): string[] => check(openapiAjv.compile({ components: doc["components"], ...schema }), value);
+
 /** Errors of a body against the schema of one response of an OpenAPI operation; empty means valid. */
 export function responseErrorsIn(doc: Doc, path: string, method: string, status: number, body: unknown): string[] {
   const declared = doc["paths"][path]?.[method.toLowerCase()]?.responses?.[String(status)];

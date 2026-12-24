@@ -87,6 +87,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Quote'
+              example:
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                side: 'YES'
+                amount: 44
+                sharesMicro: 120000000
+                costMicro: 44000000
+                averagePriceMicro: 366667
+                worstPriceMicro: 400000
+                fills:
+                  - priceMicro: 360000
+                    sharesMicro: 100000000
+                    costMicro: 36000000
+                  - priceMicro: 400000
+                    sharesMicro: 20000000
+                    costMicro: 8000000
+                tradeSequence: 0
+                quotedAt: '2026-12-01T10:15:00.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -123,6 +140,11 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/OrderRequest'
+            example:
+              marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+              side: 'YES'
+              amount: 44
+              maxAveragePriceMicro: 380000
       responses:
         '201':
           description: The order was filled
@@ -133,6 +155,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Order'
+              example:
+                tradeId: 019ad30e-5c80-7e47-8a15-6b2d9f0c4a73
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                side: 'YES'
+                amount: 44
+                sharesMicro: 120000000
+                costMicro: 44000000
+                averagePriceMicro: 366667
+                worstPriceMicro: 400000
+                fills:
+                  - priceMicro: 360000
+                    sharesMicro: 100000000
+                    costMicro: 36000000
+                  - priceMicro: 400000
+                    sharesMicro: 20000000
+                    costMicro: 8000000
+                tradeSequence: 1
+                executedAt: '2026-12-01T10:15:12.000Z'
+                balanceMicro: 73000000
+                position:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  yesMicro: 120000000
+                  noMicro: 0
         '200':
           description: The key was already used with this body. The earlier result is returned and nothing was bought again.
           headers:
@@ -142,6 +187,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Order'
+              example:
+                tradeId: 019ad30e-5c80-7e47-8a15-6b2d9f0c4a73
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                side: 'YES'
+                amount: 44
+                sharesMicro: 120000000
+                costMicro: 44000000
+                averagePriceMicro: 366667
+                worstPriceMicro: 400000
+                fills:
+                  - priceMicro: 360000
+                    sharesMicro: 100000000
+                    costMicro: 36000000
+                  - priceMicro: 400000
+                    sharesMicro: 20000000
+                    costMicro: 8000000
+                tradeSequence: 1
+                executedAt: '2026-12-01T10:15:12.000Z'
+                balanceMicro: 73000000
+                position:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  yesMicro: 120000000
+                  noMicro: 0
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -156,16 +224,44 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                forbidden:
+                  value:
+                    type: urn:chance:problem:forbidden
+                    title: Forbidden
+                    status: 403
+                    detail: Only traders buy and sell shares
+                    instance: /v1/trading/orders
+                    code: forbidden
+                tenant_suspended:
+                  value:
+                    type: urn:chance:problem:tenant-suspended
+                    title: Forbidden
+                    status: 403
+                    detail: This organization is suspended; it cannot trade until it is reactivated
+                    instance: /v1/trading/orders
+                    code: tenant_suspended
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/TradeConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: The Idempotency-Key belongs to an earlier order with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:idempotency-key-reused
+                title: Unprocessable Entity
+                status: 422
+                detail: The Idempotency-Key was used before with another request
+                instance: /v1/trading/orders
+                code: idempotency_key_reused
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/trading/sale-quote:
@@ -206,6 +302,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SaleQuote'
+              example:
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                side: 'YES'
+                sharesMicro: 20000000
+                proceedsMicro: 6800000
+                averagePriceMicro: 340000
+                costMicro: 13200000
+                fills:
+                  - priceMicro: 660000
+                    sharesMicro: 20000000
+                    costMicro: 13200000
+                tradeSequence: 1
+                quotedAt: '2026-12-01T10:40:00.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -240,6 +349,11 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SaleRequest'
+            example:
+              marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+              side: 'YES'
+              sharesMicro: 20000000
+              minProceedsMicro: 6500000
       responses:
         '201':
           description: The shares were sold
@@ -250,6 +364,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Sale'
+              example:
+                tradeId: 019ad325-1a28-7b93-bf04-9e6c3a7d2158
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                side: 'YES'
+                sharesMicro: 20000000
+                proceedsMicro: 6800000
+                averagePriceMicro: 340000
+                costMicro: 13200000
+                fills:
+                  - priceMicro: 660000
+                    sharesMicro: 20000000
+                    costMicro: 13200000
+                tradeSequence: 2
+                executedAt: '2026-12-01T10:40:09.000Z'
+                balanceMicro: 79800000
+                position:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  yesMicro: 100000000
+                  noMicro: 0
         '200':
           description: The key was already used with this body. The earlier result is returned and nothing was sold again.
           headers:
@@ -259,6 +392,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Sale'
+              example:
+                tradeId: 019ad325-1a28-7b93-bf04-9e6c3a7d2158
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                side: 'YES'
+                sharesMicro: 20000000
+                proceedsMicro: 6800000
+                averagePriceMicro: 340000
+                costMicro: 13200000
+                fills:
+                  - priceMicro: 660000
+                    sharesMicro: 20000000
+                    costMicro: 13200000
+                tradeSequence: 2
+                executedAt: '2026-12-01T10:40:09.000Z'
+                balanceMicro: 79800000
+                position:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  yesMicro: 100000000
+                  noMicro: 0
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -272,16 +424,44 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                forbidden:
+                  value:
+                    type: urn:chance:problem:forbidden
+                    title: Forbidden
+                    status: 403
+                    detail: Only traders buy and sell shares
+                    instance: /v1/trading/sales
+                    code: forbidden
+                tenant_suspended:
+                  value:
+                    type: urn:chance:problem:tenant-suspended
+                    title: Forbidden
+                    status: 403
+                    detail: This organization is suspended; it cannot trade until it is reactivated
+                    instance: /v1/trading/sales
+                    code: tenant_suspended
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/SaleConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: The Idempotency-Key belongs to an earlier request with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:idempotency-key-reused
+                title: Unprocessable Entity
+                status: 422
+                detail: The Idempotency-Key was used before with another request
+                instance: /v1/trading/sales
+                code: idempotency_key_reused
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/trading/portfolio:
@@ -315,6 +495,81 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Portfolio'
+              examples:
+                trader:
+                  value:
+                    balanceMicro: 79800000
+                    withdrawableCredits: 79
+                    positions:
+                      - marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                        yesMicro: 100000000
+                        noMicro: 0
+                        question: Will the new bridge open before 2027?
+                        status: open
+                        closeTime: '2026-12-31T12:00:00.000Z'
+                    recentTrades:
+                      - tradeId: 019ad325-1a28-7b93-bf04-9e6c3a7d2158
+                        marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                        kind: sale
+                        side: 'YES'
+                        sharesMicro: 20000000
+                        costMicro: 13200000
+                        proceedsMicro: 6800000
+                        averagePriceMicro: 340000
+                        tradeSequence: 2
+                        executedAt: '2026-12-01T10:40:09.000Z'
+                      - tradeId: 019ad30e-5c80-7e47-8a15-6b2d9f0c4a73
+                        marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                        kind: buy
+                        side: 'YES'
+                        sharesMicro: 120000000
+                        costMicro: 44000000
+                        proceedsMicro: null
+                        averagePriceMicro: 366667
+                        tradeSequence: 1
+                        executedAt: '2026-12-01T10:15:12.000Z'
+                      - tradeId: 019ac9d5-7a40-7d21-9b6e-3f0a8c5e1d92
+                        marketId: 019ad1b9-4f20-7a8d-9c31-6e4b2a0f8d57
+                        kind: buy
+                        side: 'NO'
+                        sharesMicro: 50000000
+                        costMicro: 33000000
+                        proceedsMicro: null
+                        averagePriceMicro: 660000
+                        tradeSequence: 1
+                        executedAt: '2026-11-28T09:12:40.000Z'
+                    payouts:
+                      - marketId: 019ad1b9-4f20-7a8d-9c31-6e4b2a0f8d57
+                        kind: winnings
+                        amountMicro: 50000000
+                        outcome: 'NO'
+                        paidAt: '2026-12-01T07:30:00.000Z'
+                    fundedMarkets: null
+                tenantAdmin:
+                  value:
+                    balanceMicro: 1983000000
+                    withdrawableCredits: 1983
+                    positions: []
+                    recentTrades: []
+                    payouts:
+                      - marketId: 019ad1b9-4f20-7a8d-9c31-6e4b2a0f8d57
+                        kind: returned
+                        amountMicro: 983000000
+                        outcome: null
+                        paidAt: '2026-12-01T07:30:00.000Z'
+                    fundedMarkets:
+                      - marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                        question: Will the new bridge open before 2027?
+                        status: open
+                        fundingMicro: 1000000000
+                        returnedMicro: null
+                        settledAt: null
+                      - marketId: 019ad1b9-4f20-7a8d-9c31-6e4b2a0f8d57
+                        question: Will it snow in Ljubljana on 1 December 2026?
+                        status: resolved
+                        fundingMicro: 1000000000
+                        returnedMicro: 983000000
+                        settledAt: '2026-12-01T07:30:00.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -339,12 +594,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
         '503':
           description: The migrations are still running (`starting`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:starting
+                title: Service Unavailable
+                status: 503
+                detail: The service is still applying migrations
+                instance: /health/startup
+                code: starting
   /health/ready:
     get:
       tags:
@@ -362,12 +626,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
         '503':
           description: The migrations are still running (`starting`), the database does not respond (`not_ready`) or the service is shutting down (`shutting_down`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                starting:
+                  value:
+                    type: urn:chance:problem:starting
+                    title: Service Unavailable
+                    status: 503
+                    detail: The service is still applying migrations
+                    instance: /health/ready
+                    code: starting
+                not_ready:
+                  value:
+                    type: urn:chance:problem:not-ready
+                    title: Service Unavailable
+                    status: 503
+                    detail: The storage does not answer
+                    instance: /health/ready
+                    code: not_ready
+                shutting_down:
+                  value:
+                    type: urn:chance:problem:shutting-down
+                    title: Service Unavailable
+                    status: 503
+                    detail: The service is shutting down
+                    instance: /health/ready
+                    code: shutting_down
   /health/live:
     get:
       tags:
@@ -383,6 +674,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
 
 components:
   securitySchemes:
@@ -424,11 +717,31 @@ components:
 
   responses:
     BadRequest:
-      description: The request failed validation (code `validation_failed`, which also covers a missing Idempotency-Key). `errors` lists the offending fields.
+      description: The request failed validation (code `validation_failed`, which also covers a missing Idempotency-Key, and `errors` lists the offending fields), or the body is not valid JSON (`bad_request`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            validation_failed:
+              value:
+                type: urn:chance:problem:validation-failed
+                title: Bad Request
+                status: 400
+                detail: 'The request is invalid: amount must be >= 1'
+                instance: /v1/trading/quote
+                code: validation_failed
+                errors:
+                  - field: amount
+                    message: must be >= 1
+            bad_request:
+              value:
+                type: urn:chance:problem:bad-request
+                title: Bad Request
+                status: 400
+                detail: Body is not valid JSON but content-type is set to 'application/json'
+                instance: /v1/trading/orders
+                code: bad_request
     Unauthorized:
       description: No bearer token was sent, or it is not valid.
       headers:
@@ -440,6 +753,13 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:unauthorized
+            title: Unauthorized
+            status: 401
+            detail: A bearer token is required
+            instance: /v1/trading/quote
+            code: unauthorized
     Forbidden:
       description: |
         Code `forbidden`. The token does not carry a permitted role, belongs to a platform admin, or names no tenant. On
@@ -448,12 +768,26 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:forbidden
+            title: Forbidden
+            status: 403
+            detail: The platform-admin role has no access to a tenant's trading data
+            instance: /v1/trading/portfolio
+            code: forbidden
     NotFound:
       description: No such market exists for the caller's tenant (code `not_found`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:not-found
+            title: Not Found
+            status: 404
+            detail: No such market
+            instance: /v1/trading/quote
+            code: not_found
     TradeConflict:
       description: |
         The buy cannot be filled at the moment and nothing was changed. The `code` gives the reason:
@@ -469,6 +803,58 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            market_not_open:
+              value:
+                type: urn:chance:problem:market-not-open
+                title: Conflict
+                status: 409
+                detail: The market is closed
+                instance: /v1/trading/orders
+                code: market_not_open
+                marketStatus: closed
+            insufficient_credits:
+              value:
+                type: urn:chance:problem:insufficient-credits
+                title: Conflict
+                status: 409
+                detail: The balance is lower than the amount
+                instance: /v1/trading/orders
+                code: insufficient_credits
+                withdrawableCredits: 73
+            insufficient_liquidity:
+              value:
+                type: urn:chance:problem:insufficient-liquidity
+                title: Conflict
+                status: 409
+                detail: The offers of the market maker cannot fill this amount now
+                instance: /v1/trading/orders
+                code: insufficient_liquidity
+                maxAmount: 72
+            price_limit_exceeded:
+              value:
+                type: urn:chance:problem:price-limit-exceeded
+                title: Conflict
+                status: 409
+                detail: The price moved above maxAveragePriceMicro; nothing was bought
+                instance: /v1/trading/orders
+                code: price_limit_exceeded
+                averagePriceMicro: 400000
+                maxAveragePriceMicro: 380000
+                quote:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  side: 'YES'
+                  amount: 20
+                  sharesMicro: 50000000
+                  costMicro: 20000000
+                  averagePriceMicro: 400000
+                  worstPriceMicro: 400000
+                  fills:
+                    - priceMicro: 400000
+                      sharesMicro: 50000000
+                      costMicro: 20000000
+                  tradeSequence: 1
+                  quotedAt: '2026-12-01T10:15:12.000Z'
     SaleConflict:
       description: |
         The sale cannot be made at the moment and nothing was changed. The `code` gives the reason:
@@ -483,6 +869,83 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/SaleProblem'
+          examples:
+            market_not_open:
+              value:
+                type: urn:chance:problem:market-not-open
+                title: Conflict
+                status: 409
+                detail: The market is closed
+                instance: /v1/trading/sales
+                code: market_not_open
+                marketStatus: closed
+            insufficient_liquidity:
+              value:
+                type: urn:chance:problem:insufficient-liquidity
+                title: Conflict
+                status: 409
+                detail: The offers of the market maker cannot take these shares now
+                instance: /v1/trading/sales
+                code: insufficient_liquidity
+                maxSharesMicro: 300000000
+            insufficient_shares:
+              value:
+                type: urn:chance:problem:insufficient-shares
+                title: Conflict
+                status: 409
+                detail: The position holds fewer YES shares than the sale
+                instance: /v1/trading/sales
+                code: insufficient_shares
+                heldMicro: 120000000
+            proceeds_below_minimum:
+              value:
+                type: urn:chance:problem:proceeds-below-minimum
+                title: Conflict
+                status: 409
+                detail: The proceeds would be below minProceedsMicro; nothing was sold
+                instance: /v1/trading/sales
+                code: proceeds_below_minimum
+                proceedsMicro: 6800000
+                minProceedsMicro: 7500000
+                quote:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  side: 'YES'
+                  sharesMicro: 20000000
+                  proceedsMicro: 6800000
+                  averagePriceMicro: 340000
+                  costMicro: 13200000
+                  fills:
+                    - priceMicro: 660000
+                      sharesMicro: 20000000
+                      costMicro: 13200000
+                  tradeSequence: 1
+                  quotedAt: '2026-12-01T10:40:09.000Z'
+    PayloadTooLarge:
+      description: The request body is larger than 16 KiB (code `bad_request`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:bad-request
+            title: Payload Too Large
+            status: 413
+            detail: Request body is too large
+            instance: /v1/trading/orders
+            code: bad_request
+    UnsupportedMediaType:
+      description: The body is of a media type the service does not read (code `bad_request`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:bad-request
+            title: Unsupported Media Type
+            status: 415
+            detail: Unsupported Media Type
+            instance: /v1/trading/orders
+            code: bad_request
     ServiceUnavailable:
       description: |
         Repeat the request once the `Retry-After` time has passed. The `code` gives the reason:
@@ -499,6 +962,39 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            identity_provider_unavailable:
+              value:
+                type: urn:chance:problem:identity-provider-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The signing keys of the identity provider cannot be fetched; try again shortly
+                instance: /v1/trading/portfolio
+                code: identity_provider_unavailable
+            tenant_not_ready:
+              value:
+                type: urn:chance:problem:tenant-not-ready
+                title: Service Unavailable
+                status: 503
+                detail: The tenant is being set up in this service; try again shortly
+                instance: /v1/trading/portfolio
+                code: tenant_not_ready
+            orders_paused:
+              value:
+                type: urn:chance:problem:orders-paused
+                title: Service Unavailable
+                status: 503
+                detail: New orders and sales are paused; try again later
+                instance: /v1/trading/orders
+                code: orders_paused
+            concurrent_update:
+              value:
+                type: urn:chance:problem:concurrent-update
+                title: Service Unavailable
+                status: 503
+                detail: The accounts changed while the request was decided; try again
+                instance: /v1/trading/orders
+                code: concurrent_update
 
   schemas:
     Side:

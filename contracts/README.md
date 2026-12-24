@@ -17,6 +17,8 @@ drift apart.
 - `tests/support/contracts.ts` loads the three files and the copies below and compiles their schemas with Ajv, using
   JSON Schema 2020-12 for the OpenAPI documents and draft-07 for AsyncAPI. String formats such as `uuid` and
   `date-time` are enforced.
+- Every request and answer body in the two OpenAPI files has an example. `tests/contracts/contracts.test.ts` checks
+  each one against its schema, and that a problem carries the `type` and `title` of its code and status.
 - The HTTP tests pass every answer of the real applications through `expectPublicContract` or
   `expectInternalContract` (in `tests/support/harness.ts`). An answer fails if its status is not declared for that
   operation or its body does not match the declared schema.
