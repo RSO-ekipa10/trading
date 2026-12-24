@@ -36,9 +36,9 @@ servers:
     description: The internal Kubernetes service port of trading. A local run listens on 8091.
 tags:
   - name: Funding
-    description: Used by markets when an admin opens a market (DM-19).
+    description: Used by markets when an admin opens a market.
   - name: Debits
-    description: Used by payments during the withdrawal saga (FL-C).
+    description: Used by payments during the withdrawal saga.
   - name: MarketMaker
     description: Used by the market maker (ADR-019, ADR-041).
 security:
@@ -167,7 +167,7 @@ paths:
         Follows payments' proposal. Both outcomes are final and are stored under `withdrawalId`. Repeating a call
         returns `200` again for a debit that happened and `409` again for one that was refused for lack of credits.
 
-        The `Idempotency-Key` header is optional; when present it must equal `withdrawalId` (REL-03), and payments
+        The `Idempotency-Key` header is optional; when present it must equal `withdrawalId`, and payments
         always sends it. A user without an account has a balance of 0. Every `409` here means too few credits, which is
         how payments reads any 409. Whatever is not final is a `503`.
 

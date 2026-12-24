@@ -303,7 +303,7 @@ describe("PlaceOrder: buying", () => {
   });
 });
 
-describe("PlaceOrder: the price limit (DM-18)", () => {
+describe("PlaceOrder: the price limit", () => {
   // 50 credits buy 100 shares at 0.40 and 22.222222 at 0.45: 409091 per share on average, rounded up.
   const AVERAGE = 409_091;
 
@@ -360,7 +360,7 @@ describe("PlaceOrder: the price limit (DM-18)", () => {
   });
 });
 
-describe("PlaceOrder: the Idempotency-Key (REL-03)", () => {
+describe("PlaceOrder: the Idempotency-Key", () => {
   it("answers a repeat with the stored result and buys nothing again", async () => {
     const core = await marketWithTrader();
     const first = await order(core, TRADER, { amount: 16, key: "repeat-key-1" });

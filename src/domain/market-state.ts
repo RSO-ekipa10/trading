@@ -2,12 +2,12 @@ import { DomainError } from "./errors.js";
 import type { SettlementSummary } from "./settlement.js";
 import type { Outcome } from "./units.js";
 
-// trading's own copy of a market (EP-2, DM-12). It holds what trading needs without calling markets: status and close
+// trading's own copy of a market. It holds what trading needs without calling markets: status and close
 // time to accept or refuse orders, the question for the portfolio, the starting price and funding for the market
 // maker, and the market's trade sequence. The funding call and markets' lifecycle events write it, guarded by markets'
-// version (DM-04): an event changes the status only with a version above the stored one, so a late or repeated event
+// version: an event changes the status only with a version above the stored one, so a late or repeated event
 // never rolls the market back. Either order of arrival works: funding first ("funded", version 0), or MarketOpened first.
-// markets' lifecycle only moves forward and ends at resolved (DM-19), and so does the copy: an event never moves it to
+// markets' lifecycle only moves forward and ends at resolved, and so does the copy: an event never moves it to
 // an earlier status whatever its version, and a resolved copy is final, with the outcome the ledger settled. An event
 // that breaks this (a markets defect or a manual republish) counts as stale.
 
@@ -186,7 +186,7 @@ export function tradingRefusal(state: MarketState, now: Date): string | null {
 
 /**
  * Why the bot may not place offers now, or null when it may (PUT bot-orders, ADR-041). Wider than tradingRefusal: a
- * "funded" copy takes offers too. markets funds a market before it publishes MarketOpened (DM-19), so the market maker,
+ * "funded" copy takes offers too. markets funds a market before it publishes MarketOpened, so the market maker,
  * reacting to its own copy of MarketOpened, can get here before trading has processed it; its offers then rest until
  * the market opens, and orders still wait for "open". Never on a closed or resolved market, an unfunded one, or after
  * the stored close time.

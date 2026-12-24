@@ -3,7 +3,7 @@ import { ignored, isRecord, isUuid, readEnvelope } from "./envelope.js";
 import type { Envelope, IgnoredEvent } from "./envelope.js";
 
 // Tenants as trading sees them: an id from the token or from the TenantCreated event, and the database schema that
-// holds the tenant's tables (DM-01: one schema per tenant).
+// holds the tenant's tables (one schema per tenant).
 
 /** What tenantSchemaName produces. */
 export const TENANT_SCHEMA_PATTERN = /^tenant_[0-9a-f]{32}$/;
@@ -47,7 +47,7 @@ export const TENANT_REACTIVATED_TYPE = "si.chance.tenants.TenantReactivated.v1";
 /** Whether the tenant's organization may trade. A suspended one is frozen; reads and withdrawals go on. */
 export type TenantStatus = "active" | "suspended";
 
-/** What the registry holds of a tenant that no event has changed: active, at version 0 (DM-04). */
+/** What the registry holds of a tenant that no event has changed: active, at version 0. */
 export const INITIAL_STATUS_VERSION = 0;
 
 /** The registry keeps the version in an integer column. */

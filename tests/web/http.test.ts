@@ -21,7 +21,7 @@ afterAll(async () => {
   await h.close();
 });
 
-describe("Cache-Control (INF-02)", () => {
+describe("Cache-Control", () => {
   it("is private, no-store on every kind of API answer: 200, 201, 400, 401, 403, 404, 409, 422 and 503", async () => {
     const key = newKey(h.core);
     const user = asTrader();

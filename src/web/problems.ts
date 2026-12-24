@@ -3,14 +3,14 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import { Unavailable, UseCaseError } from "../usecases/errors.js";
 import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
-// Problem details per RFC 9457 (GP-6.14). This module is the only place where an error turns into an HTTP answer (GP-6.28).
+// Problem details per RFC 9457. This module is the only place where an error turns into an HTTP answer.
 export const PROBLEM_CONTENT_TYPE = "application/problem+json";
 
 /** What the gateway routes and what carries tenant data: everything under /v1. The health probes stay outside. */
 const API_ROUTES = /^\/v1(?:[/?]|$)/;
 
 /**
- * INF-02: nothing, shared or private, may cache an answer that can hold a tenant's data. Each /v1 answer gets the
+ * Nothing, shared or private, may cache an answer that can hold a tenant's data. Each /v1 answer gets the
  * header, problem details and the 404 of an unknown path among them; the health probes get none.
  */
 export function noStoreForApi(request: FastifyRequest, reply: FastifyReply): void {

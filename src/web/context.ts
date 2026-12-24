@@ -132,7 +132,7 @@ export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number; 
   correlateRequests(app);
   options.metrics?.attach(app);
 
-  // INF-02: every /v1 answer says Cache-Control: private, no-store.
+  // Every /v1 answer says Cache-Control: private, no-store.
   app.addHook("onSend", (request, reply, payload, done) => {
     noStoreForApi(request, reply);
     done(null, payload);

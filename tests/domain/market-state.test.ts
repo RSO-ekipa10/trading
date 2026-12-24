@@ -78,7 +78,7 @@ describe("arrival order of funding and MarketOpened", () => {
   });
 });
 
-describe("version guard (DM-04)", () => {
+describe("version guard", () => {
   it("treats an event with the stored or a lower version as stale and returns the copy untouched", () => {
     const open = openUnfunded();
     expect(applyOpened(open, opened(1), NOW)).toEqual({ state: open, kind: "stale" });

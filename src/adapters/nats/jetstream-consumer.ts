@@ -41,7 +41,7 @@ export const TENANTS_CONSUMER = specFor(
   "chance.tenants.TenantReactivated.*",
 );
 
-/** The whole stream: the version guards (DM-04) make the events independent of order, and other types are acknowledged. */
+/** The whole stream: the version guards make the events independent of order, and other types are acknowledged. */
 export const MARKETS_CONSUMER = specFor("MARKETS", MARKET_EVENTS_CONSUMER, "chance.markets.>");
 
 export const PAYMENTS_CONSUMER = specFor("PAYMENTS", PAYMENT_EVENTS_CONSUMER, "chance.payments.DepositSucceeded.*", "chance.payments.WithdrawalFailed.*");
