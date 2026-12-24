@@ -1,7 +1,7 @@
 # Image of the trading service. Three stages share one pinned base: "build" compiles TypeScript, "prod-deps" installs
 # the production dependencies, and "runtime" takes the compiled code and those dependencies and nothing else.
 # The base is pinned by tag and digest; its Node.js major matches "engines" in package.json.
-ARG NODE_IMAGE=node:24.22.2-trixie-slim@sha256:0820eaa85e07d0490446dd01d14707e17e6108a36988cf374899cd057eb3812d
+ARG NODE_IMAGE=node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
@@ -19,6 +19,9 @@ RUN npm ci --omit=dev --ignore-scripts
 
 FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production
+# The service runs on node alone: npm, npx, corepack and yarn stay out of the image that runs.
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+  /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 WORKDIR /app
 COPY package.json ./
 COPY --from=prod-deps /app/node_modules ./node_modules
