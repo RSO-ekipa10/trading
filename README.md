@@ -31,7 +31,7 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `NATS_URL` | required (local: none, events are only logged) | The NATS server with JetStream, `nats://host:4222` or `tls://host:4222` |
 | `OUTBOX_POLL_MS` | `300` | Wait between two polls of the outbox while it is empty (50 to 60 000) |
 | `STREAM_MAX_AGE_DAYS` | `30` | How long the stream `TRADING` keeps a message, and the relay a published outbox row (1 to 365). Every service should run with the same value, see "Events" |
-| `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `LOG_LEVEL` | `info` | Runtime key. `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. At `trace`, a request that cannot be parsed is logged without its bytes |
 | `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
 | `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
 | `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders and sales; quotes and the internal API keep working |
