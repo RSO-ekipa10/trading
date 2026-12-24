@@ -3,7 +3,7 @@ import { evolveAll } from "./ledger.js";
 import type { AccountState, LedgerEvent } from "./ledger.js";
 import { creditsToMicro, wholeCredits } from "./units.js";
 
-// The decide side of the ledger for credit movements (DM-07). A decision looks at the streams it touches and says what
+// The decide side of the ledger for credit movements. A decision looks at the streams it touches and says what
 // to append (events, the version they extend) and what the stream looks like afterwards. Nothing is written here: the
 // caller appends the events and saves the projection in one transaction.
 
@@ -48,12 +48,12 @@ export function decideGrant(account: AccountState, input: { grantId: string; cre
   return userDecision(account, () => ({ type: "CreditsGranted", data: { grantId, amountMicro: creditsToMicro(credits), reason } }));
 }
 
-/** A successful deposit (FL-B) credits exactly its amount. */
+/** A successful deposit credits exactly its amount. */
 export function decideDeposit(account: AccountState, input: { depositId: string; credits: number }): StreamDecision {
   return userDecision(account, () => ({ type: "DepositCredited", data: { depositId: input.depositId, amountMicro: creditsToMicro(input.credits) } }));
 }
 
-/** A withdrawal (FL-C) debits whole credits; a balance below the amount is insufficient_credits. */
+/** A withdrawal debits whole credits; a balance below the amount is insufficient_credits. */
 export function decideDebit(account: AccountState, input: { withdrawalId: string; credits: number }): StreamDecision {
   assertUserAccount(account);
   const amountMicro = creditsToMicro(input.credits);
@@ -62,7 +62,7 @@ export function decideDebit(account: AccountState, input: { withdrawalId: string
 }
 
 /**
- * The refund of a failed withdrawal (FL-C) returns exactly what the debit took, whatever the consumed event says, so a
+ * The refund of a failed withdrawal returns exactly what the debit took, whatever the consumed event says, so a
  * refund can never create credits. `debitedMicro` is read from the WithdrawalDebited event of the same withdrawal.
  */
 export function decideRefund(account: AccountState, input: { withdrawalId: string; debitedMicro: number }): StreamDecision {
@@ -76,7 +76,7 @@ export interface FundingDecision {
 }
 
 /**
- * Funding a market (FL-A, ADR-013) turns the creator's credits into pairs held by the market's bot account, one
+ * Funding a market (ADR-013) turns the creator's credits into pairs held by the market's bot account, one
  * microcredit per pair (amountMicro YES plus amountMicro NO microshares). A balance below the funding is
  * insufficient_credits and nothing changes.
  */

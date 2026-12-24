@@ -41,7 +41,7 @@ repository alone. They are byte copies of the `main` branch of their repository 
 
 | Copy | Origin | SHA-256 |
 |---|---|---|
-| `external/markets-trading-market-funding.openapi.yaml` | `markets`, `contracts/outgoing/trading-market-funding.openapi.yaml` | `c4ccdacef593ecc60ae95da8dcac40df070a2396a1165733fa46dd3bbb51ced0` |
+| `external/markets-trading-market-funding.openapi.yaml` | `markets`, `contracts/outgoing/trading-market-funding.openapi.yaml` | `6c937d068e10f15c52624d72f52408be40535a3f5306c74fd4e73aaf96861415` |
 | `external/payments-trading-debit.openapi.yaml` | `payments`, `contracts/trading-debit.openapi.yaml` | `370a9ab969581bd1e102a6376d7352f5a7f26a117c4c824025cd1c118f4d9fdb` |
 | `external/payments-asyncapi.yaml` | `payments`, `contracts/asyncapi.yaml` | `10e5ad19d87402ae5e76b39baf8a4d7fed527758f2e774c2130db3152b4a59ea` |
 | `external/tenants-asyncapi.yaml` | `tenants`, `contracts/asyncapi.yaml` | `6322c5d38f51cc21a485ec9508228761d7d9af036b89bc4d047fedbadeb4d54e` |

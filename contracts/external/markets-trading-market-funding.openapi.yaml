@@ -3,7 +3,7 @@ info:
   title: Trading market funding, as markets expects it
   version: 0.1.0
   description: |
-    The funding endpoint of trading, described from the caller's side. When markets opens a market (DM-19), it asks
+    The funding endpoint of trading, described from the caller's side. When markets opens a market, it asks
     trading to take the funding from the credits of the market's creator. Trading implements this document.
 
     Caller and authentication

@@ -13,7 +13,7 @@ export interface HealthChecks {
 
 const UP = { status: "up" } as const;
 
-/** Kubernetes probes (REL-05) of the public port. They need no token, and the gateway does not route them. */
+/** Kubernetes probes of the public port. They need no token, and the gateway does not route them. */
 export function registerHealthRoutes(app: FastifyInstance, checks: HealthChecks): void {
   // The probes fire every few seconds, so only their warnings and errors are logged.
   const probe = { schema: schemas.health, logLevel: "warn" } as const;

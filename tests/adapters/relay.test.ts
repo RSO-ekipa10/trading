@@ -320,7 +320,7 @@ describe("OutboxRelay.purgeIfDue", () => {
   });
 });
 
-describe("OutboxRelay.purgeIfDue and the keys of orders (REL-03)", () => {
+describe("OutboxRelay.purgeIfDue and the keys of orders", () => {
   async function storeKey(context: ReturnType<typeof setup>, tenantId: string, scope: string, key: string): Promise<void> {
     const tenant = await context.store.ensureTenant(tenantId, context.clock.now());
     await tenant.transaction(async (repositories) => {

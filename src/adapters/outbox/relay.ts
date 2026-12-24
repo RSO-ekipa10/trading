@@ -15,9 +15,9 @@ export interface RelayOptions {
   batchSize?: number;
   /** Longest wait after failed polls. Default 30 s. */
   maxBackoffMs?: number;
-  /** How long an inbox entry stays. Default: the max age plus a day (DM-06). */
+  /** How long an inbox entry stays. Default: the max age plus a day. */
   inboxRetentionMs?: number;
-  /** How long the key of an order stays. Default 7 days (REL-03). */
+  /** How long the key of an order stays. Default 7 days. */
   orderKeyRetentionMs?: number;
   /** Housekeeping runs at most this often. Default 1 hour. */
   purgeEveryMs?: number;
@@ -33,7 +33,7 @@ const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const DEFAULT_PURGE_EVERY_MS = 3_600_000;
 
 /**
- * Transactional outbox relay (REL-01, ADR-031). A poll takes the relay lock, reads a batch of unsent rows, publishes
+ * Transactional outbox relay (ADR-031). A poll takes the relay lock, reads a batch of unsent rows, publishes
  * them in order and marks each one on its own; no database transaction stays open while the broker answers. The lock is
  * what keeps the events of a tenant in order while two replicas overlap in a rolling update: the one that does not get
  * it does nothing that poll. The first failed publish ends the batch, counts an attempt on that row and sends the relay
@@ -41,7 +41,7 @@ const DEFAULT_PURGE_EVERY_MS = 3_600_000;
  * is the deduplication id on the broker and in every consumer.
  *
  * Between polls it also deletes, at most once per purge interval, the published rows past the stream's max age, the
- * inbox entries past their retention (DM-06) and the order keys of every tenant past theirs (REL-03; funding and debit
+ * inbox entries past their retention and the order keys of every tenant past theirs (funding and debit
  * keys are business keys and stay).
  */
 export class OutboxRelay {
