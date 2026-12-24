@@ -1,3 +1,4 @@
+import { STATUS_CODES } from "node:http";
 import { errors } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { natsSubject } from "../../src/domain/events.js";
@@ -5,9 +6,9 @@ import type { EventName } from "../../src/domain/events.js";
 import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE, readTenantEvent } from "../../src/domain/tenant.js";
 import { CREDIT, DEFAULT_OFFERS, grant, marketClosed, marketResolved, openMarket, order, sell, withdrawalFailed } from "../usecases/core.js";
 import { asyncapi, internalOpenapi, marketsFundingContract, openapi, paymentsAsyncapi, paymentsDebitContract, tenantsAsyncapi } from "../support/contracts.js";
-import { documentedStatuses, eventErrors, eventErrorsIn, requestErrorsIn, responseErrorsIn, schemaErrorsIn } from "../support/contracts.js";
+import { describedBodies, describedBodyErrors, documentedStatuses, eventErrors, eventErrorsIn, requestErrorsIn, responseErrorsIn, schemaErrorsIn } from "../support/contracts.js";
 import { CREATOR, MARKET_1, MARKET_2, TENANT_A, TRADER } from "../support/fakes.js";
-import { asPlatformAdmin, asTenantAdmin, asTrader, call, callInternal, createHarness, expectPublicContract, newKey, signService, withKey } from "../support/harness.js";
+import { answerOf, asPlatformAdmin, asTenantAdmin, asTrader, call, callInternal, createHarness, expectPublicContract, newKey, sign, signService, withKey } from "../support/harness.js";
 import type { Answer, Harness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
@@ -73,6 +74,24 @@ describe.each([
     }
   });
 
+  it("shows an example of every body, each one valid", () => {
+    for (const { where, schema, examples } of describedBodies(doc)) {
+      expect(examples, where).not.toHaveLength(0);
+      for (const example of examples) expect(describedBodyErrors(doc, schema, example), where).toEqual([]);
+    }
+  });
+
+  it("shows problems the way the service writes them: type and title follow from code and status", () => {
+    for (const { where, status, examples } of describedBodies(doc)) {
+      if (status === null || status < 400) continue;
+      for (const example of examples as { code: string; detail: string }[]) {
+        const type = `urn:chance:problem:${example.code.replaceAll("_", "-")}`;
+        expect(example, where).toMatchObject({ type, title: STATUS_CODES[status], status, instance: expect.stringMatching(/^\//) });
+        expect(example.detail, where).toMatch(/\S/);
+      }
+    }
+  });
+
   it("describes every error answer as problem+json", () => {
     for (const [method, path, operation] of operationsOf(doc)) {
       for (const [status, response] of Object.entries(operation.responses)) {
@@ -109,6 +128,9 @@ describe("the routes of the applications", () => {
     }
   });
 });
+
+/** A body too large or of another media type: no well-formed call gets these, so the callers' contracts leave them out. */
+const BODY_REFUSALS = [413, 415];
 
 // --- every documented answer, provoked on the real applications and checked against its schema ---
 
@@ -163,6 +185,16 @@ const REPEATED_SALE_KEY = "key-for-the-repeated-sale";
 
 type Scenario = [route: string, status: number, provoke: (x: Harness) => Promise<Answer>];
 
+/** A request whose body Fastify turns down itself: bytes of a media type, sent as they are. */
+async function sendRaw(app: Harness["publicApp"], method: "POST" | "PUT", url: string, token: string, type: string, payload: string): Promise<Answer> {
+  return answerOf(await app.inject({ method, url, headers: { authorization: `Bearer ${token}`, "content-type": type }, payload }));
+}
+
+/** JSON text of more than `kib` KiB. */
+const oversized = (kib: number) => JSON.stringify("x".repeat(kib * 1024));
+
+const publicRaw = async (x: Harness, url: string, type: string, payload: string) => sendRaw(x.publicApp, "POST", url, await sign(asTrader()), type, payload);
+
 const publicScenarios: Scenario[] = [
   ["GET /v1/trading/quote", 200, (x) => get(x, quoteOf(10))],
   ["GET /v1/trading/quote", 400, (x) => get(x, quoteOf(0))],
@@ -185,6 +217,8 @@ const publicScenarios: Scenario[] = [
   ["POST /v1/trading/orders", 403, (x) => post(x, newKey(x.core), buy(), asTenantAdmin())],
   ["POST /v1/trading/orders", 404, (x) => post(x, newKey(x.core), buy({ marketId: UNKNOWN_MARKET }))],
   ["POST /v1/trading/orders", 409, (x) => post(x, newKey(x.core), buy({ amount: 131 }))],
+  ["POST /v1/trading/orders", 413, (x) => publicRaw(x, "/v1/trading/orders", "application/json", oversized(16))],
+  ["POST /v1/trading/orders", 415, (x) => publicRaw(x, "/v1/trading/orders", "application/xml", "<order/>")],
   ["POST /v1/trading/orders", 422, (x) => post(x, REPEATED_KEY, buy({ amount: 8 }))],
   ["POST /v1/trading/orders", 503, (x) => withOrdersPaused(x, () => post(x, newKey(x.core), buy()))],
   ["GET /v1/trading/sale-quote", 200, (x) => get(x, saleQuoteOf(CREDIT))],
@@ -209,6 +243,8 @@ const publicScenarios: Scenario[] = [
   ["POST /v1/trading/sales", 403, (x) => sellPost(x, newKey(x.core), sale(), asTenantAdmin())],
   ["POST /v1/trading/sales", 404, (x) => sellPost(x, newKey(x.core), sale({ marketId: UNKNOWN_MARKET }))],
   ["POST /v1/trading/sales", 409, (x) => sellPost(x, newKey(x.core), sale({ side: "NO", sharesMicro: 10_000 * CREDIT }))],
+  ["POST /v1/trading/sales", 413, (x) => publicRaw(x, "/v1/trading/sales", "application/json", oversized(16))],
+  ["POST /v1/trading/sales", 415, (x) => publicRaw(x, "/v1/trading/sales", "application/xml", "<sale/>")],
   ["POST /v1/trading/sales", 422, (x) => sellPost(x, REPEATED_SALE_KEY, sale({ sharesMicro: 2 * CREDIT }))],
   ["POST /v1/trading/sales", 503, (x) => withOrdersPaused(x, () => sellPost(x, newKey(x.core), sale()))],
   ["GET /v1/trading/portfolio", 200, (x) => get(x, "/v1/trading/portfolio")],
@@ -269,6 +305,11 @@ const debit = (x: Harness, withdrawalId: string, amount: number, options: { serv
 const putBook = (x: Harness, marketId: string, basedOnSequence: number, offers: unknown, service: Service | null = "market-maker") =>
   internal(x, "PUT", ordersUrl(marketId), service, { body: { basedOnSequence, offers } });
 
+const internalRaw = async (x: Harness, method: "POST" | "PUT", url: string, service: Service, type: string, payload: string) =>
+  sendRaw(x.internalApp, method, url, await signService(service), type, payload);
+/** A market id longer than the router takes. */
+const LONG_ID = "a".repeat(513);
+
 const internalScenarios: Scenario[] = [
   [
     "POST /v1/internal/market-funding",
@@ -283,6 +324,8 @@ const internalScenarios: Scenario[] = [
   ["POST /v1/internal/market-funding", 401, (x) => fund(x, MARKET_2, 100, { service: null })],
   ["POST /v1/internal/market-funding", 403, (x) => fund(x, MARKET_2, 100, { service: "payments" })],
   ["POST /v1/internal/market-funding", 409, (x) => fund(x, POOR_MARKET, 100, { creatorId: "poor-creator" })],
+  ["POST /v1/internal/market-funding", 413, (x) => internalRaw(x, "POST", FUNDING, "markets", "application/json", oversized(64))],
+  ["POST /v1/internal/market-funding", 415, (x) => internalRaw(x, "POST", FUNDING, "markets", "application/xml", "<body/>")],
   ["POST /v1/internal/market-funding", 422, (x) => fund(x, FUNDED_MARKET, 101, { creatorId: "admin-funding" })],
   ["POST /v1/internal/market-funding", 503, (x) => withoutKeys(x, () => fund(x, MARKET_2, 100))],
   ["POST /v1/internal/debits", 200, (x) => debit(x, WITHDRAWAL_1, 10)],
@@ -290,6 +333,8 @@ const internalScenarios: Scenario[] = [
   ["POST /v1/internal/debits", 401, (x) => debit(x, WITHDRAWAL_2, 10, { service: null })],
   ["POST /v1/internal/debits", 403, (x) => debit(x, WITHDRAWAL_2, 10, { service: "markets" })],
   ["POST /v1/internal/debits", 409, (x) => debit(x, WITHDRAWAL_2, 100_000)],
+  ["POST /v1/internal/debits", 413, (x) => internalRaw(x, "POST", DEBITS, "payments", "application/json", oversized(64))],
+  ["POST /v1/internal/debits", 415, (x) => internalRaw(x, "POST", DEBITS, "payments", "application/xml", "<body/>")],
   ["POST /v1/internal/debits", 422, (x) => debit(x, WITHDRAWAL_1, 11)],
   ["POST /v1/internal/debits", 503, (x) => withoutKeys(x, () => debit(x, WITHDRAWAL_2, 10))],
   ["GET /v1/internal/markets", 200, (x) => internal(x, "GET", `${MARKETS}?status=open`, "market-maker")],
@@ -302,6 +347,7 @@ const internalScenarios: Scenario[] = [
   ["GET /v1/internal/markets/{marketId}/bot-book", 401, (x) => internal(x, "GET", bookUrl(MARKET_1), null)],
   ["GET /v1/internal/markets/{marketId}/bot-book", 403, (x) => internal(x, "GET", bookUrl(MARKET_1), "payments")],
   ["GET /v1/internal/markets/{marketId}/bot-book", 404, (x) => internal(x, "GET", bookUrl(UNKNOWN_MARKET), "market-maker")],
+  ["GET /v1/internal/markets/{marketId}/bot-book", 414, (x) => internal(x, "GET", bookUrl(LONG_ID), "market-maker")],
   ["GET /v1/internal/markets/{marketId}/bot-book", 503, (x) => withoutKeys(x, () => internal(x, "GET", bookUrl(MARKET_1), "market-maker"))],
   [
     "PUT /v1/internal/markets/{marketId}/bot-orders",
@@ -316,6 +362,9 @@ const internalScenarios: Scenario[] = [
   ["PUT /v1/internal/markets/{marketId}/bot-orders", 403, (x) => putBook(x, MARKET_1, 0, [], "markets")],
   ["PUT /v1/internal/markets/{marketId}/bot-orders", 404, (x) => putBook(x, UNKNOWN_MARKET, 0, [])],
   ["PUT /v1/internal/markets/{marketId}/bot-orders", 409, (x) => putBook(x, MARKET_1, 9999, [])],
+  ["PUT /v1/internal/markets/{marketId}/bot-orders", 413, (x) => internalRaw(x, "PUT", ordersUrl(MARKET_1), "market-maker", "application/json", oversized(64))],
+  ["PUT /v1/internal/markets/{marketId}/bot-orders", 414, (x) => putBook(x, LONG_ID, 0, [])],
+  ["PUT /v1/internal/markets/{marketId}/bot-orders", 415, (x) => internalRaw(x, "PUT", ordersUrl(MARKET_1), "market-maker", "application/xml", "<offers/>")],
   ["PUT /v1/internal/markets/{marketId}/bot-orders", 503, (x) => withoutKeys(x, () => putBook(x, MARKET_1, 0, []))],
 ];
 
@@ -323,7 +372,8 @@ const internalScenarios: Scenario[] = [
 function expectHeaders(path: string, answer: Answer): void {
   if (!path.startsWith("/v1/")) return;
   expect(answer.headers["cache-control"]).toBe("private, no-store");
-  expect(answer.headers["x-correlation-id"]).toMatch(/^[0-9a-f-]{36}$/);
+  // The router turns a 414 down before any hook runs, so that answer has no correlation id.
+  if (answer.status !== 414) expect(answer.headers["x-correlation-id"]).toMatch(/^[0-9a-f-]{36}$/);
   if (answer.status === 503) expect(Number(answer.headers["retry-after"])).toBeGreaterThan(0);
   if (answer.status === 401 && path.startsWith("/v1/trading/")) expect(answer.headers["www-authenticate"]).toContain("Bearer");
 }
@@ -618,7 +668,8 @@ describe("markets' contract of the funding call", () => {
 
   it("knows every status trading documents for the call", () => {
     const known = documentedStatuses(marketsFundingContract, FUNDING, "post");
-    for (const status of documentedStatuses(internalOpenapi, FUNDING, "post")) expect(known, `status ${status}`).toContain(status);
+    const trading = documentedStatuses(internalOpenapi, FUNDING, "post").filter((status) => !BODY_REFUSALS.includes(status));
+    for (const status of trading) expect(known, `status ${status}`).toContain(status);
   });
 
   it("is answered the way markets reads it, and the refusals leave the creator's credits alone", async () => {
@@ -685,7 +736,7 @@ describe("payments' contract of the debit call", () => {
     const payments = documentedStatuses(paymentsDebitContract, DEBITS, "post");
     expect(payments.filter((status) => !trading.includes(status))).toEqual([]);
     expect(trading).toContain(422);
-    expect(trading.filter((status) => !payments.includes(status) && status !== 422)).toEqual([]);
+    expect(trading.filter((status) => !payments.includes(status) && status !== 422 && !BODY_REFUSALS.includes(status))).toEqual([]);
   });
 
   it("is answered the way payments reads it: both final answers are final, and the rest says when to retry", async () => {

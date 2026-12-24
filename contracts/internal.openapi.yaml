@@ -78,6 +78,11 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/MarketFundingRequest'
+            example:
+              marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+              tenantId: 019ac011-5a3c-7e90-a1d4-3b8f6c2e7d55
+              creatorId: 5b0c1a5e-2f5d-4c0e-9a41-6f0f3c7d2b18
+              amount: 1000
       responses:
         '201':
           description: The market was funded by this call.
@@ -85,12 +90,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MarketFunding'
+              example:
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                amount: 1000
+                fundedAt: '2026-12-01T09:09:58.000Z'
         '200':
           description: An earlier call with the same key and body already funded the market. Nothing was charged again.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/MarketFunding'
+              example:
+                marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                amount: 1000
+                fundedAt: '2026-12-01T09:09:58.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -107,12 +120,41 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                insufficient_credits:
+                  value:
+                    type: urn:chance:problem:insufficient-credits
+                    title: Conflict
+                    status: 409
+                    detail: The creator's balance is lower than the funding
+                    instance: /v1/internal/market-funding
+                    code: insufficient_credits
+                    withdrawableCredits: 0
+                market_closed:
+                  value:
+                    type: urn:chance:problem:market-closed
+                    title: Conflict
+                    status: 409
+                    detail: The market is closed
+                    instance: /v1/internal/market-funding
+                    code: market_closed
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: The market was already funded with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:idempotency-key-reused
+                title: Unprocessable Entity
+                status: 422
+                detail: The Idempotency-Key was used before with another request
+                instance: /v1/internal/market-funding
+                code: idempotency_key_reused
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/internal/debits:
@@ -148,6 +190,11 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/DebitRequest'
+            example:
+              withdrawalId: 019ad41a-2b63-7f19-8d04-7c5a1e9b3f42
+              tenantId: 019ac011-5a3c-7e90-a1d4-3b8f6c2e7d55
+              userId: c7a94f02-6b1d-4f8e-a3c5-2d9e8b147f60
+              amount: 25
       responses:
         '200':
           description: The credits are debited, either by this call or by an earlier one with the same `withdrawalId`.
@@ -155,6 +202,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DebitResult'
+              example:
+                withdrawalId: 019ad41a-2b63-7f19-8d04-7c5a1e9b3f42
+                status: debited
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -167,12 +217,30 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:insufficient-credits
+                title: Conflict
+                status: 409
+                detail: The user's credits are too few for this withdrawal
+                instance: /v1/internal/debits
+                code: insufficient_credits
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           description: The `withdrawalId` was already debited or refused with a different body (code `idempotency_key_reused`).
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:idempotency-key-reused
+                title: Unprocessable Entity
+                status: 422
+                detail: The Idempotency-Key was used before with another request
+                instance: /v1/internal/debits
+                code: idempotency_key_reused
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/internal/markets:
@@ -212,6 +280,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BotMarketPage'
+              example:
+                items:
+                  - marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                    tenantId: 019ac011-5a3c-7e90-a1d4-3b8f6c2e7d55
+                    status: open
+                    version: 1
+                    closeTime: '2026-12-31T12:00:00.000Z'
+                    startingPriceMicro: 350000
+                    fundingMicro: 1000000000
+                    tradeSequence: 2
+                nextCursor: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -235,6 +314,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BotBook'
+              example:
+                market:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  tenantId: 019ac011-5a3c-7e90-a1d4-3b8f6c2e7d55
+                  status: open
+                  version: 1
+                  closeTime: '2026-12-31T12:00:00.000Z'
+                  startingPriceMicro: 350000
+                  fundingMicro: 1000000000
+                  tradeSequence: 2
+                holdings:
+                  balanceMicro: 57200000
+                  yesMicro: 880000000
+                  noMicro: 980000000
+                offers:
+                  - side: 'YES'
+                    priceMicro: 400000
+                    sharesMicro: 180000000
+                  - side: 'NO'
+                    priceMicro: 660000
+                    sharesMicro: 80000000
+                  - side: 'NO'
+                    priceMicro: 700000
+                    sharesMicro: 200000000
+                tradeSequence: 2
+                offersPricedOnSequence: 0
+                maxOffersPerSide: 10
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -243,6 +349,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/internal/markets/{marketId}/bot-orders:
@@ -277,6 +385,21 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ReplaceBotOrdersRequest'
+            example:
+              basedOnSequence: 2
+              offers:
+                - side: 'YES'
+                  priceMicro: 360000
+                  sharesMicro: 100000000
+                - side: 'YES'
+                  priceMicro: 400000
+                  sharesMicro: 200000000
+                - side: 'NO'
+                  priceMicro: 660000
+                  sharesMicro: 100000000
+                - side: 'NO'
+                  priceMicro: 700000
+                  sharesMicro: 200000000
       responses:
         '200':
           description: The book after the replacement.
@@ -284,6 +407,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BotBook'
+              example:
+                market:
+                  marketId: 019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10
+                  tenantId: 019ac011-5a3c-7e90-a1d4-3b8f6c2e7d55
+                  status: open
+                  version: 1
+                  closeTime: '2026-12-31T12:00:00.000Z'
+                  startingPriceMicro: 350000
+                  fundingMicro: 1000000000
+                  tradeSequence: 2
+                holdings:
+                  balanceMicro: 57200000
+                  yesMicro: 880000000
+                  noMicro: 980000000
+                offers:
+                  - side: 'YES'
+                    priceMicro: 360000
+                    sharesMicro: 100000000
+                  - side: 'YES'
+                    priceMicro: 400000
+                    sharesMicro: 200000000
+                  - side: 'NO'
+                    priceMicro: 660000
+                    sharesMicro: 100000000
+                  - side: 'NO'
+                    priceMicro: 700000
+                    sharesMicro: 200000000
+                tradeSequence: 2
+                offersPricedOnSequence: 2
+                maxOffersPerSide: 10
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -302,6 +455,42 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                stale_sequence:
+                  value:
+                    type: urn:chance:problem:stale-sequence
+                    title: Conflict
+                    status: 409
+                    detail: A trade happened since basedOnSequence; read the book again
+                    instance: /v1/internal/markets/019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10/bot-orders
+                    code: stale_sequence
+                    tradeSequence: 2
+                market_not_open:
+                  value:
+                    type: urn:chance:problem:market-not-open
+                    title: Conflict
+                    status: 409
+                    detail: The market is resolved
+                    instance: /v1/internal/markets/019ad1b9-4f20-7a8d-9c31-6e4b2a0f8d57/bot-orders
+                    code: market_not_open
+                    marketStatus: resolved
+                insufficient_holdings:
+                  value:
+                    type: urn:chance:problem:insufficient-holdings
+                    title: Conflict
+                    status: 409
+                    detail: The bot account cannot back 5000000000 offered microshares of YES (it can deliver 937200000)
+                    instance: /v1/internal/markets/019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10/bot-orders
+                    code: insufficient_holdings
+                    side: 'YES'
+                    offeredMicro: 5000000000
+                    availableMicro: 937200000
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
@@ -324,29 +513,120 @@ components:
 
   responses:
     BadRequest:
-      description: The request failed validation (code `validation_failed` or `crossed_offers`). `errors` lists the offending fields.
+      description: The request failed validation (code `validation_failed` or `crossed_offers`, and `errors` lists the offending fields), or the body is not valid JSON (`bad_request`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            validation_failed:
+              value:
+                type: urn:chance:problem:validation-failed
+                title: Bad Request
+                status: 400
+                detail: The request is invalid
+                instance: /v1/internal/market-funding
+                code: validation_failed
+                errors:
+                  - field: Idempotency-Key
+                    message: The Idempotency-Key header must equal the marketId
+            crossed_offers:
+              value:
+                type: urn:chance:problem:crossed-offers
+                title: Bad Request
+                status: 400
+                detail: The cheapest YES and the cheapest NO offer together cost less than 1 credit
+                instance: /v1/internal/markets/019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10/bot-orders
+                code: crossed_offers
+                errors:
+                  - field: offers
+                    message: The cheapest YES and the cheapest NO offer together cost less than 1 credit
+            bad_request:
+              value:
+                type: urn:chance:problem:bad-request
+                title: Bad Request
+                status: 400
+                detail: Body is not valid JSON but content-type is set to 'application/json'
+                instance: /v1/internal/market-funding
+                code: bad_request
     Unauthorized:
       description: No service token was sent, or it is not valid.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:unauthorized
+            title: Unauthorized
+            status: 401
+            detail: A bearer token is required
+            instance: /v1/internal/market-funding
+            code: unauthorized
     Forbidden:
       description: The token's client is not the one this endpoint accepts (code `forbidden`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:forbidden
+            title: Forbidden
+            status: 403
+            detail: The token belongs to another client than this endpoint admits
+            instance: /v1/internal/market-funding
+            code: forbidden
     NotFound:
       description: Trading has no market with this id (code `not_found`).
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:not-found
+            title: Not Found
+            status: 404
+            detail: No such market
+            instance: /v1/internal/markets/019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10/bot-book
+            code: not_found
+    PayloadTooLarge:
+      description: The request body is larger than 64 KiB (code `bad_request`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:bad-request
+            title: Payload Too Large
+            status: 413
+            detail: Request body is too large
+            instance: /v1/internal/market-funding
+            code: bad_request
+    UriTooLong:
+      description: A path parameter is longer than 512 characters (code `uri_too_long`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:uri-too-long
+            title: URI Too Long
+            status: 414
+            detail: A path parameter is too long
+            instance: /v1/internal/markets/019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10-019ad2e0-13f7-7c44-8a6b-0d9e2f5b7a10/bot-book
+            code: uri_too_long
+    UnsupportedMediaType:
+      description: The body is of a media type the service does not read (code `bad_request`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:bad-request
+            title: Unsupported Media Type
+            status: 415
+            detail: Unsupported Media Type
+            instance: /v1/internal/market-funding
+            code: bad_request
     ServiceUnavailable:
       description: |
         The outcome is not final. Repeat the identical request after the `Retry-After` time. Possible codes are
@@ -360,6 +640,23 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            identity_provider_unavailable:
+              value:
+                type: urn:chance:problem:identity-provider-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The signing keys of the identity provider cannot be fetched; try again shortly
+                instance: /v1/internal/market-funding
+                code: identity_provider_unavailable
+            concurrent_update:
+              value:
+                type: urn:chance:problem:concurrent-update
+                title: Service Unavailable
+                status: 503
+                detail: The accounts changed while the request was decided; try again
+                instance: /v1/internal/debits
+                code: concurrent_update
 
   schemas:
     Side:
