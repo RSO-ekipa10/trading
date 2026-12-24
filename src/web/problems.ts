@@ -136,6 +136,8 @@ export function frameworkErrorHandler(error: FastifyError, request: FastifyReque
   noStoreForApi(request, reply);
   const spec = frameworkSpec(typeof error.statusCode === "number" ? error.statusCode : 500);
   respond(reply, answerWith(request, spec));
+  // No hook runs for this answer, so the metrics are told here.
+  request.server.recordFrameworkError?.(request, reply);
 }
 
 function answerFor(error: FastifyError | HttpError | UseCaseError, request: FastifyRequest): Answer {

@@ -21,7 +21,7 @@ function answerTo(error: Partial<FastifyError>, url: string): { status: number; 
       return reply;
     },
   };
-  frameworkErrorHandler(error as FastifyError, { url } as FastifyRequest, reply as unknown as FastifyReply);
+  frameworkErrorHandler(error as FastifyError, { url, server: {} } as FastifyRequest, reply as unknown as FastifyReply);
   return sent;
 }
 

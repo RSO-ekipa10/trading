@@ -407,7 +407,9 @@ platform (prom-client 15).
 - The HTTP series cover the public and the internal port. **gRPC calls are not in them**: a debit over gRPC shows only
   in the logs.
 - `route` is the route's template (`/v1/trading/orders`), or `unmatched` when no route matched, so an id or a raw URL
-  never becomes a label value.
+  never becomes a label value. A URL that
+  Fastify cannot route (400 for a broken percent-encoding, 414 for a path parameter over 512 characters) is answered
+  before any hook and counts as `unmatched` too.
 - `tenant` is the organization of the user token the service verified, or `none`: no token, a rejected one, one without
   an organization, or a service's token on the internal port. It is never read from a header or the body.
 - The duration histogram has no `tenant` label. A histogram is 14 series for each combination of labels, and anybody can
