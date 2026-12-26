@@ -10,6 +10,13 @@ metadata:
     {{- include "trading.labels" . | nindent 4 }}
   name: {{ $fullname }}
 spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # The database role has 10 connections, which leaves none for a third Pod beside two. A Pod that is still stopping
+      # can overlap its replacement for a moment; the new one then tries again until connections are free.
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     metadata:
       annotations:

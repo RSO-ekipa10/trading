@@ -198,9 +198,10 @@ other and debits nothing twice.
 - The caller sends the service token of `payments` as `authorization: Bearer <token>` metadata. It is checked as on the
   internal port, and every other client is refused.
 - Clients dial `dns:///trading-grpc.<namespace>.svc.cluster.local:8082` with the `round_robin` policy. `trading-grpc` is
-  a headless Service, so the name resolves to every ready Pod. Through `trading`, one long-lived HTTP/2 connection would
-  pin all calls of a client to one Pod. The server ends a connection after about five minutes (calls in flight get 30
-  seconds more), so a client resolves the name again and finds new Pods.
+  a headless Service, so the name resolves to every ready Pod, in prod to both, and `round_robin` spreads the debits over
+  them. Through `trading`, one long-lived HTTP/2 connection would pin all calls of a client to one Pod. The server ends a
+  connection after about five minutes (`grpc.max_connection_age_ms`; calls in flight get 30 seconds more), so a client
+  resolves the name again and finds the new Pods after a rollout.
 - The server also has the standard `grpc.health.v1.Health` service ([`contracts/health.proto`](contracts/health.proto)),
   without a token. `Check` answers `SERVING`, and `NOT_SERVING` from the start of the drain on SIGTERM: the Pod still
   answers calls, but new ones belong elsewhere. `Watch` and `List` answer `UNIMPLEMENTED`.
@@ -609,8 +610,15 @@ the organization secret `TRADING_ENV` and which holds `DATABASE_URL`; the refere
 lints without it. The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
 connection, which is below the probe's timeout of 4 seconds.
 
-The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081, `grpc` 8082), the headless Service
-`trading-grpc` (`grpc` only), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted into the
+In prod two Pods run (ADR-063), so orders, quotes and debits go on while one is lost or replaced. A PodDisruptionBudget
+keeps one of them through a node drain; the chart leaves it out with a single replica, where it would block every drain.
+A rollout replaces one Pod at a time and starts no third (`maxSurge: 0`). The database role has 10 connections: in prod
+each Pod opens up to 4 (`DATABASE_POOL_MAX`), which leaves 2 for a command run beside them (see "Commands"). The schema
+refuses more than two replicas for the same reason. A Pod that is still stopping can overlap its replacement for a
+moment, and with all connections taken the new one tries again until some are free.
+
+The chart (`helm`) creates a Deployment, a PodDisruptionBudget (with two replicas), a Service (`http` 8080, `internal`
+8081, `grpc` 8082), the headless Service `trading-grpc` (`grpc` only), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted into the
 Pod, and a `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The
 chart's schema bounds `SHUTDOWN_DELAY_MS`, `RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and
 refuses `APP_ENV=local`, so a bad value fails `helm lint` and not the rollout. The chart takes `image.digest`; with it

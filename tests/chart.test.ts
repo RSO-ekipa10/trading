@@ -89,6 +89,37 @@ describe("the startup probe", () => {
   });
 });
 
+describe("two replicas", () => {
+  it("run in prod, one by default, and never more: the database role has connections for two Pods", () => {
+    const schema = JSON.parse(chartFile("helm/values.schema.json")) as { properties: { replicaCount: { minimum: number; maximum: number } } };
+    const poolMax = Number(/^ {2}DATABASE_POOL_MAX: "(\d+)"\r?$/m.exec(chartFile("helm/values-prod.yaml"))?.[1]);
+    expect(chartFile("helm/values-prod.yaml")).toMatch(/^replicaCount: 2\r?$/m);
+    expect(chartFile("helm/values.yaml")).toMatch(/^replicaCount: 1\r?$/m);
+    expect(schema.properties.replicaCount).toMatchObject({ minimum: 1, maximum: 2 });
+    // The commands open a pool of 2 beside the Pods.
+    for (const command of ["seed-credits", "replay", "parked"]) expect(chartFile(`src/${command}.ts`)).toContain("createPool(url, 2, logger)");
+    expect(schema.properties.replicaCount.maximum * poolMax + 2).toBe(10);
+  });
+
+  it("are replaced one at a time, without a third Pod", () => {
+    expect(chartFile("helm/templates/deployment.yaml").replace(/\r\n/g, "\n")).toMatch(
+      /^ {2}strategy:\n {4}type: RollingUpdate\n {4}rollingUpdate:\n(?: {6}#.*\n)* {6}maxSurge: 0\n {6}maxUnavailable: 1$/m,
+    );
+  });
+
+  it("keep one Pod through a drain; a single replica has no budget, which would block every drain", () => {
+    const pdb = chartFile("helm/templates/pdb.yaml").replace(/\r\n/g, "\n");
+    const [beforeGuard, guarded] = pdb.split("{{- if gt (int .Values.replicaCount) 1 }}\n");
+    expect(beforeGuard).not.toContain("kind:");
+    expect(guarded).toContain("kind: PodDisruptionBudget\n");
+    expect(guarded).toMatch(/^ {2}minAvailable: 1$/m);
+    expect(guarded).toContain('matchLabels:\n      {{- include "trading.selectorLabels" . | nindent 6 }}\n{{- end }}');
+    // The Pod of `helm test` has these labels too.
+    expect(guarded).toContain("matchExpressions:\n      - { key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }\n");
+    expect(chartFile("helm/templates/tests/smoke-test.yaml")).toContain("app.kubernetes.io/component: smoke-test");
+  });
+});
+
 describe("the headless Service of the gRPC port", () => {
   it("has no cluster address, so DNS lists the Pods, and only the gRPC port", () => {
     const service = chartFile("helm/templates/service-grpc.yaml").replace(/\r\n/g, "\n");

@@ -32,7 +32,7 @@
   "required": ["image", "replicaCount", "service", "metrics", "existingSecret", "env", "runtime", "resources", "probes", "networkPolicy", "smokeTest"],
   "additionalProperties": false,
   "properties": {
-    "replicaCount": { "type": "integer", "minimum": 1, "maximum": 5 },
+    "replicaCount": { "type": "integer", "description": "Each Pod opens up to DATABASE_POOL_MAX connections (4 in prod) and the database role has 10, so no more than two Pods.", "minimum": 1, "maximum": 2 },
     "image": {
       "type": "object",
       "required": ["repository", "tag"],

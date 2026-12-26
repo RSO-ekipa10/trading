@@ -1,8 +1,12 @@
 # Prod overrides on top of values.yaml (same resources); the pipeline sets the image values.
-replicaCount: 1
+# One Pod can go, in a drain or a rollout, and the other serves (ADR-063).
+replicaCount: 2
 
 env:
   APP_ENV: production
+  # The database role has 10 connections: 4 for each of the two Pods, and 2 for a command run beside them (seed:credits,
+  # replay, parked).
+  DATABASE_POOL_MAX: "4"
   # The issuer is the identity provider's public address, known only to the pipeline, which passes env.AUTH_ISSUER with
   # the host. Empty here, so a deploy without it stops at the start of the service.
   AUTH_ISSUER: ""
