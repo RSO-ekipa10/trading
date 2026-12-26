@@ -59,20 +59,36 @@ describe("runtime settings in the chart", () => {
     for (const value of outside) expect(accepts(pattern, value), value).toBe(false);
   });
 
-  it("reads the secret settings from the optional Secret named in existingSecret and keeps DATABASE_URL out of the ConfigMap values", () => {
-    const schemaText = chartFile("helm/values.schema.json");
-    expect(chartFile("helm/templates/deployment.yaml")).toContain("secretRef: { name: {{ .Values.existingSecret }}, optional: true }");
-    expect(chartFile("helm/values.yaml")).toMatch(/^existingSecret: trading-env$/m);
-    expect(JSON.parse(schemaText)).toMatchObject({ required: expect.arrayContaining(["existingSecret"]) as unknown });
-    expect(schemaText).toMatch(/"enum": \[[^\]]*"DATABASE_URL"/);
-  });
-
   it("mounts the runtime ConfigMap as a directory and keeps it out of the checksum of the environment ConfigMap", () => {
     const deployment = chartFile("helm/templates/deployment.yaml");
     expect(deployment).toContain('mountPath: {{ include "trading.runtimeDir" . }}');
     expect(deployment).not.toMatch(/subPath:/);
     expect(deployment).toContain('"/configmap.yaml") . | sha256sum');
     expect(deployment).not.toContain("runtime-configmap.yaml");
+  });
+});
+
+// Without any one of these the chart still renders, and the secrets are back in the environment or cannot be read.
+describe("the Secret as files", () => {
+  const deployment = chartFile("helm/templates/deployment.yaml").replace(/\r\n/g, "\n");
+  const schema = JSON.parse(chartFile("helm/values.schema.json")) as { required: string[]; properties: { env: { propertyNames: { not: { enum: string[] } } } } };
+
+  it("is no part of the environment: only the ConfigMap is, and it takes neither DATABASE_URL nor SECRETS_DIR", () => {
+    expect(deployment).toMatch(/^ {10}envFrom:\n {12}- configMapRef: .*\n {10}env:\n {12}- \{ name: SECRETS_DIR, value: \/run\/secrets\/app \}\n {10}\S/m);
+    expect(deployment).not.toMatch(/secretRef|secretKeyRef/);
+    expect(schema.properties.env.propertyNames.not.enum).toEqual(expect.arrayContaining(["DATABASE_URL", "SECRETS_DIR"]));
+  });
+
+  it("is a volume of the Secret that existingSecret names, which may be missing, mounted read-only where SECRETS_DIR says", () => {
+    expect(deployment).toMatch(/^ {8}- name: app-secrets\n {10}secret: \{ secretName: \{\{ \.Values\.existingSecret \}\}, optional: true, defaultMode: 0400 \}$/m);
+    expect(deployment).toMatch(/^ {12}- \{ name: app-secrets, mountPath: \/run\/secrets\/app, readOnly: true \}$/m);
+    expect(chartFile("helm/values.yaml")).toMatch(/^existingSecret: trading-env\r?$/m);
+    expect(schema.required).toContain("existingSecret");
+  });
+
+  it("belongs to the group the service runs as: the files are root's and closed to everybody else", () => {
+    expect(chartFile("helm/templates/_helpers.tpl")).toContain("runAsGroup: {{ . }}");
+    expect(deployment).toMatch(/include "trading\.podSecurityContext" 1000 \| nindent 8 \}\}\n(?: {8}#.*\n)* {8}fsGroup: 1000$/m);
   });
 });
 

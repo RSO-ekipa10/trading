@@ -28,11 +28,18 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         {{- include "trading.podSecurityContext" 1000 | nindent 8 }}
+        # Group of the mounted Secret's files, which belong to root.
+        fsGroup: 1000
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
         - name: runtime
           configMap: { name: {{ include "trading.runtimeConfigMap" . }} }
+        # Files, not environment variables, which every child process inherits (ADR-064). The service reads them only at
+        # start, so a changed Secret has to restart the Pods. Without the Secret the directory is empty, and the service
+        # stops and names what it lacks.
+        - name: app-secrets
+          secret: { secretName: {{ .Values.existingSecret }}, optional: true, defaultMode: 0400 }
       terminationGracePeriodSeconds: 30
       containers:
         - name: trading
@@ -49,7 +56,8 @@ spec:
               containerPort: {{ .Values.metrics.port }}
           envFrom:
             - configMapRef: { name: {{ $fullname }} }
-            - secretRef: { name: {{ .Values.existingSecret }}, optional: true }
+          env:
+            - { name: SECRETS_DIR, value: /run/secrets/app }
           {{- /* All probes ask the public port: the gRPC port is bound at start and a Pod that cannot bind it exits. */}}
           {{- range $kind := list "startup" "readiness" "liveness" }}
           {{ $kind }}Probe:
@@ -61,6 +69,7 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            - { name: app-secrets, mountPath: /run/secrets/app, readOnly: true }
             {{- /* A directory and not a subPath mount, because the kubelet swaps a link inside it on every update; a subPath mount keeps the first content. */}}
             - { name: runtime, mountPath: {{ include "trading.runtimeDir" . }}, readOnly: true }
   selector:

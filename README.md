@@ -33,7 +33,7 @@ the same in every Node service of the platform.
 | `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
 | `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
-| `SECRETS_DIR` | none | The directory with the secret settings as files, one per key; without it all settings come from the environment, as in a local run |
+| `SECRETS_DIR` | none | The directory with the secret settings as files, one per key; the chart sets it to where it mounts the Secret. Without it all settings come from the environment, as in a local run |
 | `DATABASE_URL` | required (local: none, the data stays in memory) | The PostgreSQL connection string, login included: `postgres://user:password@host:5432/trading`. It is a secret and never goes into the chart's ConfigMap |
 | `DATABASE_POOL_MAX` | `5` | Most connections one process opens (1 to 50) |
 | `NATS_URL` | required (local: none, events are only logged) | The NATS server with JetStream, `nats://host:4222` or `tls://host:4222` |
@@ -632,8 +632,17 @@ production dependencies, exposes ports 8080, 8081, 8082 and 9464, and runs as a 
 `docker build -t trading .` builds it.
 
 Settings that are secrets reach the Pod through the Secret `trading-env` (`existingSecret`), which `deployments` creates from
-the organization secret `TRADING_ENV` and which holds `DATABASE_URL`; the reference is optional, so the chart renders and
-lints without it. The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
+the organization secret `TRADING_ENV` and which holds `DATABASE_URL`. The chart mounts it read-only at `/run/secrets/app`,
+one file per key, open to root and the service's group only. So no secret is in the environment of the process, where
+child processes and anything that prints the environment would get it. The Secret is optional, so the chart renders and
+lints without it. The service reads the files only at start: whoever changes the Secret by hand restarts it with
+`kubectl rollout restart deployment/trading -n prod`. To see which keys are there, without their values:
+
+```bash
+kubectl exec -n prod deploy/trading -- ls /run/secrets/app
+```
+
+The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
 connection, which is below the probe's timeout of 4 seconds.
 
 In prod two Pods run (ADR-063), so orders, quotes and debits go on while one is lost or replaced. A PodDisruptionBudget
