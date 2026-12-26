@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { withClient } from "../../src/adapters/postgres/connection.js";
@@ -968,6 +968,35 @@ describe("the shared repositories", () => {
     expect(await relay.runOnce()).toEqual({ published: 0, failed: true });
     expect((await pool.query("SELECT attempts, last_error FROM shared.outbox WHERE id = $1", [later])).rows[0]).toEqual({ attempts: 1, last_error: "The in-memory publisher was told to fail" });
     expect(await relay.runOnce()).toEqual({ published: 1, failed: false });
+  });
+
+  it("relay: two instances that poll one outbox publish every row once and in order, also after one of them is gone", async () => {
+    await runMigrations(pool, logger);
+    await pool.query("DELETE FROM shared.outbox");
+    const ids = Array.from({ length: 40 }, (_, n) => `00000000-0000-7000-8000-00000000d0${n.toString(16).padStart(2, "0")}`);
+    const write = async (from: number, to: number): Promise<void> => {
+      for (const [index, id] of ids.slice(from, to).entries()) await store.transaction((r) => r.outbox.add(message(id, from + index)));
+    };
+
+    const memory = new MemoryEventPublisher();
+    const sent = (count: number): Promise<void> => vi.waitFor(() => expect(memory.published.length).toBeGreaterThanOrEqual(count), { timeout: 20_000, interval: 10 });
+    const options = { store, publisher: memory, clock: { now: () => now }, logger, pollMs: 5, batchSize: 3, streamMaxAgeMs: 7 * 86_400_000 };
+    const relays = [new OutboxRelay(options), new OutboxRelay(options)] as const;
+    for (const relay of relays) relay.start();
+    try {
+      await write(0, 20);
+      await sent(10);
+      await relays[0].stop();
+      await write(20, 40);
+      await sent(40);
+      // Long enough for a second publish of a row that was not marked.
+      await sleep(100);
+    } finally {
+      await Promise.all(relays.map((relay) => relay.stop()));
+    }
+
+    expect(memory.published.map(({ messageId }) => messageId)).toEqual(ids);
+    expect((await pool.query("SELECT count(*)::int AS n FROM shared.outbox WHERE published_at IS NULL")).rows[0]).toEqual({ n: 0 });
   });
 
   it("inbox: records an event once per consumer and purges the old entries", async () => {

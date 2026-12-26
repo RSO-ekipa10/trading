@@ -374,6 +374,23 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
 - **Start order.** The service serves without the broker. A stream that does not exist yet (its owner starts later), a
   refused connection or a consumer that cannot be made is logged and tried again every five seconds.
 
+## Two replicas
+
+In prod two Pods run the same process, and no use case keeps a state or a lock of its own in memory: what has to be
+exclusive is decided in the database.
+
+- **Requests and gRPC debits**: any Pod takes any of them. Row locks, the versions of the ledger and the idempotency keys
+  decide between two Pods as they do between two requests of one.
+- **Outbox relay**: both poll, and a session advisory lock lets one read and publish at a time, which keeps the order.
+  The lock ends with its connection, so the other Pod goes on when one is lost. After the loss of a whole node the
+  database notices only when TCP keepalive gives up on the connection; until then events are late, not lost.
+- **Consumers**: both pull from the same durable consumers and the broker gives a message to one of them. The inbox and
+  the ledger's business keys make a second delivery change nothing.
+- **Housekeeping**: both delete what is past its age once an hour; the second finds nothing left.
+- **Migrations and new tenants**: one advisory lock, so the Pods take turns.
+- **Runtime file**: each Pod reads its own mount, so after a change the two may differ for up to about a minute, for
+  example with `ORDERS_ENABLED=false`: one still takes orders while the other refuses them.
+
 ## Health probes
 
 On the public port, without a token:
@@ -560,15 +577,16 @@ out of the coverage threshold, because only a server can run them; so are the th
 only read their arguments.
 
 `npm run test:integration` starts PostgreSQL 18 and NATS with Testcontainers and is not part of `npm test`. Against NATS
-it checks the stream and the consumers as the broker sees them, and that three relays on one store put 30 events on the
-stream in the order of writing, one at a time and each once. Against PostgreSQL it covers the migrations (order by
-number, checksums, several instances starting at once, a new tenant under load, a failed provisioning leaving nothing
-behind), the constraints of every table, each repository, a connection that dies in a transaction, and the real use
-cases called at the same time on one market: orders with repeated keys, funding racing the market's events, settlement
-racing orders, refunds racing withdrawals, a replay racing appends, repeated money events, the market maker's
-replacement racing orders, and sales racing each other, orders, a replacement and the resolution. After each race the
-tests check that no balance or holding is negative, that the credits are conserved, that the replay finds every
-projection equal and that the database reported no deadlock.
+it checks the stream and the consumers as the broker sees them, that three relays on one store put 30 events on the
+stream in the order of writing, one at a time and each once, and that two instances share one durable consumer and
+credit every deposit once. Against PostgreSQL it covers two relays that poll one outbox, one of them stopped halfway,
+the migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
+provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
+transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
+market's events, settlement racing orders, refunds racing withdrawals, a replay racing appends, repeated money events,
+the market maker's replacement racing orders, and sales racing each other, orders, a replacement and the resolution.
+After each race the tests check that no balance or holding is negative, that the credits are conserved, that the replay
+finds every projection equal and that the database reported no deadlock.
 
 ## Layout
 
