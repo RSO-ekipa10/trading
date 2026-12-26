@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { MigrationLockTimeout } from "../../src/adapters/postgres/migrate.js";
 import type { Offer } from "../../src/domain/order-book.js";
 import { CREDIT, DEFAULT_OFFERS, fundInput, grant, marketClosed, openMarket, order } from "../usecases/core.js";
 import { CREATOR, MARKET_1, MARKET_2, TENANT_A, TENANT_B, TRADER } from "../support/fakes.js";
@@ -46,6 +47,17 @@ describe("a tenant that has not been announced", () => {
     expect(answer.status).toBe(409);
     expect(answer.body).toMatchObject({ code: "insufficient_credits" });
     expect(h.core.store.snapshot().tenants).toContain(unseen);
+  });
+
+  it("is no failure of the service when its schema did not get a lock in time: a funding and a debit may be repeated", async () => {
+    const ensureTenant = vi.spyOn(h.core.store, "ensureTenant").mockRejectedValue(new MigrationLockTimeout("nothing of it was kept"));
+    const answers = [
+      await callInternal(h, "POST", "/v1/internal/market-funding", { token: await signService("markets"), headers: { "idempotency-key": MARKET_3 }, body: { marketId: MARKET_3, tenantId: UNSEEN_TENANT, creatorId: CREATOR, amount: 100 } }),
+      await callInternal(h, "POST", "/v1/internal/debits", { token: await signService("payments"), body: { withdrawalId: "018f3c1e-7a00-7000-8000-0000000000d4", tenantId: UNSEEN_TENANT, userId: "nobody", amount: 5 } }),
+    ];
+    ensureTenant.mockRestore();
+
+    for (const answer of answers) expect([answer.status, answer.body?.["code"]]).toEqual([503, "database_unavailable"]);
   });
 
   it("is the one in the body of a funding and not the one in a token that names another organization", async () => {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { status } from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import { describe, expect, it } from "vitest";
+import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
 import { ConcurrentUpdate, IdempotencyKeyReused, InsufficientCredits, ValidationFailed } from "../../src/usecases/errors.js";
 import { DEBITS_PROTO_FILE, DEBITS_SERVICE, loadService } from "../../src/web/grpc/debits-proto.js";
 import { failureOf } from "../../src/web/grpc/failure.js";
@@ -59,9 +60,10 @@ describe("contracts/trading-debit.proto", () => {
       new HttpError(401, "unauthorized", ""),
       new HttpError(403, "forbidden", ""),
       new HttpError(503, "identity_provider_unavailable", ""),
+      new Error("Connection terminated unexpectedly"),
       new Error(),
     ];
-    for (const failure of errors.map(failureOf)) {
+    for (const failure of errors.map((error) => failureOf(error, databaseUnavailable))) {
       expect(text).toMatch(new RegExp(`^//\\s+${status[failure.status]}\\b`, "m"));
       expect(text).toContain(failure.problem);
     }

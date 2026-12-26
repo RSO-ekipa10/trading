@@ -630,7 +630,9 @@ components:
     ServiceUnavailable:
       description: |
         The outcome is not final. Repeat the identical request after the `Retry-After` time. Possible codes are
-        `identity_provider_unavailable` and `concurrent_update`. A tenant that trading has not seen is provisioned on
+        `identity_provider_unavailable`, `concurrent_update` and `database_unavailable` (the service's database is out of
+        reach or too busy). After the last one the request may have taken effect all the same, so it is never a refusal:
+        the repeat gets the stored result and changes nothing twice. A tenant that trading has not seen is provisioned on
         its first call from markets or payments, so this port never answers `tenant_not_ready`.
       headers:
         Retry-After:
@@ -657,6 +659,14 @@ components:
                 detail: The accounts changed while the request was decided; try again
                 instance: /v1/internal/debits
                 code: concurrent_update
+            database_unavailable:
+              value:
+                type: urn:chance:problem:database-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The service's database is out of reach or too busy; try again shortly
+                instance: /v1/internal/debits
+                code: database_unavailable
 
   schemas:
     Side:

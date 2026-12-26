@@ -5,6 +5,7 @@ import { createBaseApp } from "./context.js";
 import type { RequestMetrics } from "./context.js";
 import { authenticate } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
+import type { UnavailableCheck } from "./problems.js";
 import { registerTradingRoutes } from "./routes/trading.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
@@ -14,6 +15,8 @@ export interface PublicWebDeps {
   auth: AuthOptions;
   useCases: TradingUseCases;
   health: HealthChecks;
+  /** Which errors of the use cases mean that the database cannot be used right now. */
+  isUnavailable: UnavailableCheck;
   /** Records the request metrics; without it none are recorded. */
   metrics?: RequestMetrics;
 }
@@ -22,8 +25,8 @@ export interface PublicWebDeps {
 const MAX_BODY_BYTES = 16 * 1024;
 
 /** The public application (port 8080, gateway prefix /v1/trading). It is not started here: tests use app.inject. */
-export function buildPublicApp({ health, useCases, auth, logger, metrics }: PublicWebDeps): FastifyInstance {
-  const app = createBaseApp({ logger, bodyLimit: MAX_BODY_BYTES, metrics });
+export function buildPublicApp({ health, useCases, auth, logger, metrics, isUnavailable }: PublicWebDeps): FastifyInstance {
+  const app = createBaseApp({ logger, bodyLimit: MAX_BODY_BYTES, isUnavailable, metrics });
   registerHealthRoutes(app, health);
   registerTradingRoutes(app, useCases, authenticate(auth));
   return app;

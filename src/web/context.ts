@@ -8,6 +8,7 @@ import { v7 as uuidv7 } from "uuid";
 import type { Actor } from "../usecases/ports.js";
 import { requireMember } from "./auth.js";
 import { frameworkErrorHandler, noStoreForApi, registerProblemHandlers } from "./problems.js";
+import type { UnavailableCheck } from "./problems.js";
 
 export interface RegisteredRoute {
   method: string;
@@ -113,7 +114,7 @@ export function actorOf(request: FastifyRequest): Actor {
  * The base of both applications: request ids, correlation ids, strict body validation, problem details, the no-store
  * header of the API, the request metrics when given and the route list. Each port adds its own routes and hooks.
  */
-export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number; metrics?: RequestMetrics | undefined }): FastifyInstance {
+export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number; isUnavailable: UnavailableCheck; metrics?: RequestMetrics | undefined }): FastifyInstance {
   const logger: FastifyBaseLogger = options.logger;
   const app: FastifyInstance = Fastify({
     loggerInstance: logger,
@@ -138,6 +139,6 @@ export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number; 
     done(null, payload);
   });
 
-  registerProblemHandlers(app);
+  registerProblemHandlers(app, options.isUnavailable);
   return app;
 }

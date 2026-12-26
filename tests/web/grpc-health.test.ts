@@ -12,7 +12,7 @@ let draining = false;
 
 beforeAll(async () => {
   h = await createHarness();
-  server = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: h.core.useCases.debitWithdrawal, auth: h.serviceAuth, isDraining: () => draining });
+  server = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: h.core.useCases.debitWithdrawal, auth: h.serviceAuth, isUnavailable: () => false, isDraining: () => draining });
   client = healthClient(await server.start("127.0.0.1", 0));
 });
 afterAll(async () => {

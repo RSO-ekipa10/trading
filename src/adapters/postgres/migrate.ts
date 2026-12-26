@@ -21,8 +21,10 @@ export const MIGRATION_LOCK_TIMEOUT_MS = 2000;
 /** PostgreSQL's lock_not_available, which a lock_timeout raises. */
 const LOCK_NOT_AVAILABLE = "55P03";
 
-/** A file gave up waiting for a table; the same run can succeed a moment later. */
-export class MigrationLockTimeout extends Error {}
+/** A file gave up waiting for a table; the same run can succeed a moment later, so it counts as unavailable (unavailable.ts). */
+export class MigrationLockTimeout extends Error {
+  readonly code = LOCK_NOT_AVAILABLE;
+}
 
 const MIGRATION_FILE = /^(\d{3,})_[a-z0-9_]+\.sql$/;
 

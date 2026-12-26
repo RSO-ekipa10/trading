@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CREATOR, MARKET_1, MARKET_2, TRADER } from "../support/fakes.js";
-import { asTrader, call, createHarness, newKey, withKey } from "../support/harness.js";
+import { asTrader, call, createHarness, loseNextCommit, newKey, withKey } from "../support/harness.js";
 import type { Harness } from "../support/harness.js";
 import { samplesOf } from "../support/metrics.js";
 import { CREDIT, grant, marketClosed, openMarket } from "../usecases/core.js";
@@ -62,6 +62,25 @@ describe("the counters of trades", () => {
     expect((await buy({ marketId: MARKET_2 })).body).toMatchObject({ code: "market_not_open" });
 
     expect(await refusals()).toEqual([{ kind: "buy", reason: "market_not_open", market_status: "closed", value: 1 }]);
+  });
+
+  it.each([
+    ["an order", buy, {}],
+    ["a sale", sell, {}],
+  ] as const)("do not call %s refused whose commit got no answer: it was executed, and the repeat with its key says so", async (_what, trade, patch) => {
+    if (trade === sell) await buy();
+    const key = newKey(h.core);
+    const tradesBefore = await trades();
+    const events = () => h.core.store.repositories.outbox.claimBatch(50);
+    const written = (await events()).length;
+    loseNextCommit(h.core);
+
+    expect(await trade(patch, key)).toMatchObject({ status: 503, headers: { "retry-after": "5" }, body: { code: "database_unavailable" } });
+    expect((await trade(patch, key)).status).toBe(200);
+
+    expect(await refusals()).toEqual([]);
+    expect(await trades()).toEqual(tradesBefore);
+    expect((await events()).length).toBe(written + 1);
   });
 
   it("count a fault of the service as internal_error", async () => {

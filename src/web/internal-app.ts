@@ -3,6 +3,7 @@ import type { Logger as PinoLogger } from "pino";
 import type { InternalUseCases } from "../usecases/use-cases.js";
 import { createBaseApp } from "./context.js";
 import type { RequestMetrics } from "./context.js";
+import type { UnavailableCheck } from "./problems.js";
 import { registerInternalRoutes } from "./routes/internal.js";
 import { registerLocalEventRoutes } from "./routes/local-events.js";
 import type { LocalEventUseCases } from "./routes/local-events.js";
@@ -14,6 +15,8 @@ export interface InternalWebDeps {
   useCases: InternalUseCases;
   auth: ServiceAuthOptions;
   logger: PinoLogger;
+  /** Which errors of the use cases mean that the database cannot be used right now. */
+  isUnavailable: UnavailableCheck;
   /** Set for a run without a broker: the consumers' use cases behind POST /v1/internal/local/events. */
   local?: LocalEventUseCases | null;
   /** Records the request metrics; without it none are recorded. */
@@ -28,7 +31,7 @@ const MAX_BODY_BYTES = 64 * 1024;
  * it has no health routes: the probes ask the public port.
  */
 export function buildInternalApp(deps: InternalWebDeps): FastifyInstance {
-  const app = createBaseApp({ logger: deps.logger, bodyLimit: MAX_BODY_BYTES, metrics: deps.metrics });
+  const app = createBaseApp({ logger: deps.logger, bodyLimit: MAX_BODY_BYTES, isUnavailable: deps.isUnavailable, metrics: deps.metrics });
   const guards = { authenticate: authenticateService(deps.auth), requireClient };
   registerInternalRoutes(app, deps.useCases, guards);
   if (deps.local) registerLocalEventRoutes(app, deps.local, guards.authenticate);

@@ -138,7 +138,10 @@ from the request.
 - `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
 - `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
   (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
-  changing under the request (`concurrent_update`) or trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`).
+  changing under the request (`concurrent_update`), trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`) or
+  the database is out of reach or too busy (`database_unavailable`). After the last one an order or a sale may have been
+  executed, because the answer to its commit can be what got lost: the repeat with the same `Idempotency-Key` gets the
+  result and never trades twice.
 - An amount above `ORDER_AMOUNT_MAX` is `400`; the setting does not limit sales. A retry of an order or a sale that
   already went through answers `200` with the stored result, even after the maximum was lowered, trading was paused or
   the organization was suspended.
@@ -167,7 +170,10 @@ Callers present the token of the identity provider's client-credentials grant. I
 (signature, issuer, expiry) against `INTERNAL_AUTH_AUDIENCE`, and the claim `INTERNAL_CLIENT_CLAIM` names the service.
 Each endpoint admits exactly one service, and the tenant is never read from the token. `401` is a token that is missing
 or wrong (with `WWW-Authenticate`), `403` another service or a token of a user, `503` with `Retry-After` when the signing
-keys cannot be fetched.
+keys cannot be fetched or the database cannot be used (`database_unavailable`). The latter is never a refusal: a funding
+or a debit may have been committed, and the repeat under the same id gets the stored result. New offers may have been
+stored as well. They have no key but can be sent again as they are: the whole list is replaced, and after a trade in
+between the answer is `409 stale_sequence`, so the bot reads the book first.
 
 | Endpoint | Client | Answers |
 |---|---|---|
@@ -214,7 +220,8 @@ other and debits nothing twice.
   without a token. `Check` answers `SERVING`, and `NOT_SERVING` from the start of the drain on SIGTERM: the Pod still
   answers calls, but new ones belong elsewhere. `Watch` and `List` answer `UNIMPLEMENTED`.
 - The status codes follow the REST answers and are listed in the proto, with the trailing metadata
-  `chance-problem-code` (the `code` of the problem), `retry-after` and `x-correlation-id`.
+  `chance-problem-code` (the `code` of the problem), `retry-after` and `x-correlation-id`. A database that cannot be used
+  is `UNAVAILABLE` with `database_unavailable`: whether the credits were taken is not known, and payments asks again.
 - A caller should set a deadline. A call that is cancelled or past its deadline before the debit starts does nothing; a
   debit that has started is finished.
 
@@ -283,7 +290,8 @@ every query that comes after it, those of the version still serving included; it
   to connect), and then the start fails. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
-  and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.
+  and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind. A
+  funding or a debit whose tenant could not be set up in time is answered with `database_unavailable`.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
   older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
   takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is
@@ -444,7 +452,8 @@ platform (prom-client 15).
 - `trading_orders_refused_total` counts refused orders and sales, both by `kind`. `reason` is the `code` of the problem
   the caller got (`insufficient_credits`, `orders_paused`, ...), `internal_error` for a fault of the service, and
   `market_status` is the market's status (`funded`, `open` past its close time, `closed`, `resolved`) when `reason` is
-  `market_not_open` and the refusal is about the status, else `none`. A request refused before the use case runs (no
+  `market_not_open` and the refusal is about the status, else `none`. A trade that ended with `503 database_unavailable`
+  is in neither counter, because it may have been executed; it is in the HTTP series. A request refused before the use case runs (no
   token, not a trader, a body the schema rejects) is only in the HTTP series.
 - The two pool series are read at every scrape and exist only with a database.
 

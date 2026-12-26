@@ -12,6 +12,7 @@ import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
@@ -173,6 +174,7 @@ async function main(): Promise<void> {
   const publicApp = buildPublicApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
     health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started },
     // Orders and sales are counted on the same registry as the requests.
     useCases: countTrades(
@@ -189,10 +191,11 @@ async function main(): Promise<void> {
   // One object for POST /v1/internal/debits and for the gRPC call.
   const debitWithdrawal = new DebitWithdrawal(deps);
   const serviceAuth = internalAuthOptions(config, getKey);
-  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isDraining: () => draining });
+  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isUnavailable: databaseUnavailable, isDraining: () => draining });
   const internalApp = buildInternalApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
     local,
     useCases: {
       fundMarket: new FundMarket(deps),
