@@ -1,5 +1,7 @@
 import { status } from "@grpc/grpc-js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { MigrationLockTimeout } from "../../src/adapters/postgres/migrate.js";
+import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
 import { ConcurrentUpdate } from "../../src/usecases/errors.js";
 import type { DebitInput, DebitWithdrawalUseCase } from "../../src/usecases/use-cases.js";
 import { DebitsGrpcServer } from "../../src/web/grpc/debits-server.js";
@@ -7,7 +9,7 @@ import type { ServiceAuthOptions } from "../../src/web/service-auth.js";
 import { TENANT_A, TENANT_B, TRADER } from "../support/fakes.js";
 import { debitClient } from "../support/grpc-client.js";
 import type { DebitFields, DebitOptions } from "../support/grpc-client.js";
-import { asTrader, call, callInternal, createHarness, sign, signService, signStranger } from "../support/harness.js";
+import { asTrader, call, callInternal, createHarness, loseNextCommit, sign, signService, signStranger } from "../support/harness.js";
 import type { Harness } from "../support/harness.js";
 import { CREDIT, grant } from "../usecases/core.js";
 
@@ -20,7 +22,7 @@ const cleanups: Array<() => unknown> = [];
 
 beforeAll(async () => {
   h = await createHarness();
-  server = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: h.core.useCases.debitWithdrawal, auth: h.serviceAuth, isDraining });
+  server = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: h.core.useCases.debitWithdrawal, auth: h.serviceAuth, isUnavailable: databaseUnavailable, isDraining });
   port = await server.start("127.0.0.1", 0);
   client = debitClient(port);
   await grant(h.core, TRADER, 100);
@@ -52,7 +54,7 @@ const balance = async (): Promise<number> => (await call(h, "GET", "/v1/trading/
 
 /** A server of its own over another use case or other token settings. */
 async function serve(debitWithdrawal: DebitWithdrawalUseCase, auth: ServiceAuthOptions = h.serviceAuth) {
-  const own = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal, auth, isDraining });
+  const own = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal, auth, isUnavailable: databaseUnavailable, isDraining });
   const ownPort = await own.start("127.0.0.1", 0);
   const ownClient = debitClient(ownPort);
   cleanups.push(
@@ -219,6 +221,37 @@ describe("what the use case gets and gives", () => {
   });
 });
 
+describe("a debit whose commit got no answer", () => {
+  it("is UNAVAILABLE and never a refusal; the repeat tells what happened and debits nothing twice", async () => {
+    const before = await balance();
+    loseNextCommit(h.core);
+
+    const lost = await debit(request(30, 5));
+    expect([lost.code, lost.trailer("chance-problem-code"), lost.trailer("retry-after")]).toEqual([status.UNAVAILABLE, "database_unavailable", "5"]);
+    expect(lost.details).toBe("The service's database is out of reach or too busy; try again shortly");
+    expect(h.logLines.at(-1)).toContain("Connection terminated unexpectedly");
+
+    const repeated = await debit(request(30, 5));
+    expect(repeated.code).toBe(status.OK);
+    expect(await balance()).toBe(before - 5 * CREDIT);
+  });
+
+  it("is answered the same way when the tenant's schema did not get a lock in time", async () => {
+    const ensureTenant = vi.spyOn(h.core.store, "ensureTenant").mockRejectedValueOnce(new MigrationLockTimeout("nothing of it was kept"));
+    cleanups.push(() => ensureTenant.mockRestore());
+
+    const answer = await debit(request(32, 5));
+    expect([answer.code, answer.trailer("chance-problem-code"), answer.trailer("retry-after")]).toEqual([status.UNAVAILABLE, "database_unavailable", "5"]);
+  });
+
+  it("keeps a refusal for the repeat as well", async () => {
+    loseNextCommit(h.core);
+
+    expect((await debit(request(31, 1_000_000))).trailer("chance-problem-code")).toBe("database_unavailable");
+    expect((await debit(request(31, 1_000_000))).trailer("chance-problem-code")).toBe("insufficient_credits");
+  });
+});
+
 describe("a call that is over", () => {
   /** A server whose token check waits, so that the call can end before the debit would start. */
   async function slowKeys(seen: DebitInput[]) {
@@ -301,7 +334,7 @@ describe("one debit over two transports", () => {
 
 describe("start and close", () => {
   it("does not start on a taken port", async () => {
-    const second = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: debited(), auth: h.serviceAuth, isDraining });
+    const second = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal: debited(), auth: h.serviceAuth, isUnavailable: databaseUnavailable, isDraining });
     cleanups.push(() => second.close(100));
     await expect(second.start("127.0.0.1", port)).rejects.toThrow();
   });

@@ -34,7 +34,8 @@ info:
     - Errors are RFC 9457 `application/problem+json` with a stable `code`. The problem `type` is
       `urn:chance:problem:<code with dashes>`. Some problems add members such as `maxAmount` or `quote`.
     - Any authenticated endpoint can answer `503` with `Retry-After`. Orders and sales have two more reasons for it:
-      `orders_paused` and `concurrent_update`.
+      `orders_paused` and `concurrent_update`. After `503 database_unavailable` it is not known whether an order or a
+      sale was executed: repeat it with the same `Idempotency-Key`, which never trades twice.
     - Every API response has `Cache-Control: private, no-store` and `X-Correlation-Id`.
 
     Routing: the gateway forwards the prefix `/v1/trading` only. The internal port (`internal.openapi.yaml`, paths under
@@ -953,6 +954,9 @@ components:
         - `tenant_not_ready`: this service has not finished setting up the caller's tenant.
         - `orders_paused` (orders and sales): the runtime setting `ORDERS_ENABLED` has switched new orders and sales off.
         - `concurrent_update` (orders and sales): the accounts kept changing while the request was being decided.
+        - `database_unavailable`: the service's database is out of reach or too busy. With every other code nothing was
+          bought or sold; with this one an order or a sale may have been executed. Repeat it with the same
+          `Idempotency-Key`: one that was executed answers `200` with its result.
       headers:
         Retry-After:
           description: How many seconds to wait before repeating the request
@@ -995,6 +999,14 @@ components:
                 detail: The accounts changed while the request was decided; try again
                 instance: /v1/trading/orders
                 code: concurrent_update
+            database_unavailable:
+              value:
+                type: urn:chance:problem:database-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The service's database is out of reach or too busy; try again shortly
+                instance: /v1/trading/orders
+                code: database_unavailable
 
   schemas:
     Side:

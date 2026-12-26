@@ -4,7 +4,8 @@ import type { SettleOptions, SettleableMessage } from "../../src/adapters/nats/m
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE } from "../../src/domain/tenant.js";
 import { DEPOSIT_SUCCEEDED_TYPE, MARKET_OPENED_TYPE } from "../../src/domain/consumed.js";
-import { UseCaseError } from "../../src/usecases/errors.js";
+import { MigrationLockTimeout } from "../../src/adapters/postgres/migrate.js";
+import { ConcurrentUpdate, TenantNotReady, UseCaseError } from "../../src/usecases/errors.js";
 import type { ParkedEvent } from "../../src/usecases/ports.js";
 import { ChangeTenantStatus } from "../../src/usecases/change-tenant-status.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
@@ -112,7 +113,7 @@ describe("tenant events", () => {
 
     const result = await handleTenantMessage(encode(event(TENANT_CREATED_TYPE, {})), { ...w, provision: failing }, w.logger);
 
-    expect(result).toEqual({ kind: "nak", reason: "database_down: The database is down" });
+    expect(result).toEqual({ kind: "nak", reason: "database_down: The database is down", busy: false });
     expect(w.logger.lines[0]).toMatchObject({ level: "error", fields: { tenantId: TENANT_A, eventId: "018f3c1e-7a00-7000-8000-00000000e001", correlationId: "corr-1" } });
   });
 
@@ -122,7 +123,7 @@ describe("tenant events", () => {
 
     const result = await handleTenantMessage(encode(event(TENANT_REACTIVATED_TYPE, { statusVersion: 2 })), { ...w, changeStatus: failing }, w.logger);
 
-    expect(result).toEqual({ kind: "nak", reason: "Error: connection reset" });
+    expect(result).toEqual({ kind: "nak", reason: "Error: connection reset", busy: false });
     expect(w.logger.lines[0]).toMatchObject({ level: "error", message: "A tenant event could not be processed; it will be delivered again" });
   });
 });
@@ -150,7 +151,7 @@ describe("market events", () => {
     const w = world();
     const failing = { execute: () => Promise.reject(new Error("connection reset")) };
 
-    expect(await handleMarketMessage(encode(opened), failing, w.logger)).toEqual({ kind: "nak", reason: "Error: connection reset" });
+    expect(await handleMarketMessage(encode(opened), failing, w.logger)).toEqual({ kind: "nak", reason: "Error: connection reset", busy: false });
     expect(w.logger.lines[0]).toMatchObject({ level: "error", message: "A market event could not be processed; it will be delivered again" });
   });
 });
@@ -170,7 +171,7 @@ describe("payment events", () => {
     const w = world();
     const failing = { execute: () => Promise.reject(new Error("deadlock")) };
 
-    expect(await handlePaymentMessage(encode(deposit), failing, w.logger)).toEqual({ kind: "nak", reason: "Error: deadlock" });
+    expect(await handlePaymentMessage(encode(deposit), failing, w.logger)).toEqual({ kind: "nak", reason: "Error: deadlock", busy: false });
     expect(w.logger.lines[0]).toMatchObject({ level: "error", message: "A payment event could not be processed; it will be delivered again" });
   });
 });
@@ -191,6 +192,30 @@ describe("describeError and payloadText", () => {
   it("replaces the NUL character that a text column cannot hold", () => {
     expect(payloadText(encode("a\u0000b"))).toBe("a\ufffdb");
     expect(payloadText(encode('{"a":1}'))).toBe('{"a":1}');
+  });
+});
+
+describe("an event that could not be processed", () => {
+  const failingWith = async (error: Error) => handlePaymentMessage(encode(deposit), { execute: () => Promise.reject(error) }, new RecordingLogger());
+  const sqlState = (code: string) => Object.assign(new Error("the database says no"), { code });
+
+  it.each([
+    ["a statement that waited too long, as behind the table lock of a replay", sqlState("57014")],
+    ["a lock that was not free", sqlState("55P03")],
+    ["a migration that did not get its lock", new MigrationLockTimeout("nothing of it was kept")],
+    ["a database that is away", sqlState("ECONNREFUSED")],
+    ["a tenant that is being set up", new TenantNotReady()],
+    ["a race lost too often", new ConcurrentUpdate()],
+  ])("met a busy service: %s", async (_case, error) => {
+    expect(await failingWith(error)).toMatchObject({ kind: "nak", busy: true });
+  });
+
+  it.each([
+    ["a constraint", sqlState("23514")],
+    ["a rule", new UseCaseError("conflict", "insufficient_credits", "no")],
+    ["a fault of the service", new TypeError("undefined")],
+  ])("failed by itself: %s", async (_case, error) => {
+    expect(await failingWith(error)).toMatchObject({ kind: "nak", busy: false });
   });
 });
 
@@ -222,7 +247,7 @@ describe("settleMessage", () => {
   it("asks for a later delivery before the parking delivery", async () => {
     const { message, parked, options } = fixture(19);
 
-    expect(await settleMessage(message, { kind: "nak", reason: "boom" }, options)).toBe("naked");
+    expect(await settleMessage(message, { kind: "nak", reason: "boom", busy: false }, options)).toBe("naked");
 
     expect(message.nak).toHaveBeenCalledWith(5000);
     expect(message.ack).not.toHaveBeenCalled();
@@ -232,7 +257,7 @@ describe("settleMessage", () => {
   it.each([20, 35])("parks the message on delivery %i and acknowledges it, keeping its sequence and body", async (deliveries) => {
     const { message, parked, logger, options } = fixture(deliveries);
 
-    expect(await settleMessage(message, { kind: "nak", reason: "boom" }, options)).toBe("parked");
+    expect(await settleMessage(message, { kind: "nak", reason: "boom", busy: false }, options)).toBe("parked");
 
     expect(parked).toEqual([
       { consumer: "market-events", streamSequence: 42, subject: "chance.markets.MarketOpened.t", payload: "raw body", reason: "boom", deliveries, parkedAt: new Date(NOW) },
@@ -242,10 +267,20 @@ describe("settleMessage", () => {
     expect(logger.lines[0]).toMatchObject({ level: "error", fields: { reason: "boom", streamSequence: 42 } });
   });
 
+  it.each([20, 500])("never parks an event that met a busy service, on delivery %i", async (deliveries) => {
+    const { message, parked, options } = fixture(deliveries);
+
+    expect(await settleMessage(message, { kind: "nak", reason: "57014: canceling statement", busy: true }, options)).toBe("naked");
+
+    expect(message.nak).toHaveBeenCalledWith(5000);
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(parked).toEqual([]);
+  });
+
   it("leaves the message on the broker when it cannot be parked", async () => {
     const { message, logger, options } = fixture(20, true);
 
-    expect(await settleMessage(message, { kind: "nak", reason: "boom" }, options)).toBe("naked");
+    expect(await settleMessage(message, { kind: "nak", reason: "boom", busy: false }, options)).toBe("naked");
 
     expect(message.ack).not.toHaveBeenCalled();
     expect(message.nak).toHaveBeenCalledWith(5000);

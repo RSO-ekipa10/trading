@@ -83,8 +83,9 @@ runtime:
 # 4 seconds because it asks the service's own storage, which is slow under load.
 probes:
   # The startup probe answers 503 while the migrations run, and a Pod is restarted when it fails failureThreshold times in
-  # a row: 75 x 2 s (150 s) has to outlast MIGRATION_ATTEMPTS in src/migration-retry.ts times its pause plus the connect
-  # timeout (20 x (3 s + 3 s) = 120 s), with a margin.
+  # a row: 330 x 2 s (660 s) has to outlast MIGRATION_ATTEMPTS in src/migration-retry.ts times the connect timeout, the wait
+  # for another Pod's migration lock and the pause (20 x (3 s + 26 s + 3 s) = 640 s). A shorter one would also cut off a
+  # long migration, which may take 5 minutes a file.
   liveness:
     path: /health/live
     failureThreshold: 3
@@ -97,7 +98,7 @@ probes:
     timeoutSeconds: 4
   startup:
     path: /health/startup
-    failureThreshold: 75
+    failureThreshold: 330
     periodSeconds: 2
     timeoutSeconds: 1
 

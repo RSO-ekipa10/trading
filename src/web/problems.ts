@@ -75,6 +75,20 @@ const RESERVED = new Set(["type", "title", "status", "detail", "instance", "code
 
 export const INTERNAL_ERROR = { status: 500, code: "internal_error", detail: "The service failed to handle the request" } satisfies ProblemSpec;
 
+/** Tells the errors of a store that is out of reach or too busy from those of the service itself. */
+export type UnavailableCheck = (error: unknown) => boolean;
+
+/**
+ * The answer while the database is away. Whether the request took effect is not known: the answer to a commit may be
+ * what got lost. So it never says that nothing happened, and the caller repeats the request with the same key or id.
+ */
+export const DATABASE_UNAVAILABLE = {
+  status: 503,
+  code: "database_unavailable",
+  detail: "The service's database is out of reach or too busy; try again shortly",
+} satisfies ProblemSpec;
+export const DATABASE_RETRY_AFTER_SECONDS = "5";
+
 /** Dates become ISO text, so an extension member reads like the same field of a regular answer. */
 function toJson(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
@@ -140,7 +154,7 @@ export function frameworkErrorHandler(error: FastifyError, request: FastifyReque
   request.server.recordFrameworkError?.(request, reply);
 }
 
-function answerFor(error: FastifyError | HttpError | UseCaseError, request: FastifyRequest): Answer {
+function answerFor(error: FastifyError | HttpError | UseCaseError, request: FastifyRequest, isUnavailable: UnavailableCheck): Answer {
   if (error instanceof HttpError) {
     return answerWith(request, { status: error.status, code: error.code, detail: error.message }, error.headers);
   }
@@ -162,11 +176,15 @@ function answerFor(error: FastifyError | HttpError | UseCaseError, request: Fast
   if (status >= 400 && status < 500) {
     return answerWith(request, { status, code: "bad_request", detail: error.message });
   }
+  if (isUnavailable(error)) {
+    request.log.warn({ err: error }, "The database cannot be used right now");
+    return answerWith(request, DATABASE_UNAVAILABLE, { "retry-after": DATABASE_RETRY_AFTER_SECONDS });
+  }
   request.log.error({ err: error }, "Unhandled error");
   return answerWith(request, INTERNAL_ERROR);
 }
 
-export function registerProblemHandlers(app: FastifyInstance): void {
+export function registerProblemHandlers(app: FastifyInstance, isUnavailable: UnavailableCheck): void {
   app.setNotFoundHandler((request, reply) => respond(reply, answerWith(request, { status: 404, code: "not_found", detail: "No such resource" })));
-  app.setErrorHandler((error: FastifyError | HttpError | UseCaseError, request, reply) => respond(reply, answerFor(error, request)));
+  app.setErrorHandler((error: FastifyError | HttpError | UseCaseError, request, reply) => respond(reply, answerFor(error, request, isUnavailable)));
 }

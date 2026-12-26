@@ -3,6 +3,7 @@ import type { Registry } from "prom-client";
 import { MARKET_STATUSES } from "../../domain/market-state.js";
 import { UseCaseError } from "../../usecases/errors.js";
 import type { TradingUseCases, UseCase } from "../../usecases/use-cases.js";
+import { databaseUnavailable } from "../postgres/unavailable.js";
 
 // Trades and refusals of orders and sales, on the registry of the request metrics. Every label takes values from a
 // fixed set: a market, a user or a tenant never becomes one.
@@ -40,7 +41,9 @@ export function countTrades(useCases: TradingUseCases, registry: Registry): Trad
         if (!placed.replayed) trades.inc({ kind });
         return placed;
       } catch (error) {
-        // Anything that is no use-case error is a fault of the service, which the answer calls internal_error.
+        // Whether it was executed is not known then: the answer to the commit may be what got lost.
+        if (databaseUnavailable(error)) throw error;
+        // Anything else that is no use-case error is a fault of the service, which the answer calls internal_error.
         const reason = error instanceof UseCaseError ? error.code : "internal_error";
         refusals.inc({ kind, reason, market_status: marketStatusOf(error) });
         throw error;

@@ -11,7 +11,8 @@ import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { withClient } from "../../src/adapters/postgres/connection.js";
 import { MIGRATIONS_DIRS, MIGRATION_LOCK_KEY, runMigrations, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
 import type { MigrationFolders } from "../../src/adapters/postgres/migrate.js";
-import { OUTBOX_RELAY_LOCK_KEY, PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { OUTBOX_RELAY_LOCK_KEY, PURGE_BATCH, PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
 import { botStreamId, emptyBotAccount, emptyUserAccount, userStreamId } from "../../src/domain/ledger.js";
 import type { AccountState, LedgerEvent, LedgerMeta } from "../../src/domain/ledger.js";
 import { applyOpened, newFundedMarket } from "../../src/domain/market-state.js";
@@ -283,6 +284,21 @@ describe("tenant migrations", () => {
     }
   });
 
+  it("leave a registered tenant without its schema alone, say so, and still migrate the others", async () => {
+    await runMigrations(pool, logger);
+    const [gone, other] = [tenantId(80), tenantId(81)];
+    await tenantStore(gone);
+    await tenantStore(other);
+    await pool.query(`DROP SCHEMA ${tenantSchemaIdentifier(gone)} CASCADE`);
+    const folders = await foldersWith("gone", { "900_after_loss.sql": "CREATE TABLE after_loss (id integer PRIMARY KEY);" });
+
+    const report = await runMigrations(pool, logger, folders);
+
+    expect(report.tenants[tenantSchemaName(other)]).toEqual(["900_after_loss.sql"]);
+    expect(await tablesOf(tenantSchemaName(gone))).toEqual([]);
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: { schema: tenantSchemaName(gone) } }));
+  });
+
   it("provision a tenant once when many requests name it at the same time", async () => {
     await runMigrations(pool, logger);
     const tenant = tenantId(5);
@@ -336,6 +352,68 @@ describe("a migration that needs a table in use", () => {
     }
 
     expect((await runMigrations(pool, logger, folders)).tenants[schema]).toEqual(["900_add_remark.sql"]);
+  });
+});
+
+// --- Limits ---
+
+describe("the limits of the pool", () => {
+  const LIMIT_MS = 300;
+  let limited: pg.Pool;
+  beforeAll(() => {
+    limited = createPool(container.getConnectionUri(), 1, logger);
+    Object.assign(limited.options, { statement_timeout: LIMIT_MS, query_timeout: LIMIT_MS + 1000 });
+  });
+  afterAll(() => limited?.end());
+
+  it("end a statement that waits for somebody else's row lock, and the connection goes on", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(82);
+    const first = await tenantStore(tenant);
+    const waiting = await new PostgresStore(limited, logger).forTenant(tenant);
+    await first.transaction((r) => r.accounts.save({ ...emptyUserAccount("limited"), version: 1 }, now));
+
+    const failure = await first.transaction(async (r) => {
+      await r.accounts.load(userStreamId("limited"), { lock: true });
+      return waiting?.transaction((other) => other.accounts.load(userStreamId("limited"), { lock: true })).catch((error: unknown) => error);
+    });
+
+    expect(failure).toMatchObject({ code: "57014" });
+    expect(databaseUnavailable(failure)).toBe(true);
+    expect(await waiting?.transaction((r) => r.accounts.load(userStreamId("limited"), { lock: true }))).not.toBeNull();
+  });
+
+  it("do not count for a new tenant's schema while it waits for whoever migrates, and count again afterwards", async () => {
+    await runMigrations(pool, logger);
+    const other = await pool.connect();
+    await other.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
+    // Longer than the server's limit and pg's, which is a second more.
+    const unlocked = sleep(LIMIT_MS + 1500).then(() => other.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY])).finally(() => other.release());
+
+    await new PostgresStore(limited, logger).ensureTenant(tenantId(83), now);
+    await unlocked;
+
+    expect((await limited.query<{ statement_timeout: string }>("SHOW statement_timeout")).rows).toEqual([{ statement_timeout: `${LIMIT_MS}ms` }]);
+  });
+
+  it("do not cut off a long migration, not even one on a tenant's first use", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(84);
+    await tenantStore(tenant);
+    const slow = await foldersWith("slow", { "900_slow.sql": `SELECT pg_sleep(${(LIMIT_MS + 1200) / 1000});` });
+
+    expect(await upgradeTenantSchema(limited, tenant, logger, slow)).toEqual(["900_slow.sql"]);
+  });
+
+  it("leave a purge room for any number of rows, since it goes in batches", async () => {
+    await runMigrations(pool, logger);
+    const old = PURGE_BATCH + 1;
+    const long = new Date(now.getTime() - 90 * 86_400_000);
+    await pool.query("INSERT INTO shared.inbox (consumer, event_id, event_type, processed_at) SELECT 'many', n::text, 't', $2 FROM generate_series(1, $1::int) AS n", [old, long]);
+    await pool.query("INSERT INTO shared.inbox (consumer, event_id, event_type, processed_at) VALUES ('many', 'newer', 't', $1)", [now]);
+
+    expect(await store.repositories.inbox.purge(new Date(now.getTime() - 86_400_000))).toBeGreaterThanOrEqual(old);
+    expect((await pool.query("SELECT event_id FROM shared.inbox WHERE consumer = 'many'")).rows).toEqual([{ event_id: "newer" }]);
   });
 });
 

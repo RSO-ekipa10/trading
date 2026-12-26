@@ -85,9 +85,9 @@ export interface InboxRepository {
 }
 
 /**
- * A consumed event that failed PARK_AFTER_DELIVERIES deliveries in a row (shared.parked_events). The consumer stores it
- * and acknowledges the message, so one failing event does not hold back the rest of its stream; `npm run parked` lists
- * the rows and runs them again through the same handler.
+ * A consumed event that failed at delivery PARK_AFTER_DELIVERIES or later, and not because the service was busy
+ * (shared.parked_events). The consumer stores it and acknowledges the message, so one failing event does not hold back
+ * the rest of its stream; `npm run parked` lists the rows and runs them again through the same handler.
  */
 export type ParkedEvent = {
   /** "tenant-created", "market-events" or "payment-events". */

@@ -138,7 +138,10 @@ from the request.
 - `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
 - `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
   (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
-  changing under the request (`concurrent_update`) or trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`).
+  changing under the request (`concurrent_update`), trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`) or
+  the database is out of reach or too busy (`database_unavailable`). After the last one an order or a sale may have been
+  executed, because the answer to its commit can be what got lost: the repeat with the same `Idempotency-Key` gets the
+  result and never trades twice.
 - An amount above `ORDER_AMOUNT_MAX` is `400`; the setting does not limit sales. A retry of an order or a sale that
   already went through answers `200` with the stored result, even after the maximum was lowered, trading was paused or
   the organization was suspended.
@@ -167,7 +170,10 @@ Callers present the token of the identity provider's client-credentials grant. I
 (signature, issuer, expiry) against `INTERNAL_AUTH_AUDIENCE`, and the claim `INTERNAL_CLIENT_CLAIM` names the service.
 Each endpoint admits exactly one service, and the tenant is never read from the token. `401` is a token that is missing
 or wrong (with `WWW-Authenticate`), `403` another service or a token of a user, `503` with `Retry-After` when the signing
-keys cannot be fetched.
+keys cannot be fetched or the database cannot be used (`database_unavailable`). The latter is never a refusal: a funding
+or a debit may have been committed, and the repeat under the same id gets the stored result. New offers may have been
+stored as well. They have no key but can be sent again as they are: the whole list is replaced, and after a trade in
+between the answer is `409 stale_sequence`, so the bot reads the book first.
 
 | Endpoint | Client | Answers |
 |---|---|---|
@@ -214,7 +220,8 @@ other and debits nothing twice.
   without a token. `Check` answers `SERVING`, and `NOT_SERVING` from the start of the drain on SIGTERM: the Pod still
   answers calls, but new ones belong elsewhere. `Watch` and `List` answer `UNIMPLEMENTED`.
 - The status codes follow the REST answers and are listed in the proto, with the trailing metadata
-  `chance-problem-code` (the `code` of the problem), `retry-after` and `x-correlation-id`.
+  `chance-problem-code` (the `code` of the problem), `retry-after` and `x-correlation-id`. A database that cannot be used
+  is `UNAVAILABLE` with `database_unavailable`: whether the credits were taken is not known, and payments asks again.
 - A caller should set a deadline. A call that is cancelled or past its deadline before the debit starts does nothing; a
   debit that has started is finished.
 
@@ -279,17 +286,27 @@ every query that comes after it, those of the version still serving included; it
 - **At start** the service migrates `shared` and then every registered tenant schema, all under one advisory lock, so
   several Pods that start together take turns and the later ones find nothing to do. The public port listens first
   and the probes answer 503 until the migrations are done. A run that fails, because the database is not up yet or a
-  file did not get its lock, is tried again, twenty tries in all, three seconds apart (each waits up to three seconds
-  to connect), and then the start fails. The internal and the
+  file did not get its lock, is tried again, twenty tries in all, three seconds apart, and then the start fails. A
+  try waits up to 3 seconds to connect and up to 25 for the lock while another Pod migrates, so all of them can take
+  almost 11 minutes, and the startup probe of the chart waits longer than that. What fails for one tenant holds up no
+  other: the rest are migrated first. A registered tenant whose schema is gone gets no empty one, since the loss has to
+  show: an error in the log names it.
+  All schemas are looked through again 30 seconds, 2 minutes and 10 minutes after the start, because a Pod of the older
+  version may have made a new tenant during the update. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
-  and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind.
+  and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind. A
+  funding or a debit whose tenant could not be set up in time is answered with `database_unavailable`.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
   older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
   takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is
   told to try again (`503`, gRPC `UNAVAILABLE`).
 - **Connections.** Every connection checked out of the pool has an error listener while it is out, and one that failed
   is destroyed instead of returned, so a database that drops a connection costs a request and never the process.
+- **Limits.** The database ends a statement after 5 seconds, a wait for a row lock included. When it says nothing at all
+  (it hangs, or the network is gone), the service gives up a second later and closes the connection. A transaction
+  nobody goes on with ends after 10 seconds. The caller gets `database_unavailable`. A file of the migrations may take 5
+  minutes and a wait for the migration lock 25 seconds, so a long migration is not cut off.
 
 ## The market copy
 
@@ -371,9 +388,12 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
 - **Poison messages.** A body that is not JSON, not a CloudEvent 1.0 or not usable is logged and acknowledged; a second
   delivery would change nothing.
 - **Failures.** A use case that fails is delivered again after five seconds. The broker never drops a message (no
-  delivery limit), so the consumer parks the one that failed twenty deliveries in a row: it stores the body in
-  `shared.parked_events` with the reason and acknowledges it, and the rest of the stream goes on. While the database is
-  down parking fails too and the message stays on the broker.
+  delivery limit), so the consumer parks the one that fails at its twentieth delivery or later: it stores the body in
+  `shared.parked_events` with the reason and acknowledges it, and the rest of the stream goes on. An event that fails
+  only because the service is busy is never parked and stays on the broker until it passes: the database is out of reach
+  or too slow, a lock is taken (by `replay`, for example), or the tenant is still being set up.
+- **One at a time.** A consumer asks for the next message only when it is done with the one before. One that waited here
+  behind a slow message would run out of its 30 seconds and be delivered again.
 - **Parked events.** `npm run parked` lists them and `npm run parked -- --retry` runs each again through the handler of its
   consumer, deleting the ones that are then acknowledged (see "Commands").
 - **Consumer settings.** The consumer is declared again at every connect, so a durable consumer that an older version made
@@ -394,7 +414,7 @@ exclusive is decided in the database.
   database notices only when TCP keepalive gives up on the connection; until then events are late, not lost.
 - **Consumers**: both pull from the same durable consumers and the broker gives a message to one of them. The inbox and
   the ledger's business keys make a second delivery change nothing.
-- **Housekeeping**: both delete what is past its age once an hour; the second finds nothing left.
+- **Housekeeping**: both delete what is past its age once an hour, in batches; the second finds nothing left.
 - **Migrations and new tenants**: one advisory lock, so the Pods take turns.
 - **Runtime file**: each Pod reads its own mount, so after a change the two may differ for up to about a minute, for
   example with `ORDERS_ENABLED=false`: one still takes orders while the other refuses them.
@@ -444,7 +464,8 @@ platform (prom-client 15).
 - `trading_orders_refused_total` counts refused orders and sales, both by `kind`. `reason` is the `code` of the problem
   the caller got (`insufficient_credits`, `orders_paused`, ...), `internal_error` for a fault of the service, and
   `market_status` is the market's status (`funded`, `open` past its close time, `closed`, `resolved`) when `reason` is
-  `market_not_open` and the refusal is about the status, else `none`. A request refused before the use case runs (no
+  `market_not_open` and the refusal is about the status, else `none`. A trade that ended with `503 database_unavailable`
+  is in neither counter, because it may have been executed; it is in the HTTP series. A request refused before the use case runs (no
   token, not a trader, a body the schema rejects) is only in the HTTP series.
 - The two pool series are read at every scrape and exist only with a database.
 

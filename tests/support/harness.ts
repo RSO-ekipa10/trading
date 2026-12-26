@@ -5,7 +5,9 @@ import type { JWTVerifyGetKey } from "jose";
 import { expect } from "vitest";
 import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { countTrades } from "../../src/adapters/metrics/trading-metrics.js";
+import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
 import { createLogger } from "../../src/logger.js";
+import type { TenantStore } from "../../src/usecases/ports.js";
 import { tenantOfRequest } from "../../src/web/auth.js";
 import { buildInternalApp } from "../../src/web/internal-app.js";
 import { buildPublicApp } from "../../src/web/public-app.js";
@@ -69,6 +71,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const publicApp = buildPublicApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
     health: { ping: () => core.store.ping(), isDraining: () => switches.draining, isStarted: () => switches.started },
     useCases: countTrades(core.useCases, metrics.registry),
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
@@ -78,6 +81,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const internalApp = buildInternalApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
     useCases: core.useCases,
     local: options.local ? core.useCases : null,
     auth: serviceAuth,
@@ -157,6 +161,36 @@ export interface InternalCallOptions extends CallOptions {
 export function callInternal(h: Harness, method: Method, url: string, options: InternalCallOptions = {}): Promise<Answer> {
   const bearer: Record<string, string> = options.token === undefined ? {} : { authorization: `Bearer ${options.token}` };
   return send(h.internalApp, method, url, { ...bearer, ...options.headers }, options.body);
+}
+
+/**
+ * The next transaction of a tenant is committed, but the connection ends before the answer to the commit arrives, so the
+ * use case does not learn of it.
+ */
+export function loseNextCommit(core: Core): void {
+  const { store } = core;
+  const losing = (tenant: TenantStore): TenantStore => ({
+    ...tenant,
+    transaction: async (body) => {
+      await tenant.transaction(body);
+      throw new Error("Connection terminated unexpectedly");
+    },
+  });
+  const forTenant = store.forTenant.bind(store);
+  const ensureTenant = store.ensureTenant.bind(store);
+  const restore = (): void => {
+    store.forTenant = forTenant;
+    store.ensureTenant = ensureTenant;
+  };
+  store.forTenant = async (tenantId) => {
+    restore();
+    const tenant = await forTenant(tenantId);
+    return tenant === null ? null : losing(tenant);
+  };
+  store.ensureTenant = async (tenantId, when) => {
+    restore();
+    return losing(await ensureTenant(tenantId, when));
+  };
 }
 
 /** A new Idempotency-Key of a valid form, and the headers that carry it. */

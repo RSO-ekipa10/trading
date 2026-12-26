@@ -12,7 +12,7 @@ import type { CloudEvent } from "../../domain/events.js";
 import type { AccountRepository, BotOrderBook, BotOrderRepository, IdempotencyRepository, InboxRepository, LedgerRepository, MarketDirectory } from "../../usecases/ports.js";
 import type { MarketStateRepository, OutboxRepository, TenantRegistry, WithdrawalDirectory } from "../../usecases/ports.js";
 import type { Logger, OutboxRow, ParkedEvent, ParkedEventRepository, RecordedLedgerEvent, SharedRepositories, Store, TenantRepositories, TenantStore } from "../../usecases/ports.js";
-import { withClient } from "./connection.js";
+import { inTransaction, thenUnlock, withClient } from "./connection.js";
 import { MIGRATIONS_DIRS, MigrationLockTimeout, provisionTenantSchema, upgradeTenantSchema } from "./migrate.js";
 import type { MigrationFolders } from "./migrate.js";
 
@@ -30,6 +30,21 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined };
 
 const affected = (result: pg.QueryResult): number => result.rowCount ?? 0;
+
+/** Rows one DELETE of the housekeeping takes at most. */
+export const PURGE_BATCH = 5000;
+
+/**
+ * Deletes in batches, so that no backlog is too long for the limit on a statement: one that is cut off deletes nothing,
+ * and the next one would have even more to do. Returns the number of rows.
+ */
+async function purgeInBatches(db: Db, table: string, condition: string, values: unknown[]): Promise<number> {
+  for (let total = 0; ; ) {
+    const deleted = affected(await db.query(`DELETE FROM ${table} WHERE ctid = ANY (ARRAY(SELECT ctid FROM ${table} WHERE ${condition} LIMIT ${PURGE_BATCH}))`, values));
+    total += deleted;
+    if (deleted < PURGE_BATCH) return total;
+  }
+}
 
 const lowerUuids = (ids: readonly string[]): string[] => ids.filter((id) => UUID.test(id)).map((id) => id.toLowerCase());
 
@@ -99,8 +114,8 @@ function outboxOver(db: Db): OutboxRepository {
     async markFailed(id, reason) {
       await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, reason.slice(0, ERROR_TEXT_LIMIT)]);
     },
-    async purgePublished(before) {
-      return affected(await db.query("DELETE FROM shared.outbox WHERE published_at IS NOT NULL AND published_at < $1", [before]));
+    purgePublished(before) {
+      return purgeInBatches(db, "shared.outbox", "published_at IS NOT NULL AND published_at < $1", [before]);
     },
   };
 }
@@ -116,8 +131,8 @@ function inboxOver(db: Db): InboxRepository {
       );
       return affected(written) === 1;
     },
-    async purge(before) {
-      return affected(await db.query("DELETE FROM shared.inbox WHERE processed_at < $1", [before]));
+    purge(before) {
+      return purgeInBatches(db, "shared.inbox", "processed_at < $1", [before]);
     },
   };
 }
@@ -623,8 +638,8 @@ function idempotencyOver(db: Db, tenantId: string): IdempotencyRepository {
       const updated = await db.query(`UPDATE ${table} SET result = $3::jsonb WHERE scope = $1 AND key = $2`, [scope, key, JSON.stringify(answer ?? null)]);
       if (affected(updated) !== 1) throw new Error(`The idempotency key ${scope}/${key} was not claimed`);
     },
-    async purge(scopePrefix, before) {
-      return affected(await db.query(`DELETE FROM ${table} WHERE starts_with(scope, $1) AND created_at < $2`, [scopePrefix, before]));
+    purge(scopePrefix, before) {
+      return purgeInBatches(db, table, "starts_with(scope, $1) AND created_at < $2", [scopePrefix, before]);
     },
   };
 }
@@ -684,18 +699,7 @@ export class PostgresStore implements Store {
 
   /** BEGIN, the work and COMMIT on one connection; any throw rolls back. */
   private inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-    return withClient(this.pool, async (client, discard) => {
-      try {
-        await client.query("BEGIN");
-        const result = await work(client);
-        await client.query("COMMIT");
-        return result;
-      } catch (error) {
-        // A connection that cannot even roll back is gone or in an unknown state.
-        await client.query("ROLLBACK").catch(discard);
-        throw error;
-      }
-    });
+    return withClient(this.pool, (client, discard) => inTransaction(client, discard, () => work(client)));
   }
 
   transaction<T>(body: (repositories: SharedRepositories) => Promise<T>): Promise<T> {
@@ -760,12 +764,7 @@ export class PostgresStore implements Store {
     return withClient(this.pool, async (client, discard) => {
       const lock = await client.query<{ held: boolean }>("SELECT pg_try_advisory_lock($1) AS held", [OUTBOX_RELAY_LOCK_KEY]);
       if (lock.rows[0]?.held !== true) return null;
-      try {
-        return await work(outboxOver(client));
-      } finally {
-        // A session lock outlives the work. A connection that cannot drop it is destroyed on release, which drops it too.
-        await client.query("SELECT pg_advisory_unlock($1)", [OUTBOX_RELAY_LOCK_KEY]).catch(discard);
-      }
+      return thenUnlock(client, OUTBOX_RELAY_LOCK_KEY, discard, () => work(outboxOver(client)));
     });
   }
 
@@ -774,12 +773,27 @@ export class PostgresStore implements Store {
   }
 }
 
+/** The longest one statement may take, a wait for a row lock included. Migrations have limits of their own (migrate.ts). */
+export const STATEMENT_TIMEOUT_MS = 5000;
+
 /**
  * The connection pool. A server that drops an idle connection makes the pool emit "error", which would end the process
  * if nobody listened; here it is logged and the pool connects again when it is next needed.
+ *
+ * Nothing holds one of the few connections for good. The server ends a statement that takes too long, and pg itself a
+ * second later when the server says nothing at all (it hangs, or the network to it is gone). A transaction nobody goes on
+ * with ends as well; none here waits for another service, and the relay publishes outside of one.
  */
 export function createPool(connectionString: string, max: number, logger: Logger = quiet): pg.Pool {
-  const pool = new pg.Pool({ connectionString, max, connectionTimeoutMillis: 3000, idleTimeoutMillis: 30_000 });
+  const pool = new pg.Pool({
+    connectionString,
+    max,
+    connectionTimeoutMillis: 3000,
+    idleTimeoutMillis: 30_000,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
+    query_timeout: STATEMENT_TIMEOUT_MS + 1000,
+    idle_in_transaction_session_timeout: 2 * STATEMENT_TIMEOUT_MS,
+  });
   pool.on("error", (error) => logger.warn({ err: error }, "An idle database connection failed"));
   return pool;
 }

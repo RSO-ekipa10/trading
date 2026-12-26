@@ -21,9 +21,9 @@ export const MARKET_EVENTS_CONSUMER = "market-events";
 export const PAYMENT_EVENTS_CONSUMER = "payment-events";
 
 /**
- * A consumed event that fails this many deliveries in a row is parked and acknowledged. 20 deliveries at 5 s apart ride
- * out a lost race or a restarting Pod, and are shorter than an outage of the database, during which parking fails too and
- * the event stays on the broker (max_deliver is unlimited, the broker never drops it).
+ * A consumed event that fails at this delivery or a later one is parked and acknowledged. A failure because the database
+ * is away or a lock is taken does not park it, at whichever delivery: the event then stays on the broker, which never
+ * drops it (max_deliver is unlimited).
  */
 export const PARK_AFTER_DELIVERIES = 20;
 

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { MIGRATION_LOCK_WAIT_MS } from "../src/adapters/postgres/migrate.js";
 import { MIGRATION_ATTEMPTS, MIGRATION_PAUSE_MS } from "../src/migration-retry.js";
 
 // helm lint and kubeconform accept a chart without the digest, so only these tests notice it being dropped.
@@ -100,7 +101,7 @@ describe("the startup probe", () => {
     const startup = /^ {2}startup:\r?\n(?: {4}.*\r?\n)+/m.exec(values)?.[0] ?? "";
     const threshold = Number(/failureThreshold: (\d+)/.exec(startup)?.[1]);
     const period = Number(/periodSeconds: (\d+)/.exec(startup)?.[1]);
-    const worstCaseMs = MIGRATION_ATTEMPTS * (CONNECT_TIMEOUT_MS + MIGRATION_PAUSE_MS);
+    const worstCaseMs = MIGRATION_ATTEMPTS * (CONNECT_TIMEOUT_MS + MIGRATION_LOCK_WAIT_MS + 1000 + MIGRATION_PAUSE_MS);
     expect(threshold * period * 1000).toBeGreaterThan(worstCaseMs);
   });
 });

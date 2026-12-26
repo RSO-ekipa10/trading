@@ -5,6 +5,8 @@ import { v7 as uuidv7 } from "uuid";
 import { InsufficientCredits } from "../../usecases/errors.js";
 import type { DebitWithdrawalUseCase } from "../../usecases/use-cases.js";
 import { correlationIdFor } from "../context.js";
+import { DATABASE_UNAVAILABLE } from "../problems.js";
+import type { UnavailableCheck } from "../problems.js";
 import { assertClient, serviceVerifier } from "../service-auth.js";
 import type { ServiceAuthOptions } from "../service-auth.js";
 import { DEBITS_PROTO_FILE, DEBITS_SERVICE, loadService } from "./debits-proto.js";
@@ -28,6 +30,8 @@ export interface DebitsServerDeps {
   /** The object behind POST /v1/internal/debits too. */
   debitWithdrawal: DebitWithdrawalUseCase;
   auth: ServiceAuthOptions;
+  /** Which errors of the use cases mean that the database cannot be used right now. */
+  isUnavailable: UnavailableCheck;
   /** True from the start of the shutdown's drain. */
   isDraining: () => boolean;
 }
@@ -110,9 +114,10 @@ export class DebitsGrpcServer {
       if (result.kind === "insufficient_credits") throw new InsufficientCredits("The user's credits are too few for this withdrawal");
       callback(null, { withdrawal_id: result.withdrawalId, status: "DEBIT_STATUS_DEBITED", amount }, trailers);
     } catch (error) {
-      const failure = failureOf(error);
+      const failure = failureOf(error, this.deps.isUnavailable);
       const fields = { code: status[failure.status], problem: failure.problem };
       if (failure.status === status.INTERNAL) log.error({ ...fields, err: error }, "The debit call failed");
+      else if (failure.problem === DATABASE_UNAVAILABLE.code) log.warn({ ...fields, err: error }, "The database cannot be used right now");
       else log.info(fields, "The debit call was answered with an error");
       trailers.set("chance-problem-code", failure.problem);
       if (failure.retryAfter !== undefined) trailers.set("retry-after", failure.retryAfter);

@@ -10,8 +10,10 @@ import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "
 import type { HandleResult } from "./adapters/nats/message-handlers.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
-import { runMigrations } from "./adapters/postgres/migrate.js";
+import { MIGRATIONS_DIRS, runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { SchemaRecheck } from "./adapters/postgres/schema-recheck.js";
+import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
@@ -173,6 +175,7 @@ async function main(): Promise<void> {
   const publicApp = buildPublicApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
     health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started },
     // Orders and sales are counted on the same registry as the requests.
     useCases: countTrades(
@@ -189,10 +192,11 @@ async function main(): Promise<void> {
   // One object for POST /v1/internal/debits and for the gRPC call.
   const debitWithdrawal = new DebitWithdrawal(deps);
   const serviceAuth = internalAuthOptions(config, getKey);
-  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isDraining: () => draining });
+  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isUnavailable: databaseUnavailable, isDraining: () => draining });
   const internalApp = buildInternalApp({
     logger,
     metrics,
+    isUnavailable: databaseUnavailable,
     local,
     useCases: {
       fundMarket: new FundMarket(deps),
@@ -211,7 +215,13 @@ async function main(): Promise<void> {
   await publicApp.listen({ host: "0.0.0.0", port: config.port });
   logger.info({ port: config.port }, "Listening");
   // Callers of the internal port retry, and none of their requests can be served before the schema is there.
-  if (pool !== null) await migrateWhenReachable({ migrate: () => runMigrations(pool, logger), logger });
+  let recheck: SchemaRecheck | null = null;
+  if (pool !== null) {
+    await migrateWhenReachable({ migrate: () => runMigrations(pool, logger), logger });
+    // On the service's own pool, because the database role has no connection to spare while two Pods run.
+    recheck = new SchemaRecheck((signal) => runMigrations(pool, logger, MIGRATIONS_DIRS, signal), logger);
+    recheck.start();
+  }
   await grantSeedCredits(config, store, new GrantCredits(deps), logger);
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
   await grpcServer.start("0.0.0.0", config.grpcPort);
@@ -224,6 +234,7 @@ async function main(): Promise<void> {
     {
       drain: () => {
         draining = true;
+        recheck?.cancel();
       },
       closeServer: async () => {
         await Promise.all([publicApp.close(), internalApp.close(), grpcServer.close()]);
@@ -239,6 +250,7 @@ async function main(): Promise<void> {
         await nats?.close();
       },
       closeDatabase: async () => {
+        await recheck?.stop();
         await pool?.end();
       },
     },

@@ -231,6 +231,7 @@ describe("OutboxRelay through NatsEventPublisher", () => {
 class ScriptedHandler {
   failures = 0;
   failPrefix = "";
+  busy = false;
   readonly bodies: string[] = [];
 
   readonly handle = (data: Uint8Array): Promise<HandleResult> => {
@@ -238,7 +239,7 @@ class ScriptedHandler {
     this.bodies.push(body);
     const refuse = this.failures > 0 && body.startsWith(this.failPrefix);
     if (refuse) this.failures -= 1;
-    return Promise.resolve(refuse ? { kind: "nak", reason: "database is down" } : { kind: "ack" });
+    return Promise.resolve(refuse ? { kind: "nak", reason: "database is down", busy: this.busy } : { kind: "ack" });
   };
 }
 
@@ -401,6 +402,20 @@ describe("JetStreamConsumer", () => {
       { consumer: "market-events", streamSequence: 1, subject: `chance.markets.MarketClosed.${TENANT_A}`, payload: '{"stuck":true}', reason: "database is down", deliveries: 3, parkedAt: expect.any(Date) as Date },
     ]);
     expect((await stored(MARKETS_CONSUMER)).ack_floor.stream_seq).toBe(2);
+  });
+
+  it("never parks a message that met a busy service: it comes again past parkAfter until it passes", async () => {
+    await makeStream(PAYMENTS_CONSUMER, "chance.payments.>");
+    handler.failures = 6;
+    handler.busy = true;
+    await send(`chance.payments.DepositSucceeded.${TENANT_A}`, "deposit");
+
+    run(PAYMENTS_CONSUMER, { parkAfter: 2 });
+    await until(() => handler.bodies.length === 7);
+    await until(drained(PAYMENTS_CONSUMER));
+
+    expect(handler.bodies).toEqual(Array(7).fill("deposit"));
+    expect(parked).toEqual([]);
   });
 
   it("keeps the message on the broker while parking fails, and parks it when the database is back", async () => {

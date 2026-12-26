@@ -10,6 +10,7 @@ import { answerOf } from "../support/harness.js";
 // The base application has no routes of its own: these tests give it a few.
 const logLines: string[] = [];
 let app: FastifyInstance;
+const databaseAway = new Error("connect ECONNREFUSED 10.0.0.7:5432");
 
 beforeAll(async () => {
   const sink = new Writable({
@@ -18,7 +19,7 @@ beforeAll(async () => {
       callback();
     },
   });
-  app = createBaseApp({ logger: createLogger("info", sink), bodyLimit: 1024 });
+  app = createBaseApp({ logger: createLogger("info", sink), bodyLimit: 1024, isUnavailable: (error) => error === databaseAway });
   app.get("/v1/id/:id", (request) => ({ id: request.params as { id: string } }));
   app.get("/v1/request-id", (request) => ({ id: request.id }));
   app.get("/v1/limit", { schema: { querystring: { type: "object", properties: { limit: { type: "integer" } } } } }, (request) => request.query);
@@ -35,6 +36,9 @@ beforeAll(async () => {
   });
   app.get("/v1/broken", () => {
     throw new Error("password is hunter2");
+  });
+  app.get("/v1/away", () => {
+    throw databaseAway;
   });
   app.post(
     "/v1/amount",
@@ -88,6 +92,21 @@ describe("createBaseApp", () => {
     expect(answer.body).toMatchObject({ status: 500, code: "internal_error", detail: "The service failed to handle the request" });
     expect(JSON.stringify(answer.body)).not.toContain("hunter2");
     expect(logLines.join("")).toContain("Unhandled error");
+  });
+
+  it("answers 503 with Retry-After while the database is away, and keeps the cause to the log", async () => {
+    const answer = await get("/v1/away");
+    expect(answer.status).toBe(503);
+    expect(answer.headers["retry-after"]).toBe("5");
+    expect(answer.body).toEqual({
+      type: "urn:chance:problem:database-unavailable",
+      title: "Service Unavailable",
+      status: 503,
+      detail: "The service's database is out of reach or too busy; try again shortly",
+      instance: "/v1/away",
+      code: "database_unavailable",
+    });
+    expect(logLines.join("")).toContain("10.0.0.7");
   });
 
   it("answers a path parameter over the limit with a 414 problem", async () => {
