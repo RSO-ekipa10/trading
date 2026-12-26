@@ -283,6 +283,21 @@ describe("tenant migrations", () => {
     }
   });
 
+  it("leave a registered tenant without its schema alone, say so, and still migrate the others", async () => {
+    await runMigrations(pool, logger);
+    const [gone, other] = [tenantId(80), tenantId(81)];
+    await tenantStore(gone);
+    await tenantStore(other);
+    await pool.query(`DROP SCHEMA ${tenantSchemaIdentifier(gone)} CASCADE`);
+    const folders = await foldersWith("gone", { "900_after_loss.sql": "CREATE TABLE after_loss (id integer PRIMARY KEY);" });
+
+    const report = await runMigrations(pool, logger, folders);
+
+    expect(report.tenants[tenantSchemaName(other)]).toEqual(["900_after_loss.sql"]);
+    expect(await tablesOf(tenantSchemaName(gone))).toEqual([]);
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: { schema: tenantSchemaName(gone) } }));
+  });
+
   it("provision a tenant once when many requests name it at the same time", async () => {
     await runMigrations(pool, logger);
     const tenant = tenantId(5);

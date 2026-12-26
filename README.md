@@ -287,7 +287,10 @@ every query that comes after it, those of the version still serving included; it
   several Pods that start together take turns and the later ones find nothing to do. The public port listens first
   and the probes answer 503 until the migrations are done. A run that fails, because the database is not up yet or a
   file did not get its lock, is tried again, twenty tries in all, three seconds apart (each waits up to three seconds
-  to connect), and then the start fails. The internal and the
+  to connect), and then the start fails. What fails for one tenant holds up no other: the rest are migrated first. A
+  registered tenant whose schema is gone gets no empty one, since the loss has to show: an error in the log names it.
+  All schemas are looked through again 30 seconds, 2 minutes and 10 minutes after the start, because a Pod of the older
+  version may have made a new tenant during the update. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind. A

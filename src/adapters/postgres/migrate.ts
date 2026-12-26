@@ -74,20 +74,25 @@ export async function readMigrationFiles(folder: URL): Promise<MigrationFile[]> 
   );
 }
 
+/** The schema to migrate, and whether it is made when it is not there. */
+type Target = { schema: string; kind: "shared" | "tenant"; create: boolean };
+
 /**
- * Brings one schema up to date inside the caller's open transaction: creates it with its own migration table, then runs
- * the files that table does not list, in order. A file whose checksum differs from the recorded one stops the run,
+ * Brings one schema up to date inside the caller's open transaction: with `create` it makes the schema and its migration
+ * table where they are missing, then it runs the files that table does not list, in order. A file whose checksum differs from the recorded one stops the run,
  * because an applied file is never edited; the change belongs in a new one. The lock timeout stays in the transaction
  * from the first file that runs. Returns the versions applied.
  */
-async function migrateSchema(db: Db, schema: string, kind: "shared" | "tenant", files: readonly MigrationFile[], logger: Logger): Promise<string[]> {
+async function migrateSchema(db: Db, { schema, kind, create }: Target, files: readonly MigrationFile[], logger: Logger): Promise<string[]> {
   const history = `${quoteIdentifier(schema)}.schema_migrations`;
-  await db.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`);
-  await db.query(`CREATE TABLE IF NOT EXISTS ${history} (
-    version    text        PRIMARY KEY,
-    checksum   text        NOT NULL,
-    applied_at timestamptz NOT NULL DEFAULT now()
-  )`);
+  if (create) {
+    await db.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(schema)}`);
+    await db.query(`CREATE TABLE IF NOT EXISTS ${history} (
+      version    text        PRIMARY KEY,
+      checksum   text        NOT NULL,
+      applied_at timestamptz NOT NULL DEFAULT now()
+    )`);
+  }
   const recorded = new Map((await db.query<{ version: string; checksum: string }>(`SELECT version, checksum FROM ${history}`)).rows.map((row) => [row.version, row.checksum]));
 
   const applied: string[] = [];
@@ -144,23 +149,42 @@ async function inOwnTransaction<T>(db: Db, discard: (reason: Error) => void, wor
 }
 
 /**
- * Startup: migrates `shared`, then every schema in shared.tenant_registry, holding the migration lock throughout.
- * Instances that start together take turns, and those after the first find nothing left to do. Each schema is one
- * transaction, so a failing file leaves that schema as it was and stops the run.
+ * At start and a few times after it (schema-recheck.ts): migrates `shared`, then every schema in shared.tenant_registry,
+ * holding the migration lock throughout. Instances that start together take turns, and those after the first find
+ * nothing left to do. Each schema is one transaction, so a failing file leaves that schema as it was. What fails for one
+ * tenant fails the run, but only after all others have had their turn. A registered tenant whose schema is gone is left
+ * alone: a new one would look like a tenant without any credits. An aborted `signal` ends the run after the tenant it is
+ * at.
  */
-export async function runMigrations(pool: pg.Pool, logger: Logger, folders: MigrationFolders = MIGRATIONS_DIRS): Promise<MigrationReport> {
+export async function runMigrations(pool: pg.Pool, logger: Logger, folders: MigrationFolders = MIGRATIONS_DIRS, signal?: AbortSignal): Promise<MigrationReport> {
   const sharedFiles = await readMigrationFiles(folders.shared);
   const tenantFiles = await readMigrationFiles(folders.tenant);
   const report: MigrationReport = { shared: [], tenants: {} };
+  const failures: unknown[] = [];
   await withClient(pool, async (client, discard) => {
     await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
     try {
-      report.shared = await inOwnTransaction(client, discard, () => migrateSchema(client, "shared", "shared", sharedFiles, logger));
-      const registered = await client.query<{ schema_name: string }>("SELECT schema_name FROM shared.tenant_registry ORDER BY schema_name");
-      for (const { schema_name: schema } of registered.rows) {
-        const done = await inOwnTransaction(client, discard, () => migrateSchema(client, schema, "tenant", tenantFiles, logger));
-        if (done.length > 0) report.tenants[schema] = done;
+      report.shared = await inOwnTransaction(client, discard, () => migrateSchema(client, { schema: "shared", kind: "shared", create: true }, sharedFiles, logger));
+      const registered = await client.query<{ schema: string; there: boolean }>(
+        "SELECT schema_name AS schema, to_regclass(quote_ident(schema_name) || '.schema_migrations') IS NOT NULL AS there FROM shared.tenant_registry ORDER BY schema_name",
+      );
+      for (const { schema, there } of registered.rows) {
+        if (signal?.aborted) break;
+        if (!there) {
+          logger.error({ schema }, "The schema of a registered tenant is gone or incomplete; it has to be restored");
+          continue;
+        }
+        try {
+          const done = await inOwnTransaction(client, discard, () => migrateSchema(client, { schema, kind: "tenant", create: false }, tenantFiles, logger));
+          if (done.length > 0) report.tenants[schema] = done;
+        } catch (error) {
+          logger.warn({ err: error, schema }, "A tenant's schema could not be migrated");
+          failures.push(error);
+          // Fails as well when it was not the tenant but the connection.
+          await client.query("SELECT 1");
+        }
       }
+      if (failures.length > 0) throw failures[0];
     } finally {
       // A session lock outlives the work; a connection that cannot drop it is destroyed instead of pooled.
       await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]).catch(discard);
@@ -181,7 +205,7 @@ export async function upgradeTenantSchema(pool: pg.Pool, tenantId: string, logge
   return withClient(pool, (client, discard) =>
     inOwnTransaction(client, discard, async () => {
       await client.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_KEY]);
-      return migrateSchema(client, schema, "tenant", files, logger);
+      return migrateSchema(client, { schema, kind: "tenant", create: false }, files, logger);
     }),
   );
 }
@@ -196,7 +220,7 @@ export async function provisionTenantSchema(db: Db, tenantId: string, now: Date,
   const schema = tenantSchemaName(tenantId);
   const files = await readMigrationFiles(folders.tenant);
   await db.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_KEY]);
-  const applied = await migrateSchema(db, schema, "tenant", files, logger);
+  const applied = await migrateSchema(db, { schema, kind: "tenant", create: true }, files, logger);
   await db.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3) ON CONFLICT (tenant_id) DO NOTHING", [
     tenantId.toLowerCase(),
     schema,
