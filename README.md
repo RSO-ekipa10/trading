@@ -401,6 +401,10 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
   a `TenantSuspended` published while an older one was running is not delivered.
 - **Start order.** The service serves without the broker. A stream that does not exist yet (its owner starts later), a
   refused connection or a consumer that cannot be made is logged and tried again every five seconds.
+- **A refused consumer.** While the broker refuses a consumer that has not read since the start (its settings clash with
+  what the broker holds), the Pod is not ready, so a rollout stops there and the version before goes on. A broker that
+  is away or busy, a missing stream and a consumer that has read before do not count. Until the first attempt of every
+  consumer has ended, in whatever way, the Pod is not ready either.
 
 ## Two replicas
 
@@ -426,7 +430,7 @@ On the public port, without a token:
 | Path | Answers 200 when | Otherwise |
 |---|---|---|
 | `GET /health/startup` | the migrations are done | 503 `starting` |
-| `GET /health/ready` | the migrations are done, the service is not shutting down and the store answers | 503 `starting`, 503 `shutting_down`, or 503 `not_ready` when the readiness check fails |
+| `GET /health/ready` | the migrations are done, the service is not shutting down, its consumers were tried once and none is refused (see "Consumed events") and the store answers | 503 `starting`, 503 `shutting_down`, or 503 `not_ready` when a consumer is refused or not tried yet or the store does not answer |
 | `GET /health/live` | the process runs | |
 
 Errors are problem details (RFC 9457, `application/problem+json`). Every answer under `/v1/` carries

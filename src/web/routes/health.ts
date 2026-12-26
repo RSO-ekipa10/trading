@@ -9,6 +9,8 @@ export interface HealthChecks {
   isDraining(): boolean;
   /** False while the database is still being migrated; the service listens by then, so the probes can say so. */
   isStarted(): boolean;
+  /** The event consumers, by the stream each reads, and how their attempts went (see JetStreamConsumer). */
+  consumers(): readonly { stream: string; outcome: "pending" | "read" | "refused" | "failed" }[];
 }
 
 const UP = { status: "up" } as const;
@@ -29,11 +31,18 @@ export function registerHealthRoutes(app: FastifyInstance, checks: HealthChecks)
   });
 
   // Ready means the own storage answers; no other service is asked, as an outage elsewhere must not take this pod out.
+  // A broker that is away is such an outage, one that refuses this version's consumers is not: the version would trade
+  // without ever hearing of a deposit or a resolved market, so it never gets ready and the one before goes on. Before the
+  // first attempt has ended nobody knows which of the two it is, so the probe waits for that.
   // While the process shuts down it is not ready, so the load balancer stops sending requests before the server closes.
   // The ping sits inside try/await, so a ping that throws at once is a 503 as well.
   app.get("/health/ready", probe, async (request) => {
     if (checks.isDraining()) throw new HttpError(503, "shutting_down", "The service is shutting down");
     requireStarted();
+    const streamsOf = (wanted: "pending" | "refused"): string => checks.consumers().filter(({ outcome }) => outcome === wanted).map(({ stream }) => stream).join(", ");
+    const [refused, pending] = [streamsOf("refused"), streamsOf("pending")];
+    if (refused !== "") throw new HttpError(503, "not_ready", `The broker refuses the consumers of ${refused}`);
+    if (pending !== "") throw new HttpError(503, "not_ready", `The broker has not been asked yet for the consumers of ${pending}`);
     try {
       await checks.ping();
     } catch (error) {

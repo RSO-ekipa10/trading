@@ -12,6 +12,7 @@ import { tenantOfRequest } from "../../src/web/auth.js";
 import { buildInternalApp } from "../../src/web/internal-app.js";
 import { buildPublicApp } from "../../src/web/public-app.js";
 import type { ServiceAuthOptions } from "../../src/web/service-auth.js";
+import type { HealthChecks } from "../../src/web/routes/health.js";
 import { createCore } from "../usecases/core.js";
 import type { Core, CoreOptions } from "../usecases/core.js";
 import { internalResponseErrors, publicResponseErrors } from "./contracts.js";
@@ -64,7 +65,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const core = await createCore(options);
 
   // State a test flips from outside: the key lookup failing (an identity provider out of reach) and the drain delay.
-  const switches: { keyFailure: Error | null; draining: boolean; started: boolean } = { keyFailure: null, draining: false, started: true };
+  const switches: { keyFailure: Error | null; draining: boolean; started: boolean; consumers: ReturnType<HealthChecks["consumers"]> } = { keyFailure: null, draining: false, started: true, consumers: [] };
   const getKey: JWTVerifyGetKey = (header, token) => (switches.keyFailure ? Promise.reject(switches.keyFailure) : sharedKeys.getKey(header, token));
 
   const metrics = createMetrics({ tenantOf: tenantOfRequest });
@@ -72,7 +73,7 @@ export async function createHarness(options: HarnessOptions = {}) {
     logger,
     metrics,
     isUnavailable: databaseUnavailable,
-    health: { ping: () => core.store.ping(), isDraining: () => switches.draining, isStarted: () => switches.started },
+    health: { ping: () => core.store.ping(), isDraining: () => switches.draining, isStarted: () => switches.started, consumers: () => switches.consumers },
     useCases: countTrades(core.useCases, metrics.registry),
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
   });
@@ -103,6 +104,10 @@ export async function createHarness(options: HarnessOptions = {}) {
     /** Pretends the migrations still run (false) or are done. */
     setStarted(value: boolean): void {
       switches.started = value;
+    },
+    /** Pretends the attempts of the event consumers went like this. */
+    setConsumers(value: ReturnType<HealthChecks["consumers"]>): void {
+      switches.consumers = value;
     },
     /** Makes the key lookups fail, with a network error or with the error given, or work again (false). */
     failKeys(value: boolean | Error): void {

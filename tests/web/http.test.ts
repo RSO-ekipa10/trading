@@ -205,6 +205,29 @@ describe("health", () => {
     await own.close();
   });
 
+  it("is not ready while the broker refuses a consumer, by its stream, and still alive: a restart would not help", async () => {
+    const own = await createHarness();
+    own.setConsumers([{ stream: "MARKETS", outcome: "read" }, { stream: "PAYMENTS", outcome: "refused" }]);
+    const ready = await call(own, "GET", "/health/ready");
+    expect(ready.status).toBe(503);
+    expect(ready.body).toMatchObject({ code: "not_ready", detail: "The broker refuses the consumers of PAYMENTS" });
+    expectPublicContract("/health/ready", "GET", ready);
+    expect((await call(own, "GET", "/health/live")).status).toBe(200);
+    await own.close();
+  });
+
+  it("is not ready until the first attempt of every consumer has ended, and ready then, also when the broker was away", async () => {
+    const own = await createHarness();
+    own.setConsumers([{ stream: "MARKETS", outcome: "read" }, { stream: "PAYMENTS", outcome: "pending" }]);
+    const ready = await call(own, "GET", "/health/ready");
+    expect(ready.status).toBe(503);
+    expect(ready.body).toMatchObject({ code: "not_ready", detail: "The broker has not been asked yet for the consumers of PAYMENTS" });
+    expectPublicContract("/health/ready", "GET", ready);
+    own.setConsumers([{ stream: "MARKETS", outcome: "read" }, { stream: "PAYMENTS", outcome: "failed" }]);
+    expect((await call(own, "GET", "/health/ready")).status).toBe(200);
+    await own.close();
+  });
+
   it("turns not ready as soon as the process drains, while the other probes keep answering", async () => {
     const own = await createHarness();
     own.setDraining(true);
