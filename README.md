@@ -487,6 +487,9 @@ that were already on their way:
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
 
+A signal during the start, for example while the service waits for the database, ends the process at once with `0`: no
+Pod gets requests before it is ready, and a migration that is cut off is rolled back.
+
 ## Run locally
 
 Node.js 24 is required. Without `DATABASE_URL` (a local run only) the service keeps all of its data in memory and registers

@@ -21,7 +21,7 @@ import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { migrateWhenReachable } from "./migration-retry.js";
-import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { createShutdown, exitWhileStarting, registerShutdownSignals } from "./shutdown.js";
 import { DebitWithdrawal } from "./usecases/debit-withdrawal.js";
 import { FundMarket } from "./usecases/fund-market.js";
 import { GetBotBook } from "./usecases/get-bot-book.js";
@@ -130,6 +130,8 @@ async function grantSeedCredits(config: Config, store: Store, grantCredits: Gran
 async function main(): Promise<void> {
   const config = readConfigOrExit();
   const logger = createLogger(config.logLevel);
+  const exit = (code: number): void => process.exit(code);
+  const startIsOver = exitWhileStarting({ logger, exit });
   logger.info({ appEnv: config.appEnv }, "Starting trading");
 
   const rules = new RuntimeSettingsHolder(runtimeSettingsOf(config));
@@ -226,9 +228,6 @@ async function main(): Promise<void> {
   await internalApp.listen({ host: "0.0.0.0", port: config.internalPort });
   await grpcServer.start("0.0.0.0", config.grpcPort);
   logger.info({ internalPort: config.internalPort, grpcPort: config.grpcPort }, "Listening on the internal ports");
-  started = true;
-  relay.start();
-  for (const consumer of consumers) consumer.start();
 
   const shutdown = createShutdown(
     {
@@ -254,9 +253,15 @@ async function main(): Promise<void> {
         await pool?.end();
       },
     },
-    { exit: (code) => process.exit(code), delayMs: config.shutdownDelayMs, logger },
+    { exit, delayMs: config.shutdownDelayMs, logger },
   );
   registerShutdownSignals(shutdown);
+  startIsOver();
+
+  // Last, so that whatever the service takes on can be finished by the shutdown.
+  started = true;
+  relay.start();
+  for (const consumer of consumers) consumer.start();
 }
 
 main().catch((error: unknown) => {
