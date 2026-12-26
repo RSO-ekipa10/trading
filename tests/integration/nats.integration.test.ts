@@ -411,6 +411,7 @@ describe("JetStreamConsumer", () => {
     await send(`chance.payments.DepositSucceeded.${TENANT_A}`, "deposit");
 
     run(PAYMENTS_CONSUMER, { parkAfter: 2 });
+    await until(() => handler.bodies.length === 7);
     await until(drained(PAYMENTS_CONSUMER));
 
     expect(handler.bodies).toEqual(Array(7).fill("deposit"));
