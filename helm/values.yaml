@@ -106,7 +106,7 @@ resources:
   limits:
     memory: 256Mi
   requests:
-    cpu: 50m
+    cpu: 25m # under 10m in use in AKS; the reservations decide how many nodes there are
     memory: 96Mi
 
 # Network rules of the Pods. The public port admits only the API gateway (and the smoke test of this release), the
