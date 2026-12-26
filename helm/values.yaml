@@ -25,9 +25,10 @@ replicaCount: 1
 # The prometheus.io/* annotations are the chart's own, from metrics.port, and are refused here.
 podAnnotations: {}
 
-# Settings that hold secrets (DATABASE_URL, login included) come from this Secret as environment variables. The
-# repository deployments creates it from the organization secret TRADING_ENV; the reference is optional, so the chart renders and lints
-# without it, and a Pod started without the Secret stops at start for the missing DATABASE_URL.
+# The Secret with the settings that hold secrets (DATABASE_URL, login included), mounted as one file per key at
+# /run/secrets/app, never passed as environment variables. The repository deployments creates it from the organization
+# secret TRADING_ENV. It is optional, so the chart renders and lints without it, and a Pod started without the Secret
+# stops at start for the missing DATABASE_URL.
 existingSecret: trading-env
 
 # Startup settings without secrets, rendered into a ConfigMap as strings. The environment is read only at start, so a

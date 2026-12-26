@@ -1,0 +1,19 @@
+{{- /*
+Keeps one Pod through a node drain. Only with more than one replica: with one, minAvailable 1 would block every drain.
+*/ -}}
+{{- if gt (int .Values.replicaCount) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "trading.fullname" . }}
+  labels:
+    {{- include "trading.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    # The Pod of `helm test` has the same labels, and it must not count as the one that stays.
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }
+    matchLabels:
+      {{- include "trading.selectorLabels" . | nindent 6 }}
+{{- end }}

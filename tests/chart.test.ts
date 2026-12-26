@@ -59,20 +59,36 @@ describe("runtime settings in the chart", () => {
     for (const value of outside) expect(accepts(pattern, value), value).toBe(false);
   });
 
-  it("reads the secret settings from the optional Secret named in existingSecret and keeps DATABASE_URL out of the ConfigMap values", () => {
-    const schemaText = chartFile("helm/values.schema.json");
-    expect(chartFile("helm/templates/deployment.yaml")).toContain("secretRef: { name: {{ .Values.existingSecret }}, optional: true }");
-    expect(chartFile("helm/values.yaml")).toMatch(/^existingSecret: trading-env$/m);
-    expect(JSON.parse(schemaText)).toMatchObject({ required: expect.arrayContaining(["existingSecret"]) as unknown });
-    expect(schemaText).toMatch(/"enum": \[[^\]]*"DATABASE_URL"/);
-  });
-
   it("mounts the runtime ConfigMap as a directory and keeps it out of the checksum of the environment ConfigMap", () => {
     const deployment = chartFile("helm/templates/deployment.yaml");
     expect(deployment).toContain('mountPath: {{ include "trading.runtimeDir" . }}');
     expect(deployment).not.toMatch(/subPath:/);
     expect(deployment).toContain('"/configmap.yaml") . | sha256sum');
     expect(deployment).not.toContain("runtime-configmap.yaml");
+  });
+});
+
+// Without any one of these the chart still renders, and the secrets are back in the environment or cannot be read.
+describe("the Secret as files", () => {
+  const deployment = chartFile("helm/templates/deployment.yaml").replace(/\r\n/g, "\n");
+  const schema = JSON.parse(chartFile("helm/values.schema.json")) as { required: string[]; properties: { env: { propertyNames: { not: { enum: string[] } } } } };
+
+  it("is no part of the environment: only the ConfigMap is, and it takes neither DATABASE_URL nor SECRETS_DIR", () => {
+    expect(deployment).toMatch(/^ {10}envFrom:\n {12}- configMapRef: .*\n {10}env:\n {12}- \{ name: SECRETS_DIR, value: \/run\/secrets\/app \}\n {10}\S/m);
+    expect(deployment).not.toMatch(/secretRef|secretKeyRef/);
+    expect(schema.properties.env.propertyNames.not.enum).toEqual(expect.arrayContaining(["DATABASE_URL", "SECRETS_DIR"]));
+  });
+
+  it("is a volume of the Secret that existingSecret names, which may be missing, mounted read-only where SECRETS_DIR says", () => {
+    expect(deployment).toMatch(/^ {8}- name: app-secrets\n {10}secret: \{ secretName: \{\{ \.Values\.existingSecret \}\}, optional: true, defaultMode: 0400 \}$/m);
+    expect(deployment).toMatch(/^ {12}- \{ name: app-secrets, mountPath: \/run\/secrets\/app, readOnly: true \}$/m);
+    expect(chartFile("helm/values.yaml")).toMatch(/^existingSecret: trading-env\r?$/m);
+    expect(schema.required).toContain("existingSecret");
+  });
+
+  it("belongs to the group the service runs as: the files are root's and closed to everybody else", () => {
+    expect(chartFile("helm/templates/_helpers.tpl")).toContain("runAsGroup: {{ . }}");
+    expect(deployment).toMatch(/include "trading\.podSecurityContext" 1000 \| nindent 8 \}\}\n(?: {8}#.*\n)* {8}fsGroup: 1000$/m);
   });
 });
 
@@ -86,6 +102,37 @@ describe("the startup probe", () => {
     const period = Number(/periodSeconds: (\d+)/.exec(startup)?.[1]);
     const worstCaseMs = MIGRATION_ATTEMPTS * (CONNECT_TIMEOUT_MS + MIGRATION_PAUSE_MS);
     expect(threshold * period * 1000).toBeGreaterThan(worstCaseMs);
+  });
+});
+
+describe("two replicas", () => {
+  it("run in prod, one by default, and never more: the database role has connections for two Pods", () => {
+    const schema = JSON.parse(chartFile("helm/values.schema.json")) as { properties: { replicaCount: { minimum: number; maximum: number } } };
+    const poolMax = Number(/^ {2}DATABASE_POOL_MAX: "(\d+)"\r?$/m.exec(chartFile("helm/values-prod.yaml"))?.[1]);
+    expect(chartFile("helm/values-prod.yaml")).toMatch(/^replicaCount: 2\r?$/m);
+    expect(chartFile("helm/values.yaml")).toMatch(/^replicaCount: 1\r?$/m);
+    expect(schema.properties.replicaCount).toMatchObject({ minimum: 1, maximum: 2 });
+    // The commands open a pool of 2 beside the Pods.
+    for (const command of ["seed-credits", "replay", "parked"]) expect(chartFile(`src/${command}.ts`)).toContain("createPool(url, 2, logger)");
+    expect(schema.properties.replicaCount.maximum * poolMax + 2).toBe(10);
+  });
+
+  it("are replaced one at a time, without a third Pod", () => {
+    expect(chartFile("helm/templates/deployment.yaml").replace(/\r\n/g, "\n")).toMatch(
+      /^ {2}strategy:\n {4}type: RollingUpdate\n {4}rollingUpdate:\n(?: {6}#.*\n)* {6}maxSurge: 0\n {6}maxUnavailable: 1$/m,
+    );
+  });
+
+  it("keep one Pod through a drain; a single replica has no budget, which would block every drain", () => {
+    const pdb = chartFile("helm/templates/pdb.yaml").replace(/\r\n/g, "\n");
+    const [beforeGuard, guarded] = pdb.split("{{- if gt (int .Values.replicaCount) 1 }}\n");
+    expect(beforeGuard).not.toContain("kind:");
+    expect(guarded).toContain("kind: PodDisruptionBudget\n");
+    expect(guarded).toMatch(/^ {2}minAvailable: 1$/m);
+    expect(guarded).toContain('matchLabels:\n      {{- include "trading.selectorLabels" . | nindent 6 }}\n{{- end }}');
+    // The Pod of `helm test` has these labels too.
+    expect(guarded).toContain("matchExpressions:\n      - { key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }\n");
+    expect(chartFile("helm/templates/tests/smoke-test.yaml")).toContain("app.kubernetes.io/component: smoke-test");
   });
 });
 

@@ -35,14 +35,14 @@ const DEFAULT_PURGE_EVERY_MS = 3_600_000;
 /**
  * Transactional outbox relay (ADR-031). A poll takes the relay lock, reads a batch of unsent rows, publishes
  * them in order and marks each one on its own; no database transaction stays open while the broker answers. The lock is
- * what keeps the events of a tenant in order while two replicas overlap in a rolling update: the one that does not get
- * it does nothing that poll. The first failed publish ends the batch, counts an attempt on that row and sends the relay
+ * what keeps the events of a tenant in order with two Pods: the one that does not get it does nothing that poll. The first failed publish ends the batch, counts an attempt on that row and sends the relay
  * into backoff. Delivery is at least once (a crash between the publish and the mark sends the row again); the event id
  * is the deduplication id on the broker and in every consumer.
  *
  * Between polls it also deletes, at most once per purge interval, the published rows past the stream's max age, the
  * inbox entries past their retention and the order keys of every tenant past theirs (funding and debit
- * keys are business keys and stay).
+ * keys are business keys and stay). Every Pod does this without a lock: the DELETEs go by age alone, so the second one
+ * finds nothing left.
  */
 export class OutboxRelay {
   private readonly keepInboxMs: number;

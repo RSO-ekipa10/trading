@@ -21,7 +21,8 @@ import { TENANT_CREATED_TYPE, TENANT_REACTIVATED_TYPE, TENANT_SUSPENDED_TYPE } f
 import type { TenantCreatedNotice, TenantStatusNotice } from "../../src/domain/tenant.js";
 import type { EventPublisher, ParkedEvent } from "../../src/usecases/ports.js";
 import type { ChangeTenantStatusResult, MarketEventResult, PaymentEventResult, ProvisionTenantResult } from "../../src/usecases/use-cases.js";
-import { MARKET_1, RecordingLogger, TENANT_A, TENANT_B, TestClock } from "../support/fakes.js";
+import { MARKET_1, RecordingLogger, TENANT_A, TENANT_B, TRADER, TestClock } from "../support/fakes.js";
+import { CREDIT, createCore, trader } from "../usecases/core.js";
 
 // Needs a Docker daemon (npm run test:integration). The adapters in src/adapters/nats are calls to the broker's stream
 // and consumer API, so they run against a real NATS server with JetStream.
@@ -569,5 +570,34 @@ describe("the message handlers on the consumers", () => {
     await until(() => notices.length === 2);
     await until(async () => (await ackFloor("PAYMENTS")) === 2);
     expect(notices.map((notice) => notice.kind)).toEqual(["deposit_succeeded", "withdrawal_failed"]);
+  });
+
+  it("share the events of one durable between two instances and credit every deposit once", async () => {
+    await jsm.streams.add({ name: "PAYMENTS", subjects: ["chance.payments.>"] });
+    const core = await createCore();
+    const instances = [new Array<string>(), new Array<string>()] as const;
+    for (const handled of instances) {
+      wire(PAYMENTS_CONSUMER, async (data) => {
+        // Every event takes a while, so that the other instance gets some too.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const result = await handlePaymentMessage(data, core.useCases.recordPaymentEvent, logger);
+        handled.push((JSON.parse(new TextDecoder().decode(data)) as { id: string }).id);
+        return result;
+      });
+    }
+    // Both ask before there is anything, so the broker has two to hand the messages to.
+    await until(async () => ((await jsm.consumers.info("PAYMENTS", "trading").catch(() => null))?.num_waiting ?? 0) >= 2);
+
+    const deposits = Array.from({ length: 20 }, (_, n) => 100 + n);
+    const deposit = (n: number): Promise<unknown> =>
+      send(`chance.payments.DepositSucceeded.${TENANT_A}`, cloudEvent(DEPOSIT_SUCCEEDED_TYPE, n, TENANT_A, { depositId: eventId(1000 + n), userId: TRADER, amount: 7 }));
+    for (const n of deposits) await deposit(n);
+    // One of them twice in a row, so that both instances can have it in hand.
+    await deposit(110);
+    await until(async () => (await ackFloor("PAYMENTS")) === 21);
+
+    expect([...instances[0], ...instances[1]].sort()).toEqual([...deposits, 110].sort().map(eventId));
+    for (const handled of instances) expect(handled.length).toBeGreaterThan(0);
+    expect((await core.useCases.getPortfolio.execute({ actor: trader() })).balanceMicro).toBe(20 * 7 * CREDIT);
   });
 });

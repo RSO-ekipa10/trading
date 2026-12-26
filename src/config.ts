@@ -1,9 +1,11 @@
 import { STREAM_AGE_DAYS } from "./adapters/retention.js";
 import { MAX_OFFERS_PER_SIDE_LIMIT } from "./domain/order-book.js";
 import { CREDIT_AMOUNT_MAX } from "./domain/units.js";
+import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 import type { TradingRules } from "./usecases/ports.js";
 
-// Settings are read once at startup. A bad value stops the start with a message that names every problem; the values
+// Settings are read once at startup, from the environment and, for the secrets, from the files of SECRETS_DIR, which a
+// local run does without. A bad value stops the start with a message that names every problem; the values
 // themselves are never printed. The runtime keys (RUNTIME_KEYS) are the exception to "once": their startup value comes
 // from here, and the watcher of RUNTIME_CONFIG_FILE (src/adapters/runtime-config.ts) re-applies them while the service
 // runs (ADR-037). Precedence, lowest first: defaults, the file, the environment.
@@ -277,7 +279,14 @@ function readInternalAuth(settings: Settings, publicAudience: string): InternalA
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const problems: string[] = [];
-  const settings = new Settings(env, problems);
+  let source = env;
+  try {
+    source = withSecretFiles(env);
+  } catch (error) {
+    if (!(error instanceof SecretFilesError)) throw error;
+    problems.push(error.message);
+  }
+  const settings = new Settings(source, problems);
 
   const appEnv = settings.string("APP_ENV") ?? "production";
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(appEnv)) problems.push("APP_ENV must be lowercase letters, digits and dashes");

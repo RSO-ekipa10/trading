@@ -5,6 +5,7 @@ import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js
 import { randomIds, systemClock } from "./adapters/system.js";
 import { createLogger } from "./logger.js";
 import { reviewParked } from "./parked-run.js";
+import { withSecretFiles } from "./secret-files.js";
 import { ChangeTenantStatus } from "./usecases/change-tenant-status.js";
 import { ProvisionTenant } from "./usecases/provision-tenant.js";
 import { RecordMarketEvent } from "./usecases/record-market-event.js";
@@ -27,7 +28,7 @@ async function main(): Promise<number> {
     console.error(USAGE);
     return 2;
   }
-  const url = process.env["DATABASE_URL"];
+  const url = withSecretFiles(process.env)["DATABASE_URL"];
   if (!url) {
     console.error("DATABASE_URL is not set");
     return 2;

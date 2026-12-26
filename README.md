@@ -12,6 +12,12 @@ to the NATS stream `TRADING`.
 Settings are environment variables, read once at startup. A bad value stops the start with a message that names every
 problem; values are never printed. The source of truth is [`src/config.ts`](src/config.ts) with `tests/config.test.ts`.
 
+A setting can come from a file instead (ADR-064), which is meant for the secrets: with `SECRETS_DIR` set, every file in
+that directory is a setting, its name the variable and its content the value, without a line break at the end. A file
+wins over a variable of the same name. The files are read at start only, by the service and by the three commands, and a
+directory or a file that cannot be read stops the start. [`src/secret-files.ts`](src/secret-files.ts) does this and is
+the same in every Node service of the platform.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_ENV` | `production` | Lowercase letters, digits and dashes. `local` is a development run |
@@ -27,6 +33,7 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
 | `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
+| `SECRETS_DIR` | none | The directory with the secret settings as files, one per key; the chart sets it to where it mounts the Secret. Without it all settings come from the environment, as in a local run |
 | `DATABASE_URL` | required (local: none, the data stays in memory) | The PostgreSQL connection string, login included: `postgres://user:password@host:5432/trading`. It is a secret and never goes into the chart's ConfigMap |
 | `DATABASE_POOL_MAX` | `5` | Most connections one process opens (1 to 50) |
 | `NATS_URL` | required (local: none, events are only logged) | The NATS server with JetStream, `nats://host:4222` or `tls://host:4222` |
@@ -45,7 +52,8 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 
 Four keys (`LOG_LEVEL`, `ORDER_AMOUNT_MAX`, `MAX_OFFERS_PER_SIDE`, `ORDERS_ENABLED`) change without a restart. The order
 is: defaults, then the watched file, then environment variables. A key set in the environment always wins, and the
-file's value for it is ignored and logged.
+file's value for it is ignored and logged. A key that comes from a file in `SECRETS_DIR` is only the value at start: the
+watched file wins over it.
 
 - The file holds `KEY=value` lines; blank lines and lines starting with `#` are skipped, and the last of a repeated key
   counts. The service reads it at start and then every `RUNTIME_CONFIG_POLL_MS`.
@@ -198,9 +206,10 @@ other and debits nothing twice.
 - The caller sends the service token of `payments` as `authorization: Bearer <token>` metadata. It is checked as on the
   internal port, and every other client is refused.
 - Clients dial `dns:///trading-grpc.<namespace>.svc.cluster.local:8082` with the `round_robin` policy. `trading-grpc` is
-  a headless Service, so the name resolves to every ready Pod. Through `trading`, one long-lived HTTP/2 connection would
-  pin all calls of a client to one Pod. The server ends a connection after about five minutes (calls in flight get 30
-  seconds more), so a client resolves the name again and finds new Pods.
+  a headless Service, so the name resolves to every ready Pod, in prod to both, and `round_robin` spreads the debits over
+  them. Through `trading`, one long-lived HTTP/2 connection would pin all calls of a client to one Pod. The server ends a
+  connection after about five minutes (`grpc.max_connection_age_ms`; calls in flight get 30 seconds more), so a client
+  resolves the name again and finds the new Pods after a rollout.
 - The server also has the standard `grpc.health.v1.Health` service ([`contracts/health.proto`](contracts/health.proto)),
   without a token. `Check` answers `SERVING`, and `NOT_SERVING` from the start of the drain on SIGTERM: the Pod still
   answers calls, but new ones belong elsewhere. `Watch` and `List` answer `UNIMPLEMENTED`.
@@ -372,6 +381,23 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
   a `TenantSuspended` published while an older one was running is not delivered.
 - **Start order.** The service serves without the broker. A stream that does not exist yet (its owner starts later), a
   refused connection or a consumer that cannot be made is logged and tried again every five seconds.
+
+## Two replicas
+
+In prod two Pods run the same process, and no use case keeps a state or a lock of its own in memory: what has to be
+exclusive is decided in the database.
+
+- **Requests and gRPC debits**: any Pod takes any of them. Row locks, the versions of the ledger and the idempotency keys
+  decide between two Pods as they do between two requests of one.
+- **Outbox relay**: both poll, and a session advisory lock lets one read and publish at a time, which keeps the order.
+  The lock ends with its connection, so the other Pod goes on when one is lost. After the loss of a whole node the
+  database notices only when TCP keepalive gives up on the connection; until then events are late, not lost.
+- **Consumers**: both pull from the same durable consumers and the broker gives a message to one of them. The inbox and
+  the ledger's business keys make a second delivery change nothing.
+- **Housekeeping**: both delete what is past its age once an hour; the second finds nothing left.
+- **Migrations and new tenants**: one advisory lock, so the Pods take turns.
+- **Runtime file**: each Pod reads its own mount, so after a change the two may differ for up to about a minute, for
+  example with `ORDERS_ENABLED=false`: one still takes orders while the other refuses them.
 
 ## Health probes
 
@@ -559,15 +585,16 @@ out of the coverage threshold, because only a server can run them; so are the th
 only read their arguments.
 
 `npm run test:integration` starts PostgreSQL 18 and NATS with Testcontainers and is not part of `npm test`. Against NATS
-it checks the stream and the consumers as the broker sees them, and that three relays on one store put 30 events on the
-stream in the order of writing, one at a time and each once. Against PostgreSQL it covers the migrations (order by
-number, checksums, several instances starting at once, a new tenant under load, a failed provisioning leaving nothing
-behind), the constraints of every table, each repository, a connection that dies in a transaction, and the real use
-cases called at the same time on one market: orders with repeated keys, funding racing the market's events, settlement
-racing orders, refunds racing withdrawals, a replay racing appends, repeated money events, the market maker's
-replacement racing orders, and sales racing each other, orders, a replacement and the resolution. After each race the
-tests check that no balance or holding is negative, that the credits are conserved, that the replay finds every
-projection equal and that the database reported no deadlock.
+it checks the stream and the consumers as the broker sees them, that three relays on one store put 30 events on the
+stream in the order of writing, one at a time and each once, and that two instances share one durable consumer and
+credit every deposit once. Against PostgreSQL it covers two relays that poll one outbox, one of them stopped halfway,
+the migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
+provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
+transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
+market's events, settlement racing orders, refunds racing withdrawals, a replay racing appends, repeated money events,
+the market maker's replacement racing orders, and sales racing each other, orders, a replacement and the resolution.
+After each race the tests check that no balance or holding is negative, that the credits are conserved, that the replay
+finds every projection equal and that the database reported no deadlock.
 
 ## Layout
 
@@ -580,7 +607,7 @@ projection equal and that the database reported no deadlock.
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts`, `src/parked.ts`, `src/parked-run.ts` | The three commands (see "Commands"); the `-run` files walk the tenants or the parked events and print the report, so they are tested without a database | everything |
-| `src/config.ts`, `src/shutdown.ts`, `src/migration-retry.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers) and the retry of the migrations while the database comes up | the logger port |
+| `src/config.ts`, `src/secret-files.ts`, `src/shutdown.ts`, `src/migration-retry.ts` | Typed configuration, the secrets from files, the shutdown sequence (its steps are passed in, so it is tested with fake timers) and the retry of the migrations while the database comes up | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 
@@ -605,12 +632,28 @@ production dependencies, exposes ports 8080, 8081, 8082 and 9464, and runs as a 
 `docker build -t trading .` builds it.
 
 Settings that are secrets reach the Pod through the Secret `trading-env` (`existingSecret`), which `deployments` creates from
-the organization secret `TRADING_ENV` and which holds `DATABASE_URL`; the reference is optional, so the chart renders and
-lints without it. The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
+the organization secret `TRADING_ENV` and which holds `DATABASE_URL`. The chart mounts it read-only at `/run/secrets/app`,
+one file per key, open to root and the service's group only. So no secret is in the environment of the process, where
+child processes and anything that prints the environment would get it. The Secret is optional, so the chart renders and
+lints without it. The service reads the files only at start: whoever changes the Secret by hand restarts it with
+`kubectl rollout restart deployment/trading -n prod`. To see which keys are there, without their values:
+
+```bash
+kubectl exec -n prod deploy/trading -- ls /run/secrets/app
+```
+
+The readiness probe asks the database with `SELECT 1`; the pool waits at most 3 seconds for a
 connection, which is below the probe's timeout of 4 seconds.
 
-The chart (`helm`) creates a Deployment, a Service (`http` 8080, `internal` 8081, `grpc` 8082), the headless Service
-`trading-grpc` (`grpc` only), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted into the
+In prod two Pods run (ADR-063), so orders, quotes and debits go on while one is lost or replaced. A PodDisruptionBudget
+keeps one of them through a node drain; the chart leaves it out with a single replica, where it would block every drain.
+A rollout replaces one Pod at a time and starts no third (`maxSurge: 0`). The database role has 10 connections: in prod
+each Pod opens up to 4 (`DATABASE_POOL_MAX`), which leaves 2 for a command run beside them (see "Commands"). The schema
+refuses more than two replicas for the same reason. A Pod that is still stopping can overlap its replacement for a
+moment, and with all connections taken the new one tries again until some are free.
+
+The chart (`helm`) creates a Deployment, a PodDisruptionBudget (with two replicas), a Service (`http` 8080, `internal`
+8081, `grpc` 8082), the headless Service `trading-grpc` (`grpc` only), a ConfigMap with the startup settings, a ConfigMap with the runtime file mounted into the
 Pod, and a `helm test` smoke test that asks the readiness probe through the Service. The probes use the public port. The
 chart's schema bounds `SHUTDOWN_DELAY_MS`, `RUNTIME_CONFIG_POLL_MS` and the runtime keys, as `src/config.ts` does, and
 refuses `APP_ENV=local`, so a bad value fails `helm lint` and not the rollout. The chart takes `image.digest`; with it
