@@ -3,15 +3,20 @@ import type { MarketEventNotice, PaymentEventNotice } from "../../domain/consume
 import type { Envelope, IgnoredEvent } from "../../domain/envelope.js";
 import { readTenantEvent } from "../../domain/tenant.js";
 import type { TenantCreatedNotice, TenantStatusNotice } from "../../domain/tenant.js";
+import { Unavailable } from "../../usecases/errors.js";
 import type { Logger, ParkedEvent } from "../../usecases/ports.js";
 import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "../../usecases/use-cases.js";
+import { databaseUnavailable } from "../postgres/unavailable.js";
 
 // What a consumer does with one message, written without any NATS type so that the rules are tested on their own. A
 // message is acknowledged only after the use case's transaction committed; an error asks for another delivery, and the
-// delivery number PARK_AFTER_DELIVERIES parks the message instead (settleMessage).
+// delivery number PARK_AFTER_DELIVERIES parks the message instead (settleMessage), unless the service was only busy.
 
-/** The consumer acknowledges the message, or asks the broker to deliver it again later. */
-export type HandleResult = { kind: "ack" } | { kind: "nak"; reason: string };
+/**
+ * The consumer acknowledges the message, or asks the broker to deliver it again later. `busy` says that nothing is wrong
+ * with the event: the database was away or a lock was taken, so it is never parked.
+ */
+export type HandleResult = { kind: "ack" } | { kind: "nak"; reason: string; busy: boolean };
 
 const ACK: HandleResult = { kind: "ack" };
 
@@ -25,6 +30,12 @@ export function describeError(error: unknown): string {
   const label = typeof code === "string" && code !== "" ? code : error.name;
   return `${label}: ${error.message}`.slice(0, REASON_LIMIT);
 }
+
+/**
+ * The same event may well pass later: the database is out of reach, slow or locked, or a use case asks to be repeated
+ * (TenantNotReady, ConcurrentUpdate).
+ */
+const isBusy = (error: unknown): boolean => error instanceof Unavailable || databaseUnavailable(error);
 
 /** The body as text. A NUL is replaced, because a PostgreSQL text column cannot hold one. */
 export const payloadText = (data: Uint8Array): string => new TextDecoder().decode(data).replaceAll("\u0000", "\ufffd");
@@ -82,7 +93,7 @@ async function handleWith<Notice extends Envelope>(
     return ACK;
   } catch (error) {
     logger.error({ ...fields, err: error }, intake.failed);
-    return { kind: "nak", reason: describeError(error) };
+    return { kind: "nak", reason: describeError(error), busy: isBusy(error) };
   }
 }
 
@@ -176,7 +187,7 @@ export interface SettleOptions {
   consumer: string;
   now: () => Date;
   nakDelayMs: number;
-  /** The delivery number from which a failing message is parked. */
+  /** The delivery number from which a failing message is parked, but for a busy service. */
   parkAfter: number;
   park: (event: ParkedEvent) => Promise<void>;
 }
@@ -184,8 +195,9 @@ export interface SettleOptions {
 /**
  * Carries out a handler's result. An ack acknowledges. A nak asks for another delivery after `nakDelayMs`, unless this
  * was delivery `parkAfter` or later: then the message is written to the parked events and acknowledged, so one failing
- * event never holds back the rest of its stream. When parking fails too (the database is down) the message is nak'd and
- * stays on the broker, which never drops it.
+ * event never holds back the rest of its stream. A busy service parks nothing, however often it was asked: a deposit that
+ * waits for a lock is a good event. When parking fails too (the database is down) the message is nak'd and stays on the
+ * broker, which never drops it.
  */
 export async function settleMessage(message: SettleableMessage, result: HandleResult, options: SettleOptions): Promise<"acked" | "naked" | "parked"> {
   if (result.kind === "ack") {
@@ -194,7 +206,7 @@ export async function settleMessage(message: SettleableMessage, result: HandleRe
   }
   const { consumer, parkAfter, nakDelayMs, park, logger } = options;
   const deliveries = message.info.deliveryCount;
-  if (deliveries >= parkAfter) {
+  if (deliveries >= parkAfter && !result.busy) {
     const where = { consumer, streamSequence: message.seq, subject: message.subject, deliveries };
     try {
       await park({ ...where, payload: payloadText(message.data), reason: result.reason, parkedAt: options.now() });

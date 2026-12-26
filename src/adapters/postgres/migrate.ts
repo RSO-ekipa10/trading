@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import type pg from "pg";
 import { quoteIdentifier, tenantSchemaName } from "../../domain/tenant.js";
 import type { Logger } from "../../usecases/ports.js";
-import { withClient } from "./connection.js";
+import { inTransaction, thenUnlock, withClient } from "./connection.js";
 
 /**
  * Advisory lock of everything that changes schemas: a startup migration holds it for its whole run and a transaction
@@ -17,6 +17,14 @@ export const MIGRATION_LOCK_KEY = 737_001;
  * behind it, those of the version that still serves included.
  */
 export const MIGRATION_LOCK_TIMEOUT_MS = 2000;
+
+/**
+ * How long one run waits for another's migration lock, and how long one file may take. Both are far above the limit of an
+ * ordinary statement (createPool), so that a long migration is not cut off. The wait ends before the broker delivers
+ * TenantCreated a second time (30 s).
+ */
+export const MIGRATION_LOCK_WAIT_MS = 25_000;
+export const MIGRATION_FILE_TIMEOUT_MS = 300_000;
 
 /** PostgreSQL's lock_not_available, which a lock_timeout raises. */
 const LOCK_NOT_AVAILABLE = "55P03";
@@ -74,6 +82,17 @@ export async function readMigrationFiles(folder: URL): Promise<MigrationFile[]> 
   );
 }
 
+/**
+ * One statement with a limit of its own instead of the pool's, which is set twice: in the server and, a second longer, in
+ * pg. The server's stays with the transaction, or with the session when none is open, until it is put back here.
+ */
+async function withLimit(db: Db, limitMs: number, statement: { text: string; values?: unknown[] }): Promise<void> {
+  // Outside a transaction SET LOCAL would do nothing.
+  await db.query(`SET statement_timeout = ${limitMs}`);
+  await db.query({ ...statement, query_timeout: limitMs + 1000 } as pg.QueryConfig);
+  await db.query("SET statement_timeout TO DEFAULT");
+}
+
 /** The schema to migrate, and whether it is made when it is not there. */
 type Target = { schema: string; kind: "shared" | "tenant"; create: boolean };
 
@@ -101,7 +120,7 @@ async function migrateSchema(db: Db, { schema, kind, create }: Target, files: re
     if (known === file.checksum) continue;
     if (known !== undefined) throw new Error(`Migration ${file.version} of schema ${schema} was changed after it was applied`);
 
-    // In milliseconds, and for this transaction only: waiting for the migration lock is not limited by it.
+    // In milliseconds, and for this transaction only: the wait for the migration lock has a limit of its own.
     await db.query(`SET LOCAL lock_timeout = ${MIGRATION_LOCK_TIMEOUT_MS}`);
     try {
       if (kind === "tenant") {
@@ -109,10 +128,10 @@ async function migrateSchema(db: Db, { schema, kind, create }: Target, files: re
         // path left over from here. After a failure the transaction is dead anyway.
         const before = (await db.query<{ path: string }>("SELECT current_setting('search_path') AS path")).rows[0]?.path ?? "";
         await db.query("SELECT set_config('search_path', $1, true)", [quoteIdentifier(schema)]);
-        await db.query(file.sql);
+        await withLimit(db, MIGRATION_FILE_TIMEOUT_MS, { text: file.sql });
         await db.query("SELECT set_config('search_path', $1, true)", [before]);
       } else {
-        await db.query(file.sql);
+        await withLimit(db, MIGRATION_FILE_TIMEOUT_MS, { text: file.sql });
       }
     } catch (error) {
       if ((error as { code?: unknown }).code !== LOCK_NOT_AVAILABLE) throw error;
@@ -128,24 +147,14 @@ async function migrateSchema(db: Db, { schema, kind, create }: Target, files: re
   return applied;
 }
 
+/** Takes the migration lock for the rest of the open transaction. */
+const waitForMigrationLock = (db: Db): Promise<void> => withLimit(db, MIGRATION_LOCK_WAIT_MS, { text: "SELECT pg_advisory_xact_lock($1)", values: [MIGRATION_LOCK_KEY] });
+
 /** Whether the migration table of a registered tenant's schema lists every file as it is. Takes no lock. */
 async function hasEveryFile(db: Db, schema: string, files: readonly MigrationFile[]): Promise<boolean> {
   const { rows } = await db.query<{ version: string; checksum: string }>(`SELECT version, checksum FROM ${quoteIdentifier(schema)}.schema_migrations`);
   const recorded = new Map(rows.map((row) => [row.version, row.checksum]));
   return files.every((file) => recorded.get(file.version) === file.checksum);
-}
-
-/** BEGIN, `work`, COMMIT on one connection. A connection whose rollback fails is handed to `discard`. */
-async function inOwnTransaction<T>(db: Db, discard: (reason: Error) => void, work: () => Promise<T>): Promise<T> {
-  await db.query("BEGIN");
-  try {
-    const result = await work();
-    await db.query("COMMIT");
-    return result;
-  } catch (error) {
-    await db.query("ROLLBACK").catch(discard);
-    throw error;
-  }
 }
 
 /**
@@ -162,9 +171,15 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, folders: Migr
   const report: MigrationReport = { shared: [], tenants: {} };
   const failures: unknown[] = [];
   await withClient(pool, async (client, discard) => {
-    await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
     try {
-      report.shared = await inOwnTransaction(client, discard, () => migrateSchema(client, { schema: "shared", kind: "shared", create: true }, sharedFiles, logger));
+      await withLimit(client, MIGRATION_LOCK_WAIT_MS, { text: "SELECT pg_advisory_lock($1)", values: [MIGRATION_LOCK_KEY] });
+    } catch (error) {
+      // It keeps the longer limit, so it does not go back to the pool.
+      discard(error as Error);
+      throw error;
+    }
+    await thenUnlock(client, MIGRATION_LOCK_KEY, discard, async () => {
+      report.shared = await inTransaction(client, discard, () => migrateSchema(client, { schema: "shared", kind: "shared", create: true }, sharedFiles, logger));
       const registered = await client.query<{ schema: string; there: boolean }>(
         "SELECT schema_name AS schema, to_regclass(quote_ident(schema_name) || '.schema_migrations') IS NOT NULL AS there FROM shared.tenant_registry ORDER BY schema_name",
       );
@@ -175,7 +190,7 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, folders: Migr
           continue;
         }
         try {
-          const done = await inOwnTransaction(client, discard, () => migrateSchema(client, { schema, kind: "tenant", create: false }, tenantFiles, logger));
+          const done = await inTransaction(client, discard, () => migrateSchema(client, { schema, kind: "tenant", create: false }, tenantFiles, logger));
           if (done.length > 0) report.tenants[schema] = done;
         } catch (error) {
           logger.warn({ err: error, schema }, "A tenant's schema could not be migrated");
@@ -185,10 +200,7 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, folders: Migr
         }
       }
       if (failures.length > 0) throw failures[0];
-    } finally {
-      // A session lock outlives the work; a connection that cannot drop it is destroyed instead of pooled.
-      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]).catch(discard);
-    }
+    });
   });
   return report;
 }
@@ -203,8 +215,8 @@ export async function upgradeTenantSchema(pool: pg.Pool, tenantId: string, logge
   const files = await readMigrationFiles(folders.tenant);
   if (await hasEveryFile(pool, schema, files)) return [];
   return withClient(pool, (client, discard) =>
-    inOwnTransaction(client, discard, async () => {
-      await client.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_KEY]);
+    inTransaction(client, discard, async () => {
+      await waitForMigrationLock(client);
       return migrateSchema(client, { schema, kind: "tenant", create: false }, files, logger);
     }),
   );
@@ -219,7 +231,7 @@ export async function upgradeTenantSchema(pool: pg.Pool, tenantId: string, logge
 export async function provisionTenantSchema(db: Db, tenantId: string, now: Date, logger: Logger, folders: MigrationFolders = MIGRATIONS_DIRS): Promise<string[]> {
   const schema = tenantSchemaName(tenantId);
   const files = await readMigrationFiles(folders.tenant);
-  await db.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK_KEY]);
+  await waitForMigrationLock(db);
   const applied = await migrateSchema(db, { schema, kind: "tenant", create: true }, files, logger);
   await db.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3) ON CONFLICT (tenant_id) DO NOTHING", [
     tenantId.toLowerCase(),

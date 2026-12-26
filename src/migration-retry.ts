@@ -1,8 +1,9 @@
 import type { Logger } from "./usecases/ports.js";
 
 /**
- * A database that is still starting when the Pod does, or a table in use, gets this many tries, `pauseMs` apart (and up to three seconds
- * each to connect). The startup probe of the chart has to outlast 20 x 6 s, so keep helm/values.yaml in step.
+ * A database that is still starting when the Pod does, or a table in use, gets this many tries, `pauseMs` apart. One
+ * try waits up to 3 s to connect and up to 26 s for the migration lock (MIGRATION_LOCK_WAIT_MS, and a second for pg). The
+ * startup probe of the chart has to outlast 20 x (3 + 26 + 3) s = 640 s, so keep helm/values.yaml in step.
  */
 export const MIGRATION_ATTEMPTS = 20;
 export const MIGRATION_PAUSE_MS = 3000;

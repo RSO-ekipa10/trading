@@ -7,16 +7,22 @@ import { RecordingLogger, TENANT_A } from "../support/fakes.js";
 
 type Db = Parameters<typeof provisionTenantSchema>[0];
 
+type Asked = string | { text: string; query_timeout?: number };
+const textOf = (asked: Asked): string => (typeof asked === "string" ? asked : asked.text);
+
 const silent = { info: () => {}, warn: () => {}, error: () => {} };
 
 /** A connection to an empty database on which every statement that `refuses` picks fails with `failure`. */
 function connectionThatRefuses(refuses: (sql: string) => boolean, failure: Error) {
   const statements: string[] = [];
-  const query = (sql: string): Promise<{ rows: never[] }> => {
+  const limits: (number | undefined)[] = [];
+  const query = (asked: Asked): Promise<{ rows: never[] }> => {
+    const sql = textOf(asked);
     statements.push(sql);
+    limits.push(typeof asked === "string" ? undefined : asked.query_timeout);
     return refuses(sql) ? Promise.reject(failure) : Promise.resolve({ rows: [] });
   };
-  return { db: { query } as unknown as Db, statements };
+  return { db: { query } as unknown as Db, statements, limits };
 }
 
 const provision = (db: Db): Promise<string[]> => provisionTenantSchema(db, TENANT_A, new Date(0), silent);
@@ -30,7 +36,7 @@ describe("the lock timeout of a migration", () => {
     const limits = statements.flatMap((sql, at) => (sql === "SET LOCAL lock_timeout = 2000" ? [at] : []));
     expect(limits).toHaveLength(files.length);
     files.forEach((sql, index) => expect(statements.indexOf(sql)).toBeGreaterThan(limits[index]!));
-    // Waiting for the migration lock itself is not limited.
+    // The wait for the migration lock has a limit of its own.
     expect(statements.findIndex((sql) => sql.includes("pg_advisory_xact_lock"))).toBeLessThan(limits[0]!);
   });
 
@@ -52,6 +58,19 @@ describe("the lock timeout of a migration", () => {
   });
 });
 
+describe("the limit of the pool on a statement", () => {
+  it("does not count for the wait for the migration lock and for a file, in the server and in pg, and counts again afterwards", async () => {
+    const files = (await readMigrationFiles(MIGRATIONS_DIRS.tenant)).map((file) => file.sql);
+    const { db, statements, limits } = connectionThatRefuses(() => false, new Error("unused"));
+    await provision(db);
+
+    const around = (at: number) => [statements[at - 1], limits[at], statements[at + 1]];
+    expect(around(statements.indexOf("SELECT pg_advisory_xact_lock($1)"))).toEqual(["SET statement_timeout = 25000", 26_000, "SET statement_timeout TO DEFAULT"]);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) expect(around(statements.indexOf(file))).toEqual(["SET statement_timeout = 300000", 301_000, "SET statement_timeout TO DEFAULT"]);
+  });
+});
+
 describe("a run over all tenants", () => {
   const SCHEMAS = ["tenant_a", "tenant_b", "tenant_c"];
 
@@ -59,7 +78,8 @@ describe("a run over all tenants", () => {
   function databaseWith(options: { gone?: string; refuse?: (sql: string, schema: string) => Error | null; onCommit?: (schema: string) => void }) {
     const statements: string[] = [];
     let schema = "";
-    const query = (sql: string): Promise<{ rows: unknown[] }> => {
+    const query = (asked: Asked): Promise<{ rows: unknown[] }> => {
+      const sql = textOf(asked);
       statements.push(sql);
       schema = /^SELECT version, checksum FROM "(\w+)"/.exec(sql)?.[1] ?? schema;
       const refusal = options.refuse?.(sql, schema) ?? null;
@@ -67,8 +87,9 @@ describe("a run over all tenants", () => {
       if (sql === "COMMIT") options.onCommit?.(schema);
       return Promise.resolve({ rows: sql.includes("FROM shared.tenant_registry") ? SCHEMAS.map((name) => ({ schema: name, there: name !== options.gone })) : [] });
     };
-    const client = { query, on: () => {}, removeListener: () => {}, release: () => {} };
-    return { pool: { connect: () => Promise.resolve(client) } as unknown as Parameters<typeof runMigrations>[0], statements };
+    const released: unknown[] = [];
+    const client = { query, on: () => {}, removeListener: () => {}, release: (reason?: Error) => void released.push(reason) };
+    return { pool: { connect: () => Promise.resolve(client) } as unknown as Parameters<typeof runMigrations>[0], statements, released };
   }
   const run = async (pool: Parameters<typeof runMigrations>[0], signal?: AbortSignal) => {
     const logger = new RecordingLogger();
@@ -97,6 +118,15 @@ describe("a run over all tenants", () => {
 
     expect(outcome).toBe(lost);
     expect(migrated).toEqual(["shared"]);
+  });
+
+  it("does not give a connection back that waited in vain for the migration lock and kept the longer limit", async () => {
+    const cancelled = Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+    const { pool, statements, released } = databaseWith({ refuse: (sql) => (sql === "SELECT pg_advisory_lock($1)" ? cancelled : null) });
+
+    expect((await run(pool)).outcome).toBe(cancelled);
+    expect(released).toEqual([cancelled]);
+    expect(statements.at(-1)).toBe("SELECT pg_advisory_lock($1)");
   });
 
   it("makes no empty schema for a registered tenant whose own is gone, and says so", async () => {
@@ -130,7 +160,7 @@ describe("the first use of a tenant's schema", () => {
     const connect = () => {
       const statements: string[] = [];
       connections.push(statements);
-      const query = (sql: string) => (statements.push(sql), answer(sql));
+      const query = (asked: Asked) => (statements.push(textOf(asked)), answer(textOf(asked)));
       return Promise.resolve({ query, on: () => {}, removeListener: () => {}, release: () => {} });
     };
     return { pool: { query: answer, connect } as unknown as Parameters<typeof upgradeTenantSchema>[0], connections };

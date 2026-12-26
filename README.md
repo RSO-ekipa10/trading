@@ -286,9 +286,11 @@ every query that comes after it, those of the version still serving included; it
 - **At start** the service migrates `shared` and then every registered tenant schema, all under one advisory lock, so
   several Pods that start together take turns and the later ones find nothing to do. The public port listens first
   and the probes answer 503 until the migrations are done. A run that fails, because the database is not up yet or a
-  file did not get its lock, is tried again, twenty tries in all, three seconds apart (each waits up to three seconds
-  to connect), and then the start fails. What fails for one tenant holds up no other: the rest are migrated first. A
-  registered tenant whose schema is gone gets no empty one, since the loss has to show: an error in the log names it.
+  file did not get its lock, is tried again, twenty tries in all, three seconds apart, and then the start fails. A
+  try waits up to 3 seconds to connect and up to 25 for the lock while another Pod migrates, so all of them can take
+  almost 11 minutes, and the startup probe of the chart waits longer than that. What fails for one tenant holds up no
+  other: the rest are migrated first. A registered tenant whose schema is gone gets no empty one, since the loss has to
+  show: an error in the log names it.
   All schemas are looked through again 30 seconds, 2 minutes and 10 minutes after the start, because a Pod of the older
   version may have made a new tenant during the update. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
@@ -301,6 +303,10 @@ every query that comes after it, those of the version still serving included; it
   told to try again (`503`, gRPC `UNAVAILABLE`).
 - **Connections.** Every connection checked out of the pool has an error listener while it is out, and one that failed
   is destroyed instead of returned, so a database that drops a connection costs a request and never the process.
+- **Limits.** The database ends a statement after 5 seconds, a wait for a row lock included. When it says nothing at all
+  (it hangs, or the network is gone), the service gives up a second later and closes the connection. A transaction
+  nobody goes on with ends after 10 seconds. The caller gets `database_unavailable`. A file of the migrations may take 5
+  minutes and a wait for the migration lock 25 seconds, so a long migration is not cut off.
 
 ## The market copy
 
@@ -382,9 +388,12 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
 - **Poison messages.** A body that is not JSON, not a CloudEvent 1.0 or not usable is logged and acknowledged; a second
   delivery would change nothing.
 - **Failures.** A use case that fails is delivered again after five seconds. The broker never drops a message (no
-  delivery limit), so the consumer parks the one that failed twenty deliveries in a row: it stores the body in
-  `shared.parked_events` with the reason and acknowledges it, and the rest of the stream goes on. While the database is
-  down parking fails too and the message stays on the broker.
+  delivery limit), so the consumer parks the one that fails at its twentieth delivery or later: it stores the body in
+  `shared.parked_events` with the reason and acknowledges it, and the rest of the stream goes on. An event that fails
+  only because the service is busy is never parked and stays on the broker until it passes: the database is out of reach
+  or too slow, a lock is taken (by `replay`, for example), or the tenant is still being set up.
+- **One at a time.** A consumer asks for the next message only when it is done with the one before. One that waited here
+  behind a slow message would run out of its 30 seconds and be delivered again.
 - **Parked events.** `npm run parked` lists them and `npm run parked -- --retry` runs each again through the handler of its
   consumer, deleting the ones that are then acknowledged (see "Commands").
 - **Consumer settings.** The consumer is declared again at every connect, so a durable consumer that an older version made
@@ -405,7 +414,7 @@ exclusive is decided in the database.
   database notices only when TCP keepalive gives up on the connection; until then events are late, not lost.
 - **Consumers**: both pull from the same durable consumers and the broker gives a message to one of them. The inbox and
   the ledger's business keys make a second delivery change nothing.
-- **Housekeeping**: both delete what is past its age once an hour; the second finds nothing left.
+- **Housekeeping**: both delete what is past its age once an hour, in batches; the second finds nothing left.
 - **Migrations and new tenants**: one advisory lock, so the Pods take turns.
 - **Runtime file**: each Pod reads its own mount, so after a change the two may differ for up to about a minute, for
   example with `ORDERS_ENABLED=false`: one still takes orders while the other refuses them.

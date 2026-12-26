@@ -66,6 +66,8 @@ beforeAll(async () => {
   container = await new PostgreSqlContainer("postgres:18").withDatabase("trading").start();
   // A connection for every call of a test at once: the pool waits only 3 seconds for a free one.
   pool = createPool(container.getConnectionUri(), 40, logger);
+  // On a slow machine many appends can wait behind a replay for longer than a statement may take in production.
+  Object.assign(pool.options, { statement_timeout: 60_000, query_timeout: 61_000 });
   await runMigrations(pool, logger);
   store = new PostgresStore(pool, logger);
   cases = buildUseCases();

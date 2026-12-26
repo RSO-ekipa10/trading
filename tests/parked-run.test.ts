@@ -72,7 +72,7 @@ describe("reviewParked", () => {
 
   it("keeps an event that still fails, reports its reason and exits 1", async () => {
     const { repository, lines, print } = await setup(parkedEvent("payment-events", 7), parkedEvent("payment-events", 8, 1));
-    const handler: ParkedHandler = (data) => Promise.resolve(new TextDecoder().decode(data) === "body-7" ? { kind: "nak", reason: "still down" } : { kind: "ack" });
+    const handler: ParkedHandler = (data) => Promise.resolve(new TextDecoder().decode(data) === "body-7" ? { kind: "nak", reason: "still down", busy: false } : { kind: "ack" });
 
     expect(await reviewParked(repository, { "payment-events": handler }, { consumer: null, retry: true }, print)).toBe(1);
 

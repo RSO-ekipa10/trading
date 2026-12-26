@@ -133,7 +133,8 @@ export class JetStreamConsumer {
     const consumer = await jetstream(nc).consumers.get(spec.stream, spec.durable);
     // Left to itself consume() waits silently for a deleted stream to return and nothing here would bring the consumer
     // back; with abort_on_missing_resource the iteration ends, the loop logs it and ensureConsumer() makes it again.
-    const messages = await consumer.consume({ max_messages: spec.maxAckPending, abort_on_missing_resource: true });
+    // One at a time: a message that waited in here behind a slow one would pass its ack_wait and be delivered again.
+    const messages = await consumer.consume({ max_messages: 1, abort_on_missing_resource: true });
     this.messages = messages;
     this.failures = 0;
     // stop() may have run while this was being set up, when there was nothing to stop yet.
