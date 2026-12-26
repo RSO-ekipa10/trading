@@ -617,8 +617,10 @@ paths:
       operationId: healthReady
       summary: Readiness probe
       description: |
-        Checks the service's own database and nothing else. While the migrations run, and from the moment the process
-        receives SIGTERM until it exits, it answers 503.
+        Checks the service's own database. A broker that is away changes nothing: the service trades without it. A
+        broker that refuses a consumer of a version that has not read yet does: the answer is 503 until it takes it.
+        It is 503 as well until the service has tried once to set its consumers up.
+        While the migrations run, and from the moment the process receives SIGTERM until it exits, it answers 503.
       security: []
       responses:
         '200':
@@ -630,7 +632,7 @@ paths:
               example:
                 status: up
         '503':
-          description: The migrations are still running (`starting`), the database does not respond (`not_ready`) or the service is shutting down (`shutting_down`).
+          description: The migrations are still running (`starting`), the database does not respond or the broker refuses a consumer or was not asked for it yet (`not_ready`), or the service is shutting down (`shutting_down`).
           content:
             application/problem+json:
               schema:
@@ -650,6 +652,14 @@ paths:
                     title: Service Unavailable
                     status: 503
                     detail: The storage does not answer
+                    instance: /health/ready
+                    code: not_ready
+                consumer_refused:
+                  value:
+                    type: urn:chance:problem:not-ready
+                    title: Service Unavailable
+                    status: 503
+                    detail: The broker refuses the consumers of PAYMENTS
                     instance: /health/ready
                     code: not_ready
                 shutting_down:

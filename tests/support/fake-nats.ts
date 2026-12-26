@@ -1,0 +1,177 @@
+import { createServer } from "node:net";
+import type { Server, Socket } from "node:net";
+
+interface Message {
+  subject: string;
+  body: string;
+}
+
+/** A pull request: up to `left` messages go to the subscription it named; `send` is false once nobody listens there. */
+interface Pull {
+  left: number;
+  send: (message: Message, reply: string) => boolean;
+}
+
+interface Consumer {
+  config: Record<string, unknown>;
+  waiting: Message[];
+  pulls: Pull[];
+}
+
+interface Stream {
+  messages: Message[];
+  consumers: Map<string, Consumer>;
+}
+
+type Send = (to: string, body: string, message?: { subject: string; reply: string }) => boolean;
+
+const missing = (what: "stream" | "consumer") => ({ error: { code: 404, err_code: what === "stream" ? 10_059 : 10_014, description: `${what} not found` } });
+
+/** Whether a subscription's pattern, whose last token may be "*" or ">", takes the subject. */
+const takes = (pattern: string, subject: string): boolean => (/\.[*>]$/.test(pattern) ? subject.startsWith(pattern.slice(0, -1)) : pattern === subject);
+
+/**
+ * As much of a NATS server with JetStream as the consumers use to be made and to read, so that a test without a
+ * container can let the broker refuse them, go away and come back. It ignores acknowledgements and delivers once;
+ * redelivery, and whether the real broker agrees, is for the integration tests.
+ */
+export class FakeNats {
+  /** Set, it refuses whoever connects, like one that does not know its users yet. */
+  refusing = false;
+  /** Set, it answers with this to whoever wants to make or change a consumer. */
+  creationError: { code: number; err_code: number; description: string } | null = null;
+  /** How often somebody wanted to make or change a consumer. */
+  creations = 0;
+  private readonly streams = new Map<string, Stream>();
+  private readonly sockets = new Set<Socket>();
+  private server: Server | null = null;
+  private delivered = 0;
+
+  constructor(private readonly port: number) {}
+
+  get url(): string {
+    return `nats://127.0.0.1:${this.port}`;
+  }
+
+  addStream(name: string): void {
+    this.streams.set(name, { messages: [], consumers: new Map() });
+  }
+
+  /** The messages of a stream that its consumers have not been given yet. */
+  undelivered(streamName: string): string[] {
+    return [...(this.streams.get(streamName)?.consumers.values() ?? [])].flatMap(({ waiting }) => waiting.map(({ body }) => body));
+  }
+
+  publish(streamName: string, subject: string, body: string): void {
+    const stream = this.streams.get(streamName);
+    if (stream === undefined) throw new Error(`There is no stream ${streamName}`);
+    stream.messages.push({ subject, body });
+    for (const [name, consumer] of stream.consumers) {
+      consumer.waiting.push({ subject, body });
+      this.deliver(streamName, name, consumer);
+    }
+  }
+
+  async up(): Promise<void> {
+    const server = createServer((socket) => this.serve(socket));
+    this.server = server;
+    await new Promise<void>((resolve) => server.listen(this.port, "127.0.0.1", resolve));
+  }
+
+  /** Gone, with every connection. The streams and the consumers' positions stay, as on the broker's disk. */
+  async down(): Promise<void> {
+    const { server } = this;
+    if (server === null) return;
+    this.server = null;
+    for (const { consumers } of this.streams.values()) for (const consumer of consumers.values()) consumer.pulls = [];
+    this.sockets.forEach((socket) => socket.destroy());
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  private serve(socket: Socket): void {
+    this.sockets.add(socket.setNoDelay(true).on("error", () => undefined));
+    socket.on("close", () => this.sockets.delete(socket));
+    const subscriptions = new Map<string, string>();
+    const send: Send = (to, body, { subject, reply } = { subject: to, reply: "" }) => {
+      const sid = [...subscriptions].find(([, pattern]) => takes(pattern, to))?.[0];
+      if (sid === undefined) return false;
+      // MSG <subject> <sid> [reply] <size>
+      socket.write(`${["MSG", subject, sid, ...(reply ? [reply] : []), Buffer.byteLength(body)].join(" ")}\r\n${body}\r\n`);
+      return true;
+    };
+    socket.write(`INFO ${JSON.stringify({ server_id: "FAKE", version: "2.15.2", proto: 1, headers: true, max_payload: 1_048_576, jetstream: true })}\r\n`);
+
+    let unread = Buffer.alloc(0);
+    socket.on("data", (chunk: Buffer) => {
+      unread = Buffer.concat([unread, chunk]);
+      for (let end = unread.indexOf("\r\n"); end !== -1; end = unread.indexOf("\r\n")) {
+        const [verb, ...words] = unread.toString("utf8", 0, end).split(" ");
+        const start = end + 2;
+        const size = verb === "PUB" ? Number(words.at(-1)) : null;
+        if (size !== null && unread.length < start + size + 2) return;
+        const body = size === null ? "" : unread.toString("utf8", start, start + size);
+        unread = unread.subarray(size === null ? start : start + size + 2);
+
+        const [first = "", second = ""] = words;
+        if (this.refusing) socket.end("-ERR 'Authorization Violation'\r\n");
+        else if (verb === "PING") socket.write("PONG\r\n");
+        else if (verb === "SUB") subscriptions.set(words.at(-1) ?? "", first);
+        else if (verb === "UNSUB" && second === "") subscriptions.delete(first);
+        else if (verb === "PUB" && !first.startsWith("$JS.ACK.")) this.answer(first, words.length === 3 ? second : "", body, send);
+      }
+    });
+  }
+
+  /** $JS.API.INFO, $JS.API.CONSUMER.{CREATE,INFO,MSG.NEXT}.<stream>.<consumer>. */
+  private answer(subject: string, reply: string, body: string, send: Send): void {
+    const say = (value: unknown): void => void send(reply, JSON.stringify(value));
+    if (subject === "$JS.API.INFO") {
+      say({ memory: 0, storage: 0, streams: 0, consumers: 0, limits: {}, api: { total: 0, errors: 0 } });
+      return;
+    }
+    const [action, streamName = "", name = ""] = subject.replace("$JS.API.CONSUMER.", "").replace("MSG.NEXT", "NEXT").split(".");
+    const stream = this.streams.get(streamName);
+    if (stream === undefined) {
+      say(missing("stream"));
+      return;
+    }
+    if (action === "CREATE") {
+      this.creations += 1;
+      if (this.creationError !== null) {
+        say({ error: this.creationError });
+        return;
+      }
+      if (!stream.consumers.has(name)) {
+        const { config } = JSON.parse(body) as { config: Record<string, unknown> };
+        stream.consumers.set(name, { config, waiting: config["deliver_policy"] === "all" ? [...stream.messages] : [], pulls: [] });
+      }
+    }
+    const consumer = stream.consumers.get(name);
+    if (consumer === undefined) {
+      say(missing("consumer"));
+      return;
+    }
+    if (action === "NEXT") {
+      consumer.pulls.push({ left: (JSON.parse(body) as { batch: number }).batch, send: ({ subject: about, body: event }, to) => send(reply, event, { subject: about, reply: to }) });
+      this.deliver(streamName, name, consumer);
+      return;
+    }
+    const none = { consumer_seq: 0, stream_seq: 0 };
+    say({ stream_name: streamName, name, created: new Date(0), config: consumer.config, delivered: none, ack_floor: none, num_ack_pending: 0, num_redelivered: 0, num_waiting: 0, num_pending: consumer.waiting.length });
+  }
+
+  private deliver(streamName: string, name: string, consumer: Consumer): void {
+    for (let pull = consumer.pulls[0]; pull !== undefined && consumer.waiting.length > 0; pull = consumer.pulls[0]) {
+      const message = consumer.waiting[0] as Message;
+      const number = this.delivered + 1;
+      if (!pull.send(message, `$JS.ACK.${streamName}.${name}.1.1.${number}.0.${consumer.waiting.length - 1}`)) {
+        consumer.pulls.shift();
+        continue;
+      }
+      consumer.waiting.shift();
+      this.delivered = number;
+      pull.left -= 1;
+      if (pull.left <= 0) consumer.pulls.shift();
+    }
+  }
+}

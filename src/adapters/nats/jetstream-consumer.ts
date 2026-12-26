@@ -7,6 +7,9 @@ import { CONSUMER_MAX_ACK_PENDING, MARKET_EVENTS_CONSUMER, PARK_AFTER_DELIVERIES
 import { settleMessage } from "./message-handlers.js";
 import type { HandleResult } from "./message-handlers.js";
 
+/** How long one attempt waits for a broker that takes the connection and says nothing. The Pod gets ready only after it. */
+const CONNECTION_WAIT_MS = 3000;
+
 /** One durable consumer of another service's stream. */
 export interface ConsumerSpec {
   /** Its name in the parked events, and in shared.inbox for the event it is named after. */
@@ -64,7 +67,19 @@ export interface JetStreamConsumerOptions {
   reconnectDelayMs?: number;
 }
 
+/**
+ * How the attempts since the start went. Until the first one has ended in some way it is "pending". Then "read" once it
+ * has begun to read, whatever comes later; "refused" when the broker does not take the consumer, a fault of this version,
+ * which must not take the place of one that reads; and "failed" for the rest, such as a broker that is away.
+ */
+export type ConsumerOutcome = "pending" | "read" | "refused" | "failed";
+
 const apiCodeOf = (error: unknown): number | null => (error instanceof JetStreamApiError ? error.apiError().err_code : null);
+
+const streamMissing = (error: unknown): boolean => apiCodeOf(error) === JetStreamApiCodes.StreamNotFound;
+
+/** The broker is there and does not take what this version asks for. With a 5xx it is only busy or still starting. */
+const isRefusal = (error: unknown): boolean => error instanceof JetStreamApiError && !streamMissing(error) && error.apiError().code < 500;
 
 /**
  * A durable pull consumer of a stream of another service. The consumer is created, or brought to the spec, on every
@@ -82,8 +97,18 @@ export class JetStreamConsumer {
   private wakeUp: (() => void) | null = null;
   /** Failures in a row since the last time consuming began. */
   private failures = 0;
+  private latestOutcome: ConsumerOutcome = "pending";
 
   constructor(private readonly options: JetStreamConsumerOptions) {}
+
+  /** The stream it reads, which tells it from the others: all durables have the same name. */
+  get stream(): string {
+    return this.options.spec.stream;
+  }
+
+  get outcome(): ConsumerOutcome {
+    return this.latestOutcome;
+  }
 
   /** Returns at once and never throws. */
   start(): void {
@@ -127,7 +152,7 @@ export class JetStreamConsumer {
   /** One connection's worth of work: set up, then handle messages until the stream ends or stop() is called. */
   private async consumeOnce(): Promise<void> {
     const { url, spec, handle, park, logger } = this.options;
-    const nc = this.nc && !this.nc.isClosed() ? this.nc : await connect({ servers: url, name: `trading-consumer-${spec.consumer}`, maxReconnectAttempts: -1 });
+    const nc = this.nc && !this.nc.isClosed() ? this.nc : await connect({ servers: url, name: `trading-consumer-${spec.consumer}`, maxReconnectAttempts: -1, timeout: CONNECTION_WAIT_MS });
     this.nc = nc;
     await this.ensureConsumer(await jetstreamManager(nc));
     const consumer = await jetstream(nc).consumers.get(spec.stream, spec.durable);
@@ -137,6 +162,7 @@ export class JetStreamConsumer {
     const messages = await consumer.consume({ max_messages: 1, abort_on_missing_resource: true });
     this.messages = messages;
     this.failures = 0;
+    this.latestOutcome = "read";
     // stop() may have run while this was being set up, when there was nothing to stop yet.
     if (this.stopping) messages.stop();
     logger.info({ stream: spec.stream, durable: spec.durable, filters: spec.filterSubjects }, "Consuming events");
@@ -162,7 +188,9 @@ export class JetStreamConsumer {
         await this.consumeOnce();
       } catch (error) {
         this.failures += 1;
-        const what = apiCodeOf(error) === JetStreamApiCodes.StreamNotFound ? `The ${stream} stream does not exist yet` : `The ${stream} consumer failed`;
+        if (isRefusal(error) && this.latestOutcome !== "read") this.latestOutcome = "refused";
+        else if (this.latestOutcome === "pending") this.latestOutcome = "failed";
+        const what = streamMissing(error) ? `The ${stream} stream does not exist yet` : `The ${stream} consumer failed`;
         this.options.logger.warn({ stream, durable, attempt: this.failures, err: error }, `${what}; trying again`);
       }
       if (!this.stopping) await this.pause(this.options.reconnectDelayMs ?? 5000);

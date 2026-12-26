@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHUTDOWN_TIMEOUT_MS, createShutdown, registerShutdownSignals } from "../src/shutdown.js";
+import { SHUTDOWN_TIMEOUT_MS, createShutdown, exitWhileStarting, registerShutdownSignals } from "../src/shutdown.js";
 import type { ShutdownSteps } from "../src/shutdown.js";
 import type { Logger } from "../src/usecases/ports.js";
 
@@ -156,5 +156,29 @@ describe("registerShutdownSignals", () => {
     target.emit("SIGTERM");
 
     expect(shutdown.mock.calls).toEqual([["SIGTERM"], ["SIGINT"], ["SIGTERM"]]);
+  });
+});
+
+describe("exitWhileStarting", () => {
+  it.each(["SIGTERM", "SIGINT"])("ends the process at once on %s", (signal) => {
+    const target = new EventEmitter();
+    const exit = vi.fn();
+    exitWhileStarting({ logger: quietLogger, exit }, target);
+    target.emit(signal);
+    expect(exit.mock.calls).toEqual([[0]]);
+  });
+
+  it("leaves the signals to the shutdown once the service has started", () => {
+    const target = new EventEmitter();
+    const exit = vi.fn();
+    const shutdown = vi.fn(() => Promise.resolve());
+    const startIsOver = exitWhileStarting({ logger: quietLogger, exit }, target);
+    registerShutdownSignals(shutdown, target);
+    startIsOver();
+
+    expect([target.listenerCount("SIGTERM"), target.listenerCount("SIGINT")]).toEqual([1, 1]);
+    target.emit("SIGTERM");
+    expect(shutdown.mock.calls).toEqual([["SIGTERM"]]);
+    expect(exit).not.toHaveBeenCalled();
   });
 });

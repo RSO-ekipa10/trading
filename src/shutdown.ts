@@ -33,18 +33,39 @@ export type ShutdownOptions = {
 };
 
 const SIGNALS = ["SIGTERM", "SIGINT"] as const;
+type Signal = (typeof SIGNALS)[number];
+type SignalTarget = { on(signal: Signal, listener: () => void): unknown };
 
 /**
  * Runs `shutdown` on SIGTERM and SIGINT. The listeners are permanent (`on`, not `once`): once none is left, Node's
  * default action ends the process on the next signal, in the middle of the close.
  */
-export function registerShutdownSignals(
-  shutdown: ShutdownHandler,
-  target: { on(signal: (typeof SIGNALS)[number], listener: () => void): unknown } = process,
-): void {
+export function registerShutdownSignals(shutdown: ShutdownHandler, target: SignalTarget = process): void {
   for (const signal of SIGNALS) {
     target.on(signal, () => void shutdown(signal));
   }
+}
+
+/**
+ * Until there is a shutdown to run: a signal ends the process at once. Node is process 1 in the container, and the
+ * kernel drops a signal that process 1 has no listener for, so a stop during a long wait for the database would last
+ * until the SIGKILL. Returns what takes the listeners away again.
+ */
+export function exitWhileStarting(
+  { logger, exit }: Pick<ShutdownOptions, "logger" | "exit">,
+  target: SignalTarget & { off(signal: Signal, listener: () => void): unknown } = process,
+): () => void {
+  const listeners = SIGNALS.map((signal) => ({
+    signal,
+    listener: (): void => {
+      logger.info({ signal }, "Stopped before the start was over");
+      exit(0);
+    },
+  }));
+  for (const { signal, listener } of listeners) target.on(signal, listener);
+  return () => {
+    for (const { signal, listener } of listeners) target.off(signal, listener);
+  };
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
