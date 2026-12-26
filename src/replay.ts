@@ -4,6 +4,7 @@ import { replayTenants } from "./replay-run.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { createPool, PostgresStore } from "./adapters/postgres/postgres-store.js";
 import { systemClock } from "./adapters/system.js";
+import { withSecretFiles } from "./secret-files.js";
 import { ReplayLedger } from "./usecases/replay-ledger.js";
 
 // Command line: compares the stored balances and positions of each tenant with a replay of its ledger.
@@ -21,7 +22,7 @@ async function main(): Promise<number> {
     console.error(USAGE);
     return 2;
   }
-  const url = process.env["DATABASE_URL"];
+  const url = withSecretFiles(process.env)["DATABASE_URL"];
   if (!url) {
     console.error("DATABASE_URL is not set");
     return 2;

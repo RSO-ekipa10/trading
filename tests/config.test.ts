@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigError, DEFAULT_RUNTIME_SETTINGS, LOCAL_INTERNAL_PORT, MAX_SHUTDOWN_DELAY_MS, loadConfig, parseRuntimeFile, runtimeKeysInEnv, runtimeSettingsOf } from "../src/config.js";
 
 function problemsOf(env: NodeJS.ProcessEnv): string[] {
@@ -217,6 +220,48 @@ describe("loadConfig", () => {
 
   it("puts every problem into the message of the ConfigError", () => {
     expect(() => loadConfig({ ...DEPLOYED_ENV, PORT: "0", LOG_LEVEL: "loud" })).toThrow(/Invalid configuration:\n- LOG_LEVEL .*\n- PORT /);
+  });
+});
+
+describe("SECRETS_DIR", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "trading-secrets-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("gives the secrets of its files, the other settings come from the environment", () => {
+    const { DATABASE_URL: url, ...others } = DEPLOYED_ENV;
+    writeFileSync(join(dir, "DATABASE_URL"), `${url}\n`);
+
+    expect(loadConfig({ ...others, SECRETS_DIR: dir })).toEqual(loadConfig(DEPLOYED_ENV));
+  });
+
+  it("puts a file before a variable of the same name", () => {
+    writeFileSync(join(dir, "DATABASE_URL"), "postgres://trading:rotated@db:5432/trading");
+
+    expect(loadConfig({ ...DEPLOYED_ENV, SECRETS_DIR: dir }).databaseUrl).toBe("postgres://trading:rotated@db:5432/trading");
+  });
+
+  it("is one more problem when it cannot be read, beside all the others", () => {
+    const missing = join(dir, "missing");
+    expect(problemsOf({ ...DEPLOYED_ENV, SECRETS_DIR: missing, PORT: "0" })).toEqual([
+      `SECRETS_DIR: the directory ${missing} cannot be read (ENOENT)`,
+      "PORT must be an integer from 1 to 65535",
+    ]);
+  });
+
+  it("does not show the value of a file that is no valid setting", () => {
+    writeFileSync(join(dir, "DATABASE_URL"), "mysql://trading:file-secret@db/trading");
+
+    expect(problemsOf({ ...DEPLOYED_ENV, SECRETS_DIR: dir })).toEqual(["DATABASE_URL must be a URL starting with postgres:// or postgresql://"]);
+  });
+
+  it("names what is missing when the Secret is, and its directory therefore empty", () => {
+    const { DATABASE_URL: _url, ...others } = DEPLOYED_ENV;
+    expect(problemsOf({ ...others, SECRETS_DIR: dir })).toEqual([expect.stringContaining("DATABASE_URL is required")]);
   });
 });
 

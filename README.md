@@ -12,6 +12,12 @@ to the NATS stream `TRADING`.
 Settings are environment variables, read once at startup. A bad value stops the start with a message that names every
 problem; values are never printed. The source of truth is [`src/config.ts`](src/config.ts) with `tests/config.test.ts`.
 
+A setting can come from a file instead (ADR-064), which is meant for the secrets: with `SECRETS_DIR` set, every file in
+that directory is a setting, its name the variable and its content the value, without a line break at the end. A file
+wins over a variable of the same name. The files are read at start only, by the service and by the three commands, and a
+directory or a file that cannot be read stops the start. [`src/secret-files.ts`](src/secret-files.ts) does this and is
+the same in every Node service of the platform.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_ENV` | `production` | Lowercase letters, digits and dashes. `local` is a development run |
@@ -27,6 +33,7 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 | `INTERNAL_AUTH_AUDIENCE` | `AUTH_AUDIENCE` | The audience tokens of services must carry |
 | `INTERNAL_CLIENT_CLAIM` | `azp` | The claim of a service token that holds the client id |
 | `MARKETS_CLIENT_ID`, `PAYMENTS_CLIENT_ID`, `MARKET_MAKER_CLIENT_ID` | `markets`, `payments`, `market-maker` | The client id of each calling service at the identity provider; the three must differ |
+| `SECRETS_DIR` | none | The directory with the secret settings as files, one per key; without it all settings come from the environment, as in a local run |
 | `DATABASE_URL` | required (local: none, the data stays in memory) | The PostgreSQL connection string, login included: `postgres://user:password@host:5432/trading`. It is a secret and never goes into the chart's ConfigMap |
 | `DATABASE_POOL_MAX` | `5` | Most connections one process opens (1 to 50) |
 | `NATS_URL` | required (local: none, events are only logged) | The NATS server with JetStream, `nats://host:4222` or `tls://host:4222` |
@@ -45,7 +52,8 @@ problem; values are never printed. The source of truth is [`src/config.ts`](src/
 
 Four keys (`LOG_LEVEL`, `ORDER_AMOUNT_MAX`, `MAX_OFFERS_PER_SIDE`, `ORDERS_ENABLED`) change without a restart. The order
 is: defaults, then the watched file, then environment variables. A key set in the environment always wins, and the
-file's value for it is ignored and logged.
+file's value for it is ignored and logged. A key that comes from a file in `SECRETS_DIR` is only the value at start: the
+watched file wins over it.
 
 - The file holds `KEY=value` lines; blank lines and lines starting with `#` are skipped, and the last of a repeated key
   counts. The service reads it at start and then every `RUNTIME_CONFIG_POLL_MS`.
@@ -599,7 +607,7 @@ finds every projection equal and that the database reported no deadlock.
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
 | `src/seed-credits.ts`, `src/replay.ts`, `src/replay-run.ts`, `src/parked.ts`, `src/parked-run.ts` | The three commands (see "Commands"); the `-run` files walk the tenants or the parked events and print the report, so they are tested without a database | everything |
-| `src/config.ts`, `src/shutdown.ts`, `src/migration-retry.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers) and the retry of the migrations while the database comes up | the logger port |
+| `src/config.ts`, `src/secret-files.ts`, `src/shutdown.ts`, `src/migration-retry.ts` | Typed configuration, the secrets from files, the shutdown sequence (its steps are passed in, so it is tested with fake timers) and the retry of the migrations while the database comes up | the logger port |
 | `src/logger.ts` | JSON logs with redaction | |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 
