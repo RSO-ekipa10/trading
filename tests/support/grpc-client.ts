@@ -29,7 +29,7 @@ export interface Outcome {
 export interface DebitOptions {
   /** The bearer token; without it no authorization metadata is sent. */
   token?: string;
-  metadata?: Record<string, string>;
+  metadata?: Record<string, string | string[]>;
   deadlineMs?: number;
 }
 
@@ -40,7 +40,7 @@ export function debitClient(port: number) {
   function start(fields: DebitFields, options: DebitOptions = {}) {
     const metadata = new grpc.Metadata();
     if (options.token !== undefined) metadata.set("authorization", `Bearer ${options.token}`);
-    for (const [name, value] of Object.entries(options.metadata ?? {})) metadata.set(name, value);
+    for (const [name, value] of Object.entries(options.metadata ?? {})) for (const one of [value].flat()) metadata.add(name, one);
 
     let cancel = (): void => undefined;
     const outcome = new Promise<Outcome>((resolve) => {

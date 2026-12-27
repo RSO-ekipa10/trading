@@ -7,11 +7,14 @@ metadata:
   labels:
     {{- include "trading.labels" . | nindent 4 }}
 data:
-  {{- /* The ports come from the values of the Service and of the metrics; the schema keeps them out of env. */}}
+  {{- /* The ports come from the values of the Service and of the metrics, the endpoint from tracing; the schema keeps them out of env. */}}
   PORT: {{ .Values.service.port | quote }}
   INTERNAL_PORT: {{ .Values.service.internalPort | quote }}
   GRPC_PORT: {{ .Values.service.grpcPort | quote }}
   METRICS_PORT: {{ .Values.metrics.port | quote }}
+  {{- with .Values.tracing.endpoint }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
   RUNTIME_CONFIG_FILE: {{ include "trading.runtimeFile" . | quote }}
   {{- range $name, $value := .Values.env }}
   {{ $name }}: {{ $value | quote }}

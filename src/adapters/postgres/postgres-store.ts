@@ -12,6 +12,7 @@ import type { CloudEvent } from "../../domain/events.js";
 import type { AccountRepository, BotOrderBook, BotOrderRepository, IdempotencyRepository, InboxRepository, LedgerRepository, MarketDirectory } from "../../usecases/ports.js";
 import type { MarketStateRepository, OutboxRepository, TenantRegistry, WithdrawalDirectory } from "../../usecases/ports.js";
 import type { Logger, OutboxRow, ParkedEvent, ParkedEventRepository, RecordedLedgerEvent, SharedRepositories, Store, TenantRepositories, TenantStore } from "../../usecases/ports.js";
+import { currentTraceparent } from "../tracing/events.js";
 import { inTransaction, thenUnlock, withClient } from "./connection.js";
 import { MIGRATIONS_DIRS, MigrationLockTimeout, provisionTenantSchema, upgradeTenantSchema } from "./migrate.js";
 import type { MigrationFolders } from "./migrate.js";
@@ -74,6 +75,7 @@ type OutboxColumns = {
   payload: CloudEvent<unknown>;
   published_at: Date | null;
   subject: string;
+  traceparent: string | null;
   type: string;
 };
 
@@ -86,19 +88,21 @@ const outboxRowOf = (row: OutboxColumns): OutboxRow => ({
   payload: row.payload,
   publishedAt: row.published_at,
   subject: row.subject,
+  traceparent: row.traceparent,
   type: row.type,
 });
 
 function outboxOver(db: Db): OutboxRepository {
   return {
     async add(message) {
-      await db.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)", [
+      await db.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at, traceparent) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)", [
         message.id,
         message.aggregateId,
         message.subject,
         message.type,
         JSON.stringify(message.payload),
         message.createdAt,
+        currentTraceparent(),
       ]);
     },
     async claimBatch(max) {

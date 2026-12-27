@@ -17,6 +17,8 @@ export type ShutdownSteps = {
   closeEvents: () => Promise<void>;
   /** Ends the database pool, if there is one; after the server and the relay, whose work in flight still uses it. */
   closeDatabase: () => Promise<void>;
+  /** Sends the last traces; after everything else, which still adds to them. */
+  sendTraces: () => Promise<void>;
 };
 
 /** Takes the name of the signal that asked for the shutdown. */
@@ -102,6 +104,7 @@ export function createShutdown(
       await steps.stopRelay();
       await steps.closeEvents();
       await steps.closeDatabase();
+      await steps.sendTraces();
       logger.info({}, "Stopped");
     } catch (error) {
       logger.error({ err: error }, "Shutdown failed");

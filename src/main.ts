@@ -5,9 +5,8 @@ import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { countTrades } from "./adapters/metrics/trading-metrics.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
-import type { ConsumerSpec } from "./adapters/nats/jetstream-consumer.js";
+import type { ConsumerSpec, JetStreamConsumerOptions } from "./adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "./adapters/nats/message-handlers.js";
-import type { HandleResult } from "./adapters/nats/message-handlers.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { MIGRATIONS_DIRS, runMigrations } from "./adapters/postgres/migrate.js";
@@ -17,6 +16,9 @@ import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { traceDatabase } from "./adapters/tracing/database.js";
+import { serveInTrace } from "./adapters/tracing/grpc-server.js";
+import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -42,6 +44,7 @@ import { requestHash } from "./usecases/support.js";
 import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "./usecases/use-cases.js";
 import { DebitsGrpcServer } from "./web/grpc/debits-server.js";
 import { buildInternalApp } from "./web/internal-app.js";
+import { refusedByPause } from "./web/problems.js";
 import { buildPublicApp } from "./web/public-app.js";
 import { tenantOfRequest } from "./web/auth.js";
 import type { AuthOptions } from "./web/auth.js";
@@ -109,11 +112,11 @@ function natsConsumers(
 ): JetStreamConsumer[] {
   if (url === null) return [];
   const park = (event: ParkedEvent): Promise<void> => store.repositories.parkedEvents.park(event);
-  const consumer = (spec: ConsumerSpec, handle: (data: Uint8Array) => Promise<HandleResult>): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
+  const consumer = (spec: ConsumerSpec, handle: JetStreamConsumerOptions["handle"]): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
   return [
-    consumer(TENANTS_CONSUMER, (data) => handleTenantMessage(data, { provision: useCases.provisionTenant, changeStatus: useCases.changeTenantStatus }, logger)),
-    consumer(MARKETS_CONSUMER, (data) => handleMarketMessage(data, useCases.recordMarketEvent, logger)),
-    consumer(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger)),
+    consumer(TENANTS_CONSUMER, (data, handling) => handleTenantMessage(data, { provision: useCases.provisionTenant, changeStatus: useCases.changeTenantStatus }, logger, handling)),
+    consumer(MARKETS_CONSUMER, (data, handling) => handleMarketMessage(data, useCases.recordMarketEvent, logger, handling)),
+    consumer(PAYMENTS_CONSUMER, (data, handling) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger, handling)),
   ];
 }
 
@@ -134,12 +137,23 @@ async function main(): Promise<void> {
   const startIsOver = exitWhileStarting({ logger, exit });
   logger.info({ appEnv: config.appEnv }, "Starting trading");
 
+  // One for both applications and everything behind them.
+  const tracing = await startTracing({
+    service: "trading",
+    version: config.version,
+    endpoint: config.tracesEndpoint,
+    tenantOf: tenantOfRequest,
+    refusedOnPurpose: refusedByPause,
+    logger,
+  });
+
   const rules = new RuntimeSettingsHolder(runtimeSettingsOf(config));
   const runtimeConfig = watchRuntimeFile(config, rules, logger);
 
   // loadConfig lets only a local run go without a database. Nothing delivers tenant events to such a run, so its memory
   // store registers a tenant on first use. The pool connects lazily: nothing touches the database before the migrations.
   const pool = config.databaseUrl === null ? null : createPool(config.databaseUrl, config.databasePoolMax, logger);
+  if (pool !== null) traceDatabase(pool);
   let store: Store;
   if (pool === null) {
     logger.warn({}, "DATABASE_URL is not set: keeping all data in memory");
@@ -180,6 +194,7 @@ async function main(): Promise<void> {
   const publicApp = buildPublicApp({
     logger,
     metrics,
+    tracing,
     isUnavailable: databaseUnavailable,
     health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started, consumers: () => consumers },
     // Orders and sales are counted on the same registry as the requests.
@@ -195,10 +210,11 @@ async function main(): Promise<void> {
   // One object for POST /v1/internal/debits and for the gRPC call.
   const debitWithdrawal = new DebitWithdrawal(deps);
   const serviceAuth = internalAuthOptions(config, getKey);
-  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isUnavailable: databaseUnavailable, isDraining: () => draining });
+  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isUnavailable: databaseUnavailable, isDraining: () => draining, tracing: serveInTrace });
   const internalApp = buildInternalApp({
     logger,
     metrics,
+    tracing,
     isUnavailable: databaseUnavailable,
     local,
     useCases: {
@@ -253,6 +269,7 @@ async function main(): Promise<void> {
         await recheck?.stop();
         await pool?.end();
       },
+      sendTraces: () => tracing.stop(),
     },
     { exit, delayMs: config.shutdownDelayMs, logger },
   );

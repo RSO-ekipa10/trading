@@ -29,7 +29,7 @@
       }
     }
   },
-  "required": ["image", "replicaCount", "service", "metrics", "existingSecret", "env", "runtime", "resources", "probes", "networkPolicy", "smokeTest"],
+  "required": ["image", "replicaCount", "service", "metrics", "tracing", "existingSecret", "env", "runtime", "resources", "probes", "networkPolicy", "smokeTest"],
   "additionalProperties": false,
   "properties": {
     "replicaCount": { "type": "integer", "description": "Each Pod opens up to DATABASE_POOL_MAX connections (4 in prod) and the database role has 10, so no more than two Pods.", "minimum": 1, "maximum": 2 },
@@ -62,14 +62,21 @@
       "additionalProperties": false,
       "properties": { "port": { "$ref": "#/definitions/port" } }
     },
+    "tracing": {
+      "type": "object",
+      "description": "The base address the traces are sent to with OTLP over HTTP, without /v1/traces and without credentials (it ends up in the ConfigMap); empty sends none.",
+      "required": ["endpoint"],
+      "additionalProperties": false,
+      "properties": { "endpoint": { "type": "string", "pattern": "^(https?://[^\\s@?#]+)?$" } }
+    },
     "existingSecret": { "type": "string", "minLength": 1, "description": "The Secret with the settings that hold secrets (DATABASE_URL), mounted as files; the repository deployments creates it." },
     "env": {
       "type": "object",
-      "description": "Startup settings without secrets. The chart renders PORT, INTERNAL_PORT and GRPC_PORT from service.*, METRICS_PORT from metrics.port and RUNTIME_CONFIG_FILE and SECRETS_DIR from the mounts; the runtime keys have their own block; DATABASE_URL belongs in the Secret. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
+      "description": "Startup settings without secrets. The chart renders PORT, INTERNAL_PORT and GRPC_PORT from service.*, METRICS_PORT from metrics.port, OTEL_EXPORTER_OTLP_ENDPOINT from tracing.endpoint and RUNTIME_CONFIG_FILE and SECRETS_DIR from the mounts; the image brings SERVICE_VERSION; the runtime keys have their own block; DATABASE_URL belongs in the Secret. APP_ENV=local and SEED_CREDITS belong to development machines and are refused.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": {
-          "enum": ["GRPC_PORT", "INTERNAL_PORT", "METRICS_PORT", "PORT", "RUNTIME_CONFIG_FILE", "SECRETS_DIR", "SEED_CREDITS", "DATABASE_URL", "LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"]
+          "enum": ["GRPC_PORT", "INTERNAL_PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "PORT", "RUNTIME_CONFIG_FILE", "SECRETS_DIR", "SERVICE_VERSION", "SEED_CREDITS", "DATABASE_URL", "LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"]
         }
       },
       "additionalProperties": { "type": "string" },
@@ -155,12 +162,22 @@
         },
         "egress": {
           "type": "object",
-          "required": ["postgres", "nats", "keycloak", "dnsNamespaceLabels"],
+          "required": ["postgres", "nats", "keycloak", "tempo", "dnsNamespaceLabels"],
           "additionalProperties": false,
           "properties": {
             "postgres": { "$ref": "#/definitions/destinationWithPort" },
             "nats": { "$ref": "#/definitions/destinationWithPort" },
             "keycloak": { "$ref": "#/definitions/destinationWithPort" },
+            "tempo": {
+              "type": "object",
+              "description": "Where the traces may go, open only with tracing.endpoint: every Pod of this namespace, on the port of the endpoint.",
+              "required": ["namespace", "port"],
+              "additionalProperties": false,
+              "properties": {
+                "namespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" },
+                "port": { "$ref": "#/definitions/port" }
+              }
+            },
             "dnsNamespaceLabels": { "$ref": "#/definitions/labels" }
           }
         }

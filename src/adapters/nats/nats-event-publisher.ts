@@ -1,6 +1,6 @@
 import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, RetentionPolicy, StorageType } from "@nats-io/jetstream";
 import type { JetStreamClient, JetStreamManager } from "@nats-io/jetstream";
-import { connect, nanos } from "@nats-io/transport-node";
+import { connect, headers as messageHeaders, nanos } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import type { CloudEvent } from "../../domain/events.js";
 import { SUBJECT_PREFIX } from "../../domain/events.js";
@@ -48,10 +48,12 @@ export class NatsEventPublisher implements EventPublisher {
     this.maxAgeMs = maxAgeMs;
   }
 
-  async publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void> {
+  async publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers: Readonly<Record<string, string>> = {}): Promise<void> {
     const body = new TextEncoder().encode(JSON.stringify(event));
     const { js } = await this.ready();
-    await js.publish(subject, body, { msgID: messageId });
+    const sent = messageHeaders();
+    for (const [name, value] of Object.entries(headers)) sent.set(name, value);
+    await js.publish(subject, body, { msgID: messageId, headers: sent });
   }
 
   /** Connects and ensures the stream. Startup tries it once without waiting; every publish goes through it. */

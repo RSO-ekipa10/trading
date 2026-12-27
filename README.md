@@ -25,6 +25,8 @@ the same in every Node service of the platform.
 | `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT`, `GRPC_PORT` and `METRICS_PORT`. A local identity provider listens on 8081, hence 8091 |
 | `GRPC_PORT` | `8082` | Port of the gRPC debit (1 to 65535), different from `PORT`, `INTERNAL_PORT` and `METRICS_PORT`, see "gRPC debit" |
 | `METRICS_PORT` | `9464` | Port of the listener that serves `GET /metrics` (1 to 65535), different from the three above, see "Metrics" |
+| `SERVICE_VERSION` | `unknown` | The running version, which the traces name. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent, see "Traces" |
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
 | `AUTH_AUDIENCE` | required (local: `chance`) | The audience (`aud`) tokens must carry |
@@ -477,6 +479,57 @@ In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the containe
 `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path`. The Service does not expose it, and rendering
 fails when it equals a port of the Service.
 
+## Traces
+
+A trace shows one request on its way through the services and where its time went. The service takes part with
+OpenTelemetry (ADR-072); the folder [`src/adapters/tracing`](src/adapters/tracing/tracing.ts) is shared by the Node
+services of the platform. Of the shared files only [`database.ts`](src/adapters/tracing/database.ts) differs here: it
+leaves out a schema in quotes, which would name the tenant.
+
+| Span | Made for | Attributes besides the status |
+|---|---|---|
+| `POST /v1/trading/orders` | each request of the two APIs, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of a user's checked token) |
+| `GET identity` | each attempt of an HTTP call: the signing keys of the identity provider | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+| `chance.trading.v1.Debits/DebitCredits` | each debit over gRPC | `rpc.system`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code` |
+| `process si.chance.markets.MarketOpened.v1` | each delivery of a consumed event, in the trace that the message names; one in which there is no event trading acts on is named `process` alone | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
+| `INSERT shared.outbox`, `SELECT accounts`, `COMMIT` | each statement: what it does and to which table (a tenant's without its schema), or which function it calls | `db.system.name`, `db.operation.name`, `db.collection.name` |
+| `pool.connect` | the wait for a connection of the pool before a transaction; long ones mean that the pool is the bottleneck | `db.system.name` |
+| `publish si.chance.trading.TradeExecuted.v1` | each attempt to publish an event, in the trace of the work that wrote it | as for `process` |
+
+- **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
+  Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
+  goes on to the next service, so trading leaves no hole between two others.
+- **A debit** goes on with the trace of payments over both transports, from the header or from the call's metadata; the
+  proto and the messages know nothing of it.
+- **An order is one trace**, from the caller through this service to whoever consumes its `TradeExecuted`. The table
+  `shared.outbox` keeps the `traceparent` of the work that wrote an event, and the relay publishes the event in that trace,
+  whenever it gets to it. The message has a `traceparent` of its own as a header beside `Nats-Msg-Id`, never in the event.
+  It is one more value in an `INSERT` that is made anyway: the order's transaction has no statement more and holds its
+  lock no longer. An event written without a trace, or by a version before the column, goes out without the header.
+- **Consumed events** are handled in the trace that the message's header `traceparent` names. An event that comes again has
+  a span for each delivery. A message without the header, or with one that cannot be read, is handled without a span.
+- **From the log to the trace.** Every log line written inside a trace has `trace_id` and `span_id`; the logger adds them,
+  not the code that logs.
+- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up, an event that is
+  given back or cannot be used. Over gRPC it is the statuses that are the server's failure, such as `UNAVAILABLE`; not a
+  refusal like `FAILED_PRECONDITION`, and not `CANCELLED`, a caller that hung up. An order or a sale refused by
+  `ORDERS_ENABLED=false` has its `503` in the span but no failure: somebody meant it.
+- **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag). A request whose
+  `traceparent` cannot be read, or comes twice, starts a new trace.
+- **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
+  the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
+  spans in the batches that were lost.
+- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message:
+  PostgreSQL repeats the value it could not read. No span has a statement or its values, a URL, a header, a user, an
+  amount or an idempotency key. The ready-made instrumentations record some of these by themselves, which is why the few
+  hooks here are the service's own.
+- **No span** for the probes, the gRPC health check among them, for `/metrics` and for the polls of the background loops, and none
+  from the three commands: an event that `npm run parked` runs again is handled without its trace.
+- **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. With it the NetworkPolicy lets the Pods reach
+  `networkPolicy.egress.tempo`, by default the port 4318 of the namespace `monitoring`; the chart refuses a port that is
+  not the endpoint's. The store may need a rule of its own that lets this namespace in.
+
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service shuts down in two steps, so that a rolling deploy does not fail requests
@@ -486,8 +539,8 @@ that were already on their way:
    keeps serving for `SHUTDOWN_DELAY_MS`, the time the load balancer needs to stop sending requests.
 2. **Close.** The HTTP and gRPC servers stop accepting requests and finish the ones in flight (a gRPC call still running
    after 5 seconds is cut off), then the runtime file watcher and the metrics listener stop, the three consumers finish the message in hand, the
-   relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool ends and the
-   process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
+   relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool ends, the
+   last traces are sent and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
 
@@ -617,7 +670,7 @@ it checks the stream and the consumers as the broker sees them, that three relay
 stream in the order of writing, one at a time and each once, and that two instances share one durable consumer and
 credit every deposit once. Against PostgreSQL it covers two relays that poll one outbox, one of them stopped halfway,
 the migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
-provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
+provisioning leaving nothing behind), the spans of an order, the constraints of every table, each repository, a connection that dies in a
 transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
 market's events, settlement racing orders, refunds racing withdrawals, a replay racing appends, repeated money events,
 the market maker's replacement racing orders, and sales racing each other, orders, a replacement and the resolution.
@@ -630,7 +683,7 @@ finds every projection equal and that the database reported no deadlock.
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders, sales and the portfolio), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the metrics module and the counters of trades, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the metrics module and the counters of trades, the traces, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |
@@ -692,7 +745,8 @@ API gateway (and the smoke test of the release) and the internal port the Pods w
 `markets`, `payments` or `market-maker`; the gateway never reaches it. The gRPC port admits only the Pods of
 `networkPolicy.grpc.allowedApps` (`payments`), and the metrics port only the namespace
 `networkPolicy.metrics.namespace` (`monitoring`). The Pods may open connections to PostgreSQL, NATS and the identity
-provider (which serves the signing keys) and to DNS, and to nothing else. A policy filters by port and not by path,
+provider (which serves the signing keys) and to DNS, with `tracing.endpoint` also to the store of the traces, and to nothing
+else. A policy filters by port and not by path,
 hence a port for each API and one for the metrics; the chart refuses two that are equal. It needs a network policy engine in the cluster.
 
 The chart is checked with `helm lint` and `kubeconform` on the dev and the prod values:

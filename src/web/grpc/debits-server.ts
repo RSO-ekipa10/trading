@@ -14,6 +14,8 @@ import type { DebitReplyMessage, DebitRequestMessage } from "./debits-proto.js";
 import { failureOf } from "./failure.js";
 import { HEALTH_PROTO_FILE, HEALTH_SERVICE, healthCheck } from "./health.js";
 
+const DEBIT_CREDITS = "DebitCredits";
+
 /** Far more than a debit needs; a larger message ends in RESOURCE_EXHAUSTED without reaching the handler. */
 const MAX_REQUEST_BYTES = 16 * 1024;
 
@@ -34,7 +36,17 @@ export interface DebitsServerDeps {
   isUnavailable: UnavailableCheck;
   /** True from the start of the shutdown's drain. */
   isDraining: () => boolean;
+  /** Traces the debit calls; without it none are traced. src/adapters/tracing/grpc-server.ts is one. */
+  tracing?: CallTracing;
 }
+
+/** Runs `serve` in the trace of a call; `serve` tells the status that it answers with. */
+export type CallTracing = (
+  call: { service: string; method: string; metadata: Metadata },
+  serve: (answered: (code: status) => void) => Promise<void>,
+) => Promise<void>;
+
+const untraced: CallTracing = (_call, serve) => serve(() => undefined);
 
 type DebitCall = ServerUnaryCall<DebitRequestMessage, DebitReplyMessage>;
 
@@ -54,7 +66,10 @@ export class DebitsGrpcServer {
   constructor(private readonly deps: DebitsServerDeps) {
     this.identify = serviceVerifier(deps.auth);
     this.server.addService(loadService(DEBITS_PROTO_FILE, DEBITS_SERVICE), {
-      DebitCredits: (call: DebitCall, callback: sendUnaryData<DebitReplyMessage>) => void this.debitCredits(call, callback),
+      [DEBIT_CREDITS]: (call: DebitCall, callback: sendUnaryData<DebitReplyMessage>) => {
+        const about = { service: DEBITS_SERVICE, method: DEBIT_CREDITS, metadata: call.metadata };
+        void (deps.tracing ?? untraced)(about, (answered) => this.debitCredits(call, callback, answered));
+      },
     });
     this.server.addService(loadService(HEALTH_PROTO_FILE, HEALTH_SERVICE), { Check: healthCheck(deps.isDraining) });
   }
@@ -84,10 +99,10 @@ export class DebitsGrpcServer {
     });
   }
 
-  private async debitCredits(call: DebitCall, callback: sendUnaryData<DebitReplyMessage>): Promise<void> {
+  private async debitCredits(call: DebitCall, callback: sendUnaryData<DebitReplyMessage>, answered: (code: status) => void): Promise<void> {
     const correlationId = correlationIdFor(call.metadata.get("x-correlation-id")[0]);
     const callId = uuidv7();
-    let log = this.deps.logger.child({ rpc: "DebitCredits", correlationId, reqId: callId });
+    let log = this.deps.logger.child({ rpc: DEBIT_CREDITS, correlationId, reqId: callId });
     const trailers = new Metadata();
     trailers.set("x-correlation-id", correlationId);
     try {
@@ -98,6 +113,7 @@ export class DebitsGrpcServer {
       // Cancelled or past its deadline: the library has ended the call, so no debit is started for it.
       if (call.cancelled) {
         log.info({}, "The call ended before the debit started");
+        answered(Number(call.getDeadline()) <= Date.now() ? status.DEADLINE_EXCEEDED : status.CANCELLED);
         return;
       }
 
@@ -112,6 +128,7 @@ export class DebitsGrpcServer {
         amount,
       });
       if (result.kind === "insufficient_credits") throw new InsufficientCredits("The user's credits are too few for this withdrawal");
+      answered(status.OK);
       callback(null, { withdrawal_id: result.withdrawalId, status: "DEBIT_STATUS_DEBITED", amount }, trailers);
     } catch (error) {
       const failure = failureOf(error, this.deps.isUnavailable);
@@ -121,6 +138,7 @@ export class DebitsGrpcServer {
       else log.info(fields, "The debit call was answered with an error");
       trailers.set("chance-problem-code", failure.problem);
       if (failure.retryAfter !== undefined) trailers.set("retry-after", failure.retryAfter);
+      answered(failure.status);
       callback({ code: failure.status, details: failure.message, metadata: trailers });
     }
   }

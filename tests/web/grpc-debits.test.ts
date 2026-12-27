@@ -5,6 +5,7 @@ import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js"
 import { ConcurrentUpdate } from "../../src/usecases/errors.js";
 import type { DebitInput, DebitWithdrawalUseCase } from "../../src/usecases/use-cases.js";
 import { DebitsGrpcServer } from "../../src/web/grpc/debits-server.js";
+import type { CallTracing } from "../../src/web/grpc/debits-server.js";
 import type { ServiceAuthOptions } from "../../src/web/service-auth.js";
 import { TENANT_A, TENANT_B, TRADER } from "../support/fakes.js";
 import { debitClient } from "../support/grpc-client.js";
@@ -53,8 +54,8 @@ const debit = async (fields: DebitFields, options: DebitOptions = {}) =>
 const balance = async (): Promise<number> => (await call(h, "GET", "/v1/trading/portfolio", { user: asTrader() })).body?.["balanceMicro"] as number;
 
 /** A server of its own over another use case or other token settings. */
-async function serve(debitWithdrawal: DebitWithdrawalUseCase, auth: ServiceAuthOptions = h.serviceAuth) {
-  const own = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal, auth, isUnavailable: databaseUnavailable, isDraining });
+async function serve(debitWithdrawal: DebitWithdrawalUseCase, auth: ServiceAuthOptions = h.serviceAuth, tracing?: CallTracing) {
+  const own = new DebitsGrpcServer({ logger: h.logger, debitWithdrawal, auth, isUnavailable: databaseUnavailable, isDraining, ...(tracing && { tracing }) });
   const ownPort = await own.start("127.0.0.1", 0);
   const ownClient = debitClient(ownPort);
   cleanups.push(
@@ -254,7 +255,7 @@ describe("a debit whose commit got no answer", () => {
 
 describe("a call that is over", () => {
   /** A server whose token check waits, so that the call can end before the debit would start. */
-  async function slowKeys(seen: DebitInput[]) {
+  async function slowKeys(seen: DebitInput[], tracing?: CallTracing) {
     const keys = gate();
     const own = await serve(debited(seen), {
       ...h.serviceAuth,
@@ -262,7 +263,7 @@ describe("a call that is over", () => {
         await keys.opened;
         return h.serviceAuth.jwks(header, token);
       },
-    });
+    }, tracing);
     return { ...own, release: keys.open };
   }
   const notStarted = () => h.logLines.filter((line) => line.includes("The call ended before the debit started")).length;
@@ -270,9 +271,10 @@ describe("a call that is over", () => {
   it.each([
     ["cancelled", status.CANCELLED],
     ["past its deadline", status.DEADLINE_EXCEEDED],
-  ])("starts no debit once it is %s", async (_name, code) => {
+  ])("starts no debit once it is %s, and tells the trace so", async (_name, code) => {
     const seen: DebitInput[] = [];
-    const own = await slowKeys(seen);
+    const traced: status[] = [];
+    const own = await slowKeys(seen, (_call, run) => run((answered) => void traced.push(answered)));
     const before = notStarted();
     const running = own.client.start(request(11), { token: await signService("payments"), deadlineMs: code === status.CANCELLED ? 5000 : 300 });
     if (code === status.CANCELLED) setTimeout(running.cancel, 100);
@@ -283,6 +285,7 @@ describe("a call that is over", () => {
     own.release();
     await vi.waitFor(() => expect(notStarted()).toBe(before + 1));
     expect(seen).toEqual([]);
+    expect(traced).toEqual([code]);
   });
 
   it("finishes a debit that had begun, and the repeat returns it", async () => {

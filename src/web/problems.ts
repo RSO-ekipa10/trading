@@ -1,6 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Unavailable, UseCaseError } from "../usecases/errors.js";
+import { OrdersPaused, Unavailable, UseCaseError } from "../usecases/errors.js";
 import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
 // Problem details per RFC 9457. This module is the only place where an error turns into an HTTP answer.
@@ -154,12 +154,18 @@ export function frameworkErrorHandler(error: FastifyError, request: FastifyReque
   request.server.recordFrameworkError?.(request, reply);
 }
 
+const paused = new WeakSet<FastifyRequest>();
+
+/** Whether the request was refused because somebody paused trading: a 503 for the caller, and no failure of the service. */
+export const refusedByPause = (request: FastifyRequest): boolean => paused.has(request);
+
 function answerFor(error: FastifyError | HttpError | UseCaseError, request: FastifyRequest, isUnavailable: UnavailableCheck): Answer {
   if (error instanceof HttpError) {
     return answerWith(request, { status: error.status, code: error.code, detail: error.message }, error.headers);
   }
 
   if (error instanceof UseCaseError) {
+    if (error instanceof OrdersPaused) paused.add(request);
     const spec = { status: STATUS_FOR_KIND[error.kind], code: error.code, detail: error.message, fields: error.fields, details: error.details };
     // A 503 always says when to come back.
     const headers: Record<string, string> = error instanceof Unavailable ? { "retry-after": String(error.retryAfterSeconds) } : {};

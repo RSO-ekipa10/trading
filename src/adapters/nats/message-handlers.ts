@@ -7,6 +7,7 @@ import { Unavailable } from "../../usecases/errors.js";
 import type { Logger, ParkedEvent } from "../../usecases/ports.js";
 import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "../../usecases/use-cases.js";
 import { databaseUnavailable } from "../postgres/unavailable.js";
+import type { Handling } from "../tracing/consumed.js";
 
 // What a consumer does with one message, written without any NATS type so that the rules are tested on their own. A
 // message is acknowledged only after the use case's transaction committed; an error asks for another delivery, and the
@@ -59,39 +60,49 @@ interface Intake<Notice extends Envelope> {
   failed: string;
 }
 
+/** What the trace says about a message that can never be handled. */
+const UNUSABLE = { code: "unusable_event" };
+
 /**
  * A well-formed event of a type trading does not act on is normal on a wide filter (info); anything else that is not
  * usable is a warning. Either way the message is acknowledged, because a poison message must never block its stream and
- * a second delivery would change nothing.
+ * a second delivery would change nothing. Only the second kind is a failure in the trace.
  */
-function logSkipped(logger: Logger, stream: string, skipped: IgnoredEvent): void {
+function logSkipped(logger: Logger, stream: string, skipped: IgnoredEvent, handling?: Handling): void {
   const fields = { eventId: skipped.eventId, reason: skipped.reason };
   if (skipped.reason.startsWith("Unknown event type")) logger.info(fields, `A message of the ${stream} stream is not an event trading acts on; it is acknowledged and skipped`);
-  else logger.warn(fields, `A message of the ${stream} stream is not a usable event; it is acknowledged and skipped`);
+  else {
+    handling?.failed(UNUSABLE);
+    logger.warn(fields, `A message of the ${stream} stream is not a usable event; it is acknowledged and skipped`);
+  }
 }
 
 async function handleWith<Notice extends Envelope>(
   data: Uint8Array,
   intake: Intake<Notice>,
   logger: Logger,
+  handling?: Handling,
 ): Promise<HandleResult> {
   const parsed = parseJson(data);
   if (parsed === null) {
+    handling?.failed(UNUSABLE);
     logger.warn({ bytes: data.byteLength }, `A message of the ${intake.stream} stream is not JSON; it is acknowledged and skipped`);
     return ACK;
   }
   const read = intake.read(parsed.body);
   if (!("notice" in read)) {
-    logSkipped(logger, intake.stream, read);
+    logSkipped(logger, intake.stream, read, handling);
     return ACK;
   }
   const { notice } = read;
+  handling?.event({ id: notice.eventId, type: notice.eventType });
   const fields = { tenantId: notice.tenantId, eventId: notice.eventId, correlationId: notice.correlationId, ...intake.fieldsOf(notice) };
   try {
     const result = await intake.apply(notice);
     logger.info({ ...fields, result }, intake.handled);
     return ACK;
   } catch (error) {
+    handling?.failed(error);
     logger.error({ ...fields, err: error }, intake.failed);
     return { kind: "nak", reason: describeError(error), busy: isBusy(error) };
   }
@@ -106,7 +117,7 @@ export type TenantEventUseCases = { provision: ProvisionTenantUseCase; changeSta
  * acknowledged like "provisioned" and "applied": a second delivery would change nothing. A failure rolled everything
  * back and is delivered again.
  */
-export function handleTenantMessage(data: Uint8Array, useCases: TenantEventUseCases, logger: Logger): Promise<HandleResult> {
+export function handleTenantMessage(data: Uint8Array, useCases: TenantEventUseCases, logger: Logger, handling?: Handling): Promise<HandleResult> {
   return handleWith<TenantCreatedNotice | TenantStatusNotice>(
     data,
     {
@@ -121,6 +132,7 @@ export function handleTenantMessage(data: Uint8Array, useCases: TenantEventUseCa
       failed: "A tenant event could not be processed; it will be delivered again",
     },
     logger,
+    handling,
   );
 }
 
@@ -129,7 +141,7 @@ export function handleTenantMessage(data: Uint8Array, useCases: TenantEventUseCa
  * MarketClosed and MarketResolved go to RecordMarketEvent, whose transaction holds the inbox entry, the market copy and
  * for a resolution the settlement.
  */
-export function handleMarketMessage(data: Uint8Array, record: RecordMarketEventUseCase, logger: Logger): Promise<HandleResult> {
+export function handleMarketMessage(data: Uint8Array, record: RecordMarketEventUseCase, logger: Logger, handling?: Handling): Promise<HandleResult> {
   return handleWith<MarketEventNotice>(
     data,
     {
@@ -144,6 +156,7 @@ export function handleMarketMessage(data: Uint8Array, record: RecordMarketEventU
       failed: "A market event could not be processed; it will be delivered again",
     },
     logger,
+    handling,
   );
 }
 
@@ -152,7 +165,7 @@ export function handleMarketMessage(data: Uint8Array, record: RecordMarketEventU
  * result "no_debit" (a failed withdrawal that was never debited here) is acknowledged, since the use case logged it
  * and a second delivery would change nothing.
  */
-export function handlePaymentMessage(data: Uint8Array, record: RecordPaymentEventUseCase, logger: Logger): Promise<HandleResult> {
+export function handlePaymentMessage(data: Uint8Array, record: RecordPaymentEventUseCase, logger: Logger, handling?: Handling): Promise<HandleResult> {
   return handleWith<PaymentEventNotice>(
     data,
     {
@@ -167,6 +180,7 @@ export function handlePaymentMessage(data: Uint8Array, record: RecordPaymentEven
       failed: "A payment event could not be processed; it will be delivered again",
     },
     logger,
+    handling,
   );
 }
 

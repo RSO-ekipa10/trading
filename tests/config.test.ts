@@ -31,10 +31,12 @@ describe("loadConfig", () => {
     expect(loadConfig(DEPLOYED_ENV)).toEqual({
       appEnv: "production",
       isLocal: false,
+      version: "unknown",
       port: 8080,
       internalPort: 8081,
       grpcPort: 8082,
       metricsPort: 9464,
+      tracesEndpoint: null,
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       internalAuth: { audience: "chance", clientClaim: "azp", marketsClientId: "markets", paymentsClientId: "payments", marketMakerClientId: "market-maker" },
       logLevel: "info",
@@ -84,6 +86,8 @@ describe("loadConfig", () => {
       INTERNAL_PORT: "9001",
       GRPC_PORT: "9002",
       METRICS_PORT: "9003",
+      SERVICE_VERSION: "c0ffee",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://tempo:4318",
       LOG_LEVEL: "debug",
       ORDER_AMOUNT_MAX: "500",
       MAX_OFFERS_PER_SIDE: "4",
@@ -105,10 +109,12 @@ describe("loadConfig", () => {
     expect(config).toEqual({
       appEnv: "dev",
       isLocal: false,
+      version: "c0ffee",
       port: 9000,
       internalPort: 9001,
       grpcPort: 9002,
       metricsPort: 9003,
+      tracesEndpoint: "http://tempo:4318",
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
       internalAuth: { audience: "chance-internal", clientClaim: "client_id", marketsClientId: "m", paymentsClientId: "p", marketMakerClientId: "mm" },
       logLevel: "debug",
@@ -149,6 +155,12 @@ describe("loadConfig", () => {
     const problems = problemsOf({ ...DEPLOYED_ENV, AUTH_JWKS_URL: value });
     expect(problems).toEqual(["AUTH_JWKS_URL must be a URL starting with http:// or https:// and without a user name or password"]);
     expect(problems.join("")).not.toContain("secret");
+  });
+
+  it.each(["tempo:4318", "https://user:secret@tempo:4318"])("refuses OTEL_EXPORTER_OTLP_ENDPOINT=%s without printing it", (value) => {
+    expect(problemsOf({ ...DEPLOYED_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: value })).toEqual([
+      "OTEL_EXPORTER_OTLP_ENDPOINT must be a URL starting with http:// or https:// and without a user name or password",
+    ]);
   });
 
   it.each(["not a url", "mysql://root@db/trading", "https://db.example.org/trading"])("refuses DATABASE_URL=%s", (value) => {

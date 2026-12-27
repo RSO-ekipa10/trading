@@ -19,6 +19,9 @@ RUN npm ci --omit=dev --ignore-scripts
 
 FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production
+# The commit the image is built from; the traces name it as the version of the service.
+ARG VERSION=""
+ENV SERVICE_VERSION=$VERSION
 # The service runs on node alone: npm, npx, corepack and yarn stay out of the image that runs.
 RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
   /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*

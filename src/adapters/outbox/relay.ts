@@ -1,6 +1,7 @@
 import type { Clock, EventPublisher, Logger, OutboxRepository, OutboxRow, Store } from "../../usecases/ports.js";
 import { ORDER_KEY_RETENTION_MS, ORDER_SCOPE_PREFIX } from "../../usecases/support.js";
 import { inboxRetentionFor } from "../retention.js";
+import { publishInTrace } from "../tracing/events.js";
 
 export interface RelayOptions {
   store: Store;
@@ -82,7 +83,7 @@ export class OutboxRelay {
   private async deliver(outbox: OutboxRepository, row: OutboxRow): Promise<boolean> {
     const { publisher, clock, logger } = this.options;
     try {
-      await publisher.publish(row.subject, row.payload, row.id);
+      await publishInTrace(row, (headers) => publisher.publish(row.subject, row.payload, row.id, headers));
     } catch (error) {
       await outbox.markFailed(row.id, error instanceof Error ? error.message : String(error));
       logger.warn({ eventId: row.id, subject: row.subject, attempts: row.attempts + 1, err: error }, "Publishing an event failed");
