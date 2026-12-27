@@ -490,20 +490,23 @@ services of the platform.
 | `POST /v1/trading/orders` | each request of the two APIs, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of a user's checked token) |
 | `GET identity` | each attempt of an HTTP call: the signing keys of the identity provider | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
 | `chance.trading.v1.Debits/DebitCredits` | each debit over gRPC | `rpc.system`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code` |
+| `process si.chance.markets.MarketOpened.v1` | each delivery of a consumed event, in the trace that the message names; one in which there is no event trading acts on is named `process` alone | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to the next service, so trading leaves no hole between two others.
 - **A debit** goes on with the trace of payments over both transports, from the header or from the call's metadata; the
   proto and the messages know nothing of it.
+- **Consumed events** are handled in the trace that the message's header `traceparent` names. An event that comes again has
+  a span for each delivery. A message without the header, or with one that cannot be read, is handled without a span.
 - **From the log to the trace.** Every log line written inside a trace has `trace_id` and `span_id`; the logger adds them,
   not the code that logs.
-- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up.
-  Over gRPC it is the statuses that are the server's failure, such as `UNAVAILABLE`; not a refusal like
-  `FAILED_PRECONDITION`, and not `CANCELLED`, a caller that hung up. An order or a sale refused by
+- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up, an event that is
+  given back or cannot be used. Over gRPC it is the statuses that are the server's failure, such as `UNAVAILABLE`; not a
+  refusal like `FAILED_PRECONDITION`, and not `CANCELLED`, a caller that hung up. An order or a sale refused by
   `ORDERS_ENABLED=false` has its `503` in the span but no failure: somebody meant it.
-- **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag). A `traceparent` that
-  cannot be read, or comes twice, starts a new trace.
+- **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag). A request whose
+  `traceparent` cannot be read, or comes twice, starts a new trace.
 - **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
   the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
   spans in the batches that were lost.

@@ -1,9 +1,11 @@
 import { AckPolicy, DeliverPolicy, JetStreamApiCodes, JetStreamApiError, jetstream, jetstreamManager } from "@nats-io/jetstream";
-import type { ConsumerConfig, ConsumerMessages, JetStreamManager } from "@nats-io/jetstream";
+import type { ConsumerConfig, ConsumerMessages, JetStreamManager, JsMsg } from "@nats-io/jetstream";
 import { connect, nanos } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import type { Logger, ParkedEvent } from "../../usecases/ports.js";
 import { CONSUMER_MAX_ACK_PENDING, MARKET_EVENTS_CONSUMER, PARK_AFTER_DELIVERIES, PAYMENT_EVENTS_CONSUMER, TENANT_CREATED_CONSUMER } from "../../usecases/support.js";
+import { processInTrace } from "../tracing/consumed.js";
+import type { Handling } from "../tracing/consumed.js";
 import { settleMessage } from "./message-handlers.js";
 import type { HandleResult } from "./message-handlers.js";
 
@@ -20,6 +22,19 @@ export interface ConsumerSpec {
   /** The broker keeps this consumer's position under this name, across restarts. */
   durable: string;
   maxAckPending: number;
+}
+
+/**
+ * The trace that a message names; none when it names two. The client reads the headers only when they are asked for, and
+ * throws over a name that none may have: an error here would end the loop, and the message would come again for ever.
+ */
+function traceparentOf(message: JsMsg): string | null {
+  try {
+    const [traceparent = null, ...more] = message.headers?.values("traceparent") ?? [];
+    return more.length === 0 ? traceparent : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Every stream's consumer is called the same; the stream already says whose events they are. */
@@ -53,8 +68,8 @@ export interface JetStreamConsumerOptions {
   logger: Logger;
   url: string;
   spec: ConsumerSpec;
-  /** Applies one message body; "ack" only after the use case committed. */
-  handle: (data: Uint8Array) => Promise<HandleResult>;
+  /** Applies one message body; "ack" only after the use case committed. `handling` takes what the trace says of it. */
+  handle: (data: Uint8Array, handling: Handling) => Promise<HandleResult>;
   /** Stores a message that was delivered `parkAfter` times without success. */
   park: (event: ParkedEvent) => Promise<void>;
   /** Default PARK_AFTER_DELIVERIES. */
@@ -175,7 +190,10 @@ export class JetStreamConsumer {
       now: () => new Date(),
     };
     try {
-      for await (const message of messages) await settleMessage(message, await handle(message.data), settle);
+      for await (const message of messages) {
+        const about = { subject: message.subject, traceparent: traceparentOf(message) };
+        await processInTrace(about, async (handling) => settleMessage(message, await handle(message.data, handling), settle));
+      }
     } finally {
       this.messages = null;
     }

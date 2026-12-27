@@ -5,9 +5,8 @@ import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { countTrades } from "./adapters/metrics/trading-metrics.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
-import type { ConsumerSpec } from "./adapters/nats/jetstream-consumer.js";
+import type { ConsumerSpec, JetStreamConsumerOptions } from "./adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "./adapters/nats/message-handlers.js";
-import type { HandleResult } from "./adapters/nats/message-handlers.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { MIGRATIONS_DIRS, runMigrations } from "./adapters/postgres/migrate.js";
@@ -112,11 +111,11 @@ function natsConsumers(
 ): JetStreamConsumer[] {
   if (url === null) return [];
   const park = (event: ParkedEvent): Promise<void> => store.repositories.parkedEvents.park(event);
-  const consumer = (spec: ConsumerSpec, handle: (data: Uint8Array) => Promise<HandleResult>): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
+  const consumer = (spec: ConsumerSpec, handle: JetStreamConsumerOptions["handle"]): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
   return [
-    consumer(TENANTS_CONSUMER, (data) => handleTenantMessage(data, { provision: useCases.provisionTenant, changeStatus: useCases.changeTenantStatus }, logger)),
-    consumer(MARKETS_CONSUMER, (data) => handleMarketMessage(data, useCases.recordMarketEvent, logger)),
-    consumer(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger)),
+    consumer(TENANTS_CONSUMER, (data, handling) => handleTenantMessage(data, { provision: useCases.provisionTenant, changeStatus: useCases.changeTenantStatus }, logger, handling)),
+    consumer(MARKETS_CONSUMER, (data, handling) => handleMarketMessage(data, useCases.recordMarketEvent, logger, handling)),
+    consumer(PAYMENTS_CONSUMER, (data, handling) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger, handling)),
   ];
 }
 

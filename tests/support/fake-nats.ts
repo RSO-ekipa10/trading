@@ -1,9 +1,12 @@
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 
+type Headers = readonly (readonly [name: string, value: string])[];
+
 interface Message {
   subject: string;
   body: string;
+  headers: Headers;
 }
 
 /** A pull request: up to `left` messages go to the subscription it named; `send` is false once nobody listens there. */
@@ -23,7 +26,7 @@ interface Stream {
   consumers: Map<string, Consumer>;
 }
 
-type Send = (to: string, body: string, message?: { subject: string; reply: string }) => boolean;
+type Send = (to: string, body: string, message?: { subject: string; reply: string; headers: Headers }) => boolean;
 
 const missing = (what: "stream" | "consumer") => ({ error: { code: 404, err_code: what === "stream" ? 10_059 : 10_014, description: `${what} not found` } });
 
@@ -32,7 +35,7 @@ const takes = (pattern: string, subject: string): boolean => (/\.[*>]$/.test(pat
 
 /**
  * As much of a NATS server with JetStream as the consumers use to be made and to read, so that a test without a
- * container can let the broker refuse them, go away and come back. It ignores acknowledgements and delivers once;
+ * container can let the broker refuse them, go away and come back. It only notes acknowledgements and delivers once;
  * redelivery, and whether the real broker agrees, is for the integration tests.
  */
 export class FakeNats {
@@ -42,6 +45,8 @@ export class FakeNats {
   creationError: { code: number; err_code: number; description: string } | null = null;
   /** How often somebody wanted to make or change a consumer. */
   creations = 0;
+  /** What came back for the messages it delivered, "+ACK" for one that is done. */
+  readonly acknowledgements: string[] = [];
   private readonly streams = new Map<string, Stream>();
   private readonly sockets = new Set<Socket>();
   private server: Server | null = null;
@@ -62,12 +67,12 @@ export class FakeNats {
     return [...(this.streams.get(streamName)?.consumers.values() ?? [])].flatMap(({ waiting }) => waiting.map(({ body }) => body));
   }
 
-  publish(streamName: string, subject: string, body: string): void {
+  publish(streamName: string, subject: string, body: string, headers: Headers = []): void {
     const stream = this.streams.get(streamName);
     if (stream === undefined) throw new Error(`There is no stream ${streamName}`);
-    stream.messages.push({ subject, body });
+    stream.messages.push({ subject, body, headers });
     for (const [name, consumer] of stream.consumers) {
-      consumer.waiting.push({ subject, body });
+      consumer.waiting.push({ subject, body, headers });
       this.deliver(streamName, name, consumer);
     }
   }
@@ -92,11 +97,13 @@ export class FakeNats {
     this.sockets.add(socket.setNoDelay(true).on("error", () => undefined));
     socket.on("close", () => this.sockets.delete(socket));
     const subscriptions = new Map<string, string>();
-    const send: Send = (to, body, { subject, reply } = { subject: to, reply: "" }) => {
+    const send: Send = (to, body, { subject, reply, headers } = { subject: to, reply: "", headers: [] }) => {
       const sid = [...subscriptions].find(([, pattern]) => takes(pattern, to))?.[0];
       if (sid === undefined) return false;
-      // MSG <subject> <sid> [reply] <size>
-      socket.write(`${["MSG", subject, sid, ...(reply ? [reply] : []), Buffer.byteLength(body)].join(" ")}\r\n${body}\r\n`);
+      const head = headers.length === 0 ? "" : `NATS/1.0\r\n${headers.map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`;
+      // MSG <subject> <sid> [reply] <size>, and with headers HMSG <subject> <sid> [reply] <size of the headers> <size of all>
+      const sizes = head === "" ? [Buffer.byteLength(body)] : [Buffer.byteLength(head), Buffer.byteLength(head + body)];
+      socket.write(`${[head === "" ? "MSG" : "HMSG", subject, sid, ...(reply ? [reply] : []), ...sizes].join(" ")}\r\n${head}${body}\r\n`);
       return true;
     };
     socket.write(`INFO ${JSON.stringify({ server_id: "FAKE", version: "2.15.2", proto: 1, headers: true, max_payload: 1_048_576, jetstream: true })}\r\n`);
@@ -117,7 +124,8 @@ export class FakeNats {
         else if (verb === "PING") socket.write("PONG\r\n");
         else if (verb === "SUB") subscriptions.set(words.at(-1) ?? "", first);
         else if (verb === "UNSUB" && second === "") subscriptions.delete(first);
-        else if (verb === "PUB" && !first.startsWith("$JS.ACK.")) this.answer(first, words.length === 3 ? second : "", body, send);
+        else if (verb === "PUB" && first.startsWith("$JS.ACK.")) this.acknowledgements.push(body);
+        else if (verb === "PUB") this.answer(first, words.length === 3 ? second : "", body, send);
       }
     });
   }
@@ -152,7 +160,7 @@ export class FakeNats {
       return;
     }
     if (action === "NEXT") {
-      consumer.pulls.push({ left: (JSON.parse(body) as { batch: number }).batch, send: ({ subject: about, body: event }, to) => send(reply, event, { subject: about, reply: to }) });
+      consumer.pulls.push({ left: (JSON.parse(body) as { batch: number }).batch, send: ({ subject: about, body: event, headers }, to) => send(reply, event, { subject: about, reply: to, headers }) });
       this.deliver(streamName, name, consumer);
       return;
     }
