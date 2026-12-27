@@ -12,10 +12,12 @@ import { traceDatabase } from "../../src/adapters/tracing/database.js";
 import { inSpan } from "../../src/adapters/tracing/span.js";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../../src/adapters/tracing/tracing.js";
+import { FundMarket } from "../../src/usecases/fund-market.js";
 import { GrantCredits } from "../../src/usecases/grant-credits.js";
 import { PlaceOrder } from "../../src/usecases/place-order.js";
 import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
-import { MARKET_1, RecordingLogger, TENANT_A, TRADER, TestRules, actor } from "../support/fakes.js";
+import { ReplaceBotOrders } from "../../src/usecases/replace-bot-orders.js";
+import { MARKET_1, RecordingLogger, TENANT_A, TRADER, TestRules, actor, serviceCaller } from "../support/fakes.js";
 import { startTraceStore } from "../support/traces.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test". The spans of a real pool on a real server.
@@ -57,7 +59,11 @@ afterEach(async () => {
 describe("the database work in a trace", () => {
   it("of an order has a span for each statement, none with a value or the tenant's schema, and goes on through the outbox", async () => {
     const deps = { store, clock: systemClock, ids: randomIds, logger };
+    const rules = new TestRules();
     const at = systemClock.now();
+    // A market that takes the order: funded, open and with an offer of the bot.
+    await new GrantCredits(deps).execute({ tenantId: TENANT_A, userId: "creator-1", amount: 1000, grantId: "creator-grant", reason: "test" });
+    await new FundMarket(deps).execute({ caller: serviceCaller("markets"), idempotencyKey: MARKET_1, marketId: MARKET_1, tenantId: TENANT_A, creatorId: "creator-1", amount: 1000 });
     await new RecordMarketEvent(deps).execute({
       kind: "market_opened",
       eventId: randomIds.newId(),
@@ -67,11 +73,13 @@ describe("the database work in a trace", () => {
       facts: { marketId: MARKET_1, version: 1, question: "Will it snow?", closeTime: new Date(at.getTime() + DAY_MS), startingPriceMicro: 400_000, creatorId: "creator-1", openedAt: at },
       fundingAmount: 1000,
     });
+    const offers = [{ side: "YES" as const, priceMicro: 400_000, sharesMicro: 500_000_000 }];
+    await new ReplaceBotOrders({ ...deps, rules }).execute({ caller: serviceCaller("market-maker"), marketId: MARKET_1, basedOnSequence: 0, offers });
     await new GrantCredits(deps).execute({ tenantId: TENANT_A, userId: TRADER, amount: 100, grantId: "traced-grant", reason: "test" });
     await pool.query("DELETE FROM shared.outbox");
 
     const order = { actor: actor(TRADER, "trader", TENANT_A), idempotencyKey: "private-key-0001", marketId: MARKET_1, side: "YES" as const, amount: 10 };
-    await inSpan("request", {}, () => new PlaceOrder({ ...deps, rules: new TestRules() }).execute(order));
+    await inSpan("request", {}, () => new PlaceOrder({ ...deps, rules }).execute(order));
     const publisher = new MemoryEventPublisher();
     const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: 10, streamMaxAgeMs: DAY_MS });
     expect(await relay.runOnce()).toEqual({ published: 1, failed: false });
