@@ -53,6 +53,8 @@ export type OutboxMessage = {
 };
 
 export type OutboxRow = OutboxMessage & {
+  /** The trace of the work that wrote it (the W3C header); null without one. The store keeps it by itself. */
+  traceparent: string | null;
   publishedAt: Date | null;
   attempts: number;
   lastError: string | null;
@@ -344,7 +346,7 @@ export interface Store {
 
 /** Publishes one event to the broker; the outbox relay calls it. */
 export interface EventPublisher {
-  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers?: Readonly<Record<string, string>>): Promise<void>;
 }
 
 /** What a use case is built from. */

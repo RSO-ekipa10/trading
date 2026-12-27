@@ -23,6 +23,8 @@ export class FakePostgres {
   /** What each connection asked for when it began, `statement_timeout` among it. */
   readonly parameters: Record<string, string>[] = [];
   readonly statements: string[] = [];
+  /** The values of each statement that has some, as they came: with the lengths between them. */
+  readonly values: string[] = [];
   silent = false;
   private readonly sockets = new Set<Socket>();
   private readonly server = createServer((socket) => this.serve(socket));
@@ -79,6 +81,9 @@ export class FakePostgres {
             break;
           case "P":
             next = texts(body)[1] ?? "";
+            break;
+          case "B":
+            this.values.push(body.toString("utf8"));
             break;
           case "S":
             this.statements.push(next);

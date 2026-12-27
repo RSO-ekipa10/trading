@@ -5,6 +5,7 @@ export type PublishedMessage = {
   messageId: string;
   subject: string;
   event: CloudEvent<unknown>;
+  headers: Readonly<Record<string, string>>;
 };
 
 /**
@@ -23,11 +24,11 @@ export class MemoryEventPublisher implements EventPublisher {
       : (message) => void this.published.push(message);
   }
 
-  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void> {
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers: Readonly<Record<string, string>> = {}): Promise<void> {
     const refused = this.failNext > 0;
     if (refused) this.failNext -= 1;
     if (refused) return Promise.reject(new Error("The in-memory publisher was told to fail"));
-    this.accept({ messageId, subject, event });
+    this.accept({ messageId, subject, event, headers });
     return Promise.resolve();
   }
 }

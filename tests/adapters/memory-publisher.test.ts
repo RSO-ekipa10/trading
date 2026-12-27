@@ -28,11 +28,11 @@ describe("the in-memory publisher", () => {
     const second = eventWithId("e-2");
 
     await publisher.publish(SUBJECT, first, first.id);
-    await publisher.publish(SUBJECT, second, second.id);
+    await publisher.publish(SUBJECT, second, second.id, { "x-kept": "yes" });
 
     expect(publisher.published).toEqual([
-      { subject: SUBJECT, event: first, messageId: "e-1" },
-      { subject: SUBJECT, event: second, messageId: "e-2" },
+      { subject: SUBJECT, event: first, messageId: "e-1", headers: {} },
+      { subject: SUBJECT, event: second, messageId: "e-2", headers: { "x-kept": "yes" } },
     ]);
   });
 

@@ -483,7 +483,8 @@ fails when it equals a port of the Service.
 
 A trace shows one request on its way through the services and where its time went. The service takes part with
 OpenTelemetry (ADR-072); the folder [`src/adapters/tracing`](src/adapters/tracing/tracing.ts) is shared by the Node
-services of the platform.
+services of the platform. Of the shared files only [`database.ts`](src/adapters/tracing/database.ts) differs here: it
+leaves out a schema in quotes, which would name the tenant.
 
 | Span | Made for | Attributes besides the status |
 |---|---|---|
@@ -491,12 +492,20 @@ services of the platform.
 | `GET identity` | each attempt of an HTTP call: the signing keys of the identity provider | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
 | `chance.trading.v1.Debits/DebitCredits` | each debit over gRPC | `rpc.system`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code` |
 | `process si.chance.markets.MarketOpened.v1` | each delivery of a consumed event, in the trace that the message names; one in which there is no event trading acts on is named `process` alone | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
+| `INSERT shared.outbox`, `SELECT accounts`, `COMMIT` | each statement: what it does and to which table (a tenant's without its schema), or which function it calls | `db.system.name`, `db.operation.name`, `db.collection.name` |
+| `pool.connect` | the wait for a connection of the pool before a transaction; long ones mean that the pool is the bottleneck | `db.system.name` |
+| `publish si.chance.trading.TradeExecuted.v1` | each attempt to publish an event, in the trace of the work that wrote it | as for `process` |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to the next service, so trading leaves no hole between two others.
 - **A debit** goes on with the trace of payments over both transports, from the header or from the call's metadata; the
   proto and the messages know nothing of it.
+- **An order is one trace**, from the caller through this service to whoever consumes its `TradeExecuted`. The table
+  `shared.outbox` keeps the `traceparent` of the work that wrote an event, and the relay publishes the event in that trace,
+  whenever it gets to it. The message has a `traceparent` of its own as a header beside `Nats-Msg-Id`, never in the event.
+  It is one more value in an `INSERT` that is made anyway: the order's transaction has no statement more and holds its
+  lock no longer. An event written without a trace, or by a version before the column, goes out without the header.
 - **Consumed events** are handled in the trace that the message's header `traceparent` names. An event that comes again has
   a span for each delivery. A message without the header, or with one that cannot be read, is handled without a span.
 - **From the log to the trace.** Every log line written inside a trace has `trace_id` and `span_id`; the logger adds them,
@@ -510,10 +519,12 @@ services of the platform.
 - **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
   the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
   spans in the batches that were lost.
-- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message. No span has
-  a URL, a header, a user, an amount or an idempotency key. The ready-made instrumentations record some of these by
-  themselves, which is why the few hooks here are the service's own.
-- **No span** for the probes, the gRPC health check among them, and for `/metrics`, and none from the three commands.
+- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message:
+  PostgreSQL repeats the value it could not read. No span has a statement or its values, a URL, a header, a user, an
+  amount or an idempotency key. The ready-made instrumentations record some of these by themselves, which is why the few
+  hooks here are the service's own.
+- **No span** for the probes, the gRPC health check among them, for `/metrics` and for the polls of the background loops, and none
+  from the three commands: an event that `npm run parked` runs again is handled without its trace.
 
 ## Shutdown
 
@@ -655,7 +666,7 @@ it checks the stream and the consumers as the broker sees them, that three relay
 stream in the order of writing, one at a time and each once, and that two instances share one durable consumer and
 credit every deposit once. Against PostgreSQL it covers two relays that poll one outbox, one of them stopped halfway,
 the migrations (order by number, checksums, several instances starting at once, a new tenant under load, a failed
-provisioning leaving nothing behind), the constraints of every table, each repository, a connection that dies in a
+provisioning leaving nothing behind), the spans of an order, the constraints of every table, each repository, a connection that dies in a
 transaction, and the real use cases called at the same time on one market: orders with repeated keys, funding racing the
 market's events, settlement racing orders, refunds racing withdrawals, a replay racing appends, repeated money events,
 the market maker's replacement racing orders, and sales racing each other, orders, a replacement and the resolution.

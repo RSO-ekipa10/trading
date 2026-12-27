@@ -33,6 +33,7 @@ import type {
   TenantRepositories,
   TenantStore,
 } from "../../usecases/ports.js";
+import { currentTraceparent } from "../tracing/events.js";
 
 /** The tables of one tenant. */
 interface TenantData {
@@ -102,10 +103,12 @@ function sharedRepositories(access: Access): SharedRepositories {
   const outboxRow = (id: string): OutboxRow | undefined => data().outbox.find((row) => row.id === id);
   return {
     outbox: {
-      add: (message: OutboxMessage) =>
-        run(() => {
-          data().outbox.push({ ...structuredClone(message), publishedAt: null, attempts: 0, lastError: null });
-        }),
+      add: (message: OutboxMessage) => {
+        const traceparent = currentTraceparent();
+        return run(() => {
+          data().outbox.push({ ...structuredClone(message), traceparent, publishedAt: null, attempts: 0, lastError: null });
+        });
+      },
       // Oldest first, which is the order of writing. Nothing is locked: withRelayLock keeps a second relay out.
       claimBatch: (limit) =>
         run(() =>

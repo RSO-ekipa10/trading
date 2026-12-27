@@ -16,6 +16,7 @@ import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { traceDatabase } from "./adapters/tracing/database.js";
 import { serveInTrace } from "./adapters/tracing/grpc-server.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
@@ -152,6 +153,7 @@ async function main(): Promise<void> {
   // loadConfig lets only a local run go without a database. Nothing delivers tenant events to such a run, so its memory
   // store registers a tenant on first use. The pool connects lazily: nothing touches the database before the migrations.
   const pool = config.databaseUrl === null ? null : createPool(config.databaseUrl, config.databasePoolMax, logger);
+  if (pool !== null) traceDatabase(pool);
   let store: Store;
   if (pool === null) {
     logger.warn({}, "DATABASE_URL is not set: keeping all data in memory");
