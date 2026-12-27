@@ -41,6 +41,14 @@ spec:
         - name: app-secrets
           secret: { secretName: {{ .Values.existingSecret }}, optional: true, defaultMode: 0400 }
       terminationGracePeriodSeconds: 30
+      # Two machines when there are two, so that the loss of one leaves a Pod. A wish, not a condition: on one machine both start.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "trading.selectorLabels" . | nindent 14 }}
       containers:
         - name: trading
           image: "{{ $image.repository }}:{{ $image.tag }}{{ with $image.digest }}@{{ . }}{{ end }}"
