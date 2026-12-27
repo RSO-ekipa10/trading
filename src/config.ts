@@ -62,6 +62,8 @@ export interface Config {
   /** "local" runs with the defaults; any other value (default "production") is a deployed environment. */
   appEnv: string;
   isLocal: boolean;
+  /** The running version, set by the image (its commit); "unknown" without one. */
+  version: string;
   /** The public API and the health probes. */
   port: number;
   /** The internal API for services, which the NetworkPolicy admits to a few callers only. */
@@ -70,6 +72,8 @@ export interface Config {
   grpcPort: number;
   /** Where GET /metrics listens; no API is served there, and no API port serves it. */
   metricsPort: number;
+  /** Where the traces go (OTLP over HTTP); null sends none. */
+  tracesEndpoint: string | null;
   auth: AuthConfig;
   internalAuth: InternalAuthConfig;
   /** Startup value of a runtime key, as are the trading rules. */
@@ -306,6 +310,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     problems.push("PORT, INTERNAL_PORT, GRPC_PORT and METRICS_PORT must differ: the NetworkPolicy admits other callers to each");
   }
 
+  const tracesEndpoint = settings.httpUrl("OTEL_EXPORTER_OTLP_ENDPOINT", settings.string("OTEL_EXPORTER_OTLP_ENDPOINT"));
+
   // The connection string carries the password, so it is required in every deployed run and never printed.
   const rawDatabaseUrl = settings.string("DATABASE_URL");
   if (rawDatabaseUrl === undefined && !isLocal) problems.push("DATABASE_URL is required (the connection string of the service's PostgreSQL database); only APP_ENV=local may leave it out");
@@ -329,10 +335,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     appEnv,
     isLocal,
+    version: settings.string("SERVICE_VERSION") ?? "unknown",
     port,
     internalPort,
     grpcPort,
     metricsPort,
+    tracesEndpoint,
     auth,
     internalAuth,
     logLevel: runtime.logLevel,

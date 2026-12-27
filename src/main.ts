@@ -17,6 +17,7 @@ import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -42,6 +43,7 @@ import { requestHash } from "./usecases/support.js";
 import type { ChangeTenantStatusUseCase, ProvisionTenantUseCase, RecordMarketEventUseCase, RecordPaymentEventUseCase } from "./usecases/use-cases.js";
 import { DebitsGrpcServer } from "./web/grpc/debits-server.js";
 import { buildInternalApp } from "./web/internal-app.js";
+import { refusedByPause } from "./web/problems.js";
 import { buildPublicApp } from "./web/public-app.js";
 import { tenantOfRequest } from "./web/auth.js";
 import type { AuthOptions } from "./web/auth.js";
@@ -134,6 +136,16 @@ async function main(): Promise<void> {
   const startIsOver = exitWhileStarting({ logger, exit });
   logger.info({ appEnv: config.appEnv }, "Starting trading");
 
+  // One for both applications and everything behind them.
+  const tracing = await startTracing({
+    service: "trading",
+    version: config.version,
+    endpoint: config.tracesEndpoint,
+    tenantOf: tenantOfRequest,
+    refusedOnPurpose: refusedByPause,
+    logger,
+  });
+
   const rules = new RuntimeSettingsHolder(runtimeSettingsOf(config));
   const runtimeConfig = watchRuntimeFile(config, rules, logger);
 
@@ -180,6 +192,7 @@ async function main(): Promise<void> {
   const publicApp = buildPublicApp({
     logger,
     metrics,
+    tracing,
     isUnavailable: databaseUnavailable,
     health: { ping: () => store.ping(), isDraining: () => draining, isStarted: () => started, consumers: () => consumers },
     // Orders and sales are counted on the same registry as the requests.
@@ -199,6 +212,7 @@ async function main(): Promise<void> {
   const internalApp = buildInternalApp({
     logger,
     metrics,
+    tracing,
     isUnavailable: databaseUnavailable,
     local,
     useCases: {
@@ -253,6 +267,7 @@ async function main(): Promise<void> {
         await recheck?.stop();
         await pool?.end();
       },
+      sendTraces: () => tracing.stop(),
     },
     { exit, delayMs: config.shutdownDelayMs, logger },
   );

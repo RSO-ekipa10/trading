@@ -2,7 +2,7 @@ import { Ajv } from "ajv";
 import type { SchemaObject } from "ajv";
 import addFormats from "ajv-formats";
 import Fastify from "fastify";
-import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyRequest, FastifyServerOptions } from "fastify";
 import type { Logger as PinoLogger } from "pino";
 import { v7 as uuidv7 } from "uuid";
 import type { Actor } from "../usecases/ports.js";
@@ -24,6 +24,12 @@ declare module "fastify" {
 
 /** What records the request metrics of an application; src/adapters/metrics/metrics.ts is one. */
 export interface RequestMetrics {
+  attach(app: FastifyInstance): void;
+}
+
+/** What traces the requests of an application; src/adapters/tracing/tracing.ts is one. */
+export interface RequestTracing {
+  fastifyOptions: Pick<FastifyServerOptions, "childLoggerFactory" | "logController">;
   attach(app: FastifyInstance): void;
 }
 
@@ -112,11 +118,18 @@ export function actorOf(request: FastifyRequest): Actor {
 
 /**
  * The base of both applications: request ids, correlation ids, strict body validation, problem details, the no-store
- * header of the API, the request metrics when given and the route list. Each port adds its own routes and hooks.
+ * header of the API, the request metrics and traces when given and the route list. Each port adds its own routes and hooks.
  */
-export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number; isUnavailable: UnavailableCheck; metrics?: RequestMetrics | undefined }): FastifyInstance {
+export function createBaseApp(options: {
+  logger: PinoLogger;
+  bodyLimit: number;
+  isUnavailable: UnavailableCheck;
+  metrics?: RequestMetrics | undefined;
+  tracing?: RequestTracing | undefined;
+}): FastifyInstance {
   const logger: FastifyBaseLogger = options.logger;
   const app: FastifyInstance = Fastify({
+    ...options.tracing?.fastifyOptions,
     loggerInstance: logger,
     genReqId: () => uuidv7(),
     exposeHeadRoutes: false,
@@ -130,6 +143,8 @@ export function createBaseApp(options: { logger: PinoLogger; bodyLimit: number; 
   recordRoutes(app);
   app.decorateRequest("auth", null);
   app.decorateRequest("service", null);
+  // Before every other hook: what they do belongs to the trace too.
+  options.tracing?.attach(app);
   correlateRequests(app);
   options.metrics?.attach(app);
 

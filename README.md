@@ -25,6 +25,8 @@ the same in every Node service of the platform.
 | `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT`, `GRPC_PORT` and `METRICS_PORT`. A local identity provider listens on 8081, hence 8091 |
 | `GRPC_PORT` | `8082` | Port of the gRPC debit (1 to 65535), different from `PORT`, `INTERNAL_PORT` and `METRICS_PORT`, see "gRPC debit" |
 | `METRICS_PORT` | `9464` | Port of the listener that serves `GET /metrics` (1 to 65535), different from the three above, see "Metrics" |
+| `SERVICE_VERSION` | `unknown` | The running version, which the traces name. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent, see "Traces" |
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
 | `AUTH_AUDIENCE` | required (local: `chance`) | The audience (`aud`) tokens must carry |
@@ -477,6 +479,34 @@ In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the containe
 `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path`. The Service does not expose it, and rendering
 fails when it equals a port of the Service.
 
+## Traces
+
+A trace shows one request on its way through the services and where its time went. The service takes part with
+OpenTelemetry (ADR-072); the folder [`src/adapters/tracing`](src/adapters/tracing/tracing.ts) is shared by the Node
+services of the platform.
+
+| Span | Made for | Attributes besides the status |
+|---|---|---|
+| `POST /v1/trading/orders` | each request of the two APIs, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of a user's checked token) |
+| `GET identity` | each attempt of an HTTP call: the signing keys of the identity provider | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+
+- **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
+  Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
+  goes on to the next service, so trading leaves no hole between two others.
+- **From the log to the trace.** Every log line written inside a trace has `trace_id` and `span_id`; the logger adds them,
+  not the code that logs.
+- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up. An order or a
+  sale refused by `ORDERS_ENABLED=false` has its `503` in the span but no failure: somebody meant it.
+- **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag). A `traceparent` that
+  cannot be read, or comes twice, starts a new trace.
+- **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
+  the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
+  spans in the batches that were lost.
+- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message. No span has
+  a URL, a header, a user, an amount or an idempotency key. The ready-made instrumentations record some of these by
+  themselves, which is why the few hooks here are the service's own.
+- **No span** for the probes and for `/metrics`, and none from the three commands.
+
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service shuts down in two steps, so that a rolling deploy does not fail requests
@@ -486,8 +516,8 @@ that were already on their way:
    keeps serving for `SHUTDOWN_DELAY_MS`, the time the load balancer needs to stop sending requests.
 2. **Close.** The HTTP and gRPC servers stop accepting requests and finish the ones in flight (a gRPC call still running
    after 5 seconds is cut off), then the runtime file watcher and the metrics listener stop, the three consumers finish the message in hand, the
-   relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool ends and the
-   process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
+   relay finishes the batch it is publishing, the NATS connection is flushed and closed, the database pool ends, the
+   last traces are sent and the process exits with `0`. If this takes more than 10 seconds after the delay, it exits with `1`.
 
 The delay is limited to 15 seconds so that delay plus close ends inside the 30 second grace period of Kubernetes.
 
@@ -630,7 +660,7 @@ finds every projection equal and that the database reported no deadlock.
 |---|---|---|
 | `src/domain` | Units, the ledger's event streams, the market copy, the order book, settlement and the public event envelopes; pure rules, imports nothing outside | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) the other layers share, the use cases (provision a tenant, grant credits, replay the ledger, debits, payment events, fund a market, follow market events, list open markets, read and replace the bot's book, quotes, buy orders, sales and the portfolio), their errors and helpers | the domain |
-| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the metrics module and the counters of trades, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
+| `src/adapters` | Implementations of the ports: the clock and id generator, the in-memory store, the PostgreSQL store with its migrator, the metrics module and the counters of trades, the traces, the outbox relay, the NATS publisher and consumers (`message-handlers.ts` holds their rules, free of NATS types) and the runtime file watcher | the domain and the ports |
 | `migrations` | The SQL of the `shared` schema and of every tenant schema | |
 | `src/web` | The two Fastify applications (public and internal), problem details, bearer token checks for users and for services, the routes, and in `grpc/` the server of the gRPC debit | use cases |
 | `src/main.ts` | Composition root: configuration, application, shutdown | everything |

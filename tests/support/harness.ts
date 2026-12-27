@@ -3,6 +3,7 @@ import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import type { JWTVerifyGetKey } from "jose";
 import { expect } from "vitest";
+import type { Tracing } from "../../src/adapters/tracing/tracing.js";
 import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { countTrades } from "../../src/adapters/metrics/trading-metrics.js";
 import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
@@ -46,6 +47,8 @@ export interface HarnessOptions extends CoreOptions {
   local?: boolean;
   /** The level of the collected log; default "info". */
   logLevel?: string;
+  /** Traces the requests of both applications; without it none are traced. */
+  tracing?: Tracing;
 }
 
 /** A log destination that keeps what pino writes, one entry per line. */
@@ -72,6 +75,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const publicApp = buildPublicApp({
     logger,
     metrics,
+    tracing: options.tracing,
     isUnavailable: databaseUnavailable,
     health: { ping: () => core.store.ping(), isDraining: () => switches.draining, isStarted: () => switches.started, consumers: () => switches.consumers },
     useCases: countTrades(core.useCases, metrics.registry),
@@ -82,6 +86,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const internalApp = buildInternalApp({
     logger,
     metrics,
+    tracing: options.tracing,
     isUnavailable: databaseUnavailable,
     useCases: core.useCases,
     local: options.local ? core.useCases : null,

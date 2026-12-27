@@ -1,5 +1,6 @@
 import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
+import { traceMixin } from "./adapters/tracing/log.js";
 
 // Field names that may carry credentials, redacted at the top level and one level down.
 const SECRET_FIELDS = ["authorization", "clientSecret", "accessToken"];
@@ -22,14 +23,16 @@ function serializeError(error: unknown): unknown {
 }
 
 /**
- * Logger that writes one JSON object per line (ADR-026). Request headers that carry credentials and every field
- * named like a secret are replaced by "[redacted]" wherever they appear in a log line.
+ * Logger that writes one JSON object per line (ADR-026); a line written inside a trace names it (trace_id, span_id).
+ * Request headers that carry credentials and every field named like a secret are replaced by "[redacted]" wherever they
+ * appear in a log line.
  */
 export function createLogger(level: string, destination?: DestinationStream): Logger {
   const options = {
     level,
     base: { service: "trading" },
     timestamp: pino.stdTimeFunctions.isoTime,
+    mixin: traceMixin,
     serializers: { err: serializeError },
     redact: { paths: REDACTED_PATHS, censor: "[redacted]" },
   };

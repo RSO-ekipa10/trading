@@ -37,7 +37,7 @@ export default defineConfig(
     paths: bannedNames(DRIVERS, "The domain is pure: no framework or driver."),
     patterns: [
       { group: [...layerPaths("usecases", "adapters", "web"), ...entryPoints], message: "The domain imports no outer layer." },
-      { group: ["@nats-io/*", "pg/*"], message: "The domain is pure: no framework or driver." },
+      { group: ["@nats-io/*", "@opentelemetry/*", "pg/*"], message: "The domain is pure: no framework or driver." },
     ],
   }),
   forbidImports(["src/usecases/**/*.ts"], {
@@ -46,7 +46,10 @@ export default defineConfig(
       DRIVERS.filter((name) => name !== "uuid"),
       "Use cases depend on ports, not on frameworks.",
     ),
-    patterns: [{ group: [...layerPaths("adapters", "web"), ...entryPoints], message: "Use cases import the domain and their ports only." }],
+    patterns: [
+      { group: [...layerPaths("adapters", "web"), ...entryPoints], message: "Use cases import the domain and their ports only." },
+      { group: ["@opentelemetry/*"], message: "Use cases depend on ports, not on frameworks." },
+    ],
   }),
   forbidImports(["src/adapters/**/*.ts"], {
     patterns: [{ group: [...layerPaths("web"), "**/main.js"], message: "Adapters do not import the web layer." }],
