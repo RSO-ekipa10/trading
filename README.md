@@ -635,15 +635,12 @@ events cannot be folded, nothing is rebuilt.
 - The **API gateway**, which routes `/v1/trading` to the public port. The health paths and the internal API are not
   routed.
 
-Follow-ups outside this repository: create the three clients in the identity provider's realm, point payments'
-`TRADING_BASE_URL` and markets' `trading.port` at the internal port. For the debit over gRPC, payments needs a client
-built from a copy of `trading-debit.proto` that dials `trading-grpc`. Create the organization secret `TRADING_ENV` with
-`DATABASE_URL` as its content (`deployments` turns it into the Secret `trading-env`). The ledger's write protection is
-what the trigger gives (see "How the ledger works"); a migration owner role and a login role with `SELECT` and `INSERT`
-only would add the rest. The web app does not offer sales yet.
+The organization secret `TRADING_ENV` has `DATABASE_URL` as its content; `deployments` turns it into the Secret
+`trading-env`. The ledger's write protection is what the trigger gives (see "How the ledger works"); a migration owner
+role and a login role with `SELECT` and `INSERT` only would add the rest.
 
-The prod values install the NetworkPolicy, which only takes effect with a policy engine in the cluster. Before one is
-added, check the labels the policy selects by against the real Pods
+The prod values install the NetworkPolicy, which the cluster enforces. When a Pod it names is renamed, check the labels
+the policy selects by against the real Pods
 (`networkPolicy.gatewayNamespaceLabels`, `gatewayPodLabels`, `internal.allowedApps`, `grpc.allowedApps` and the `egress`
 block for PostgreSQL, NATS, the identity provider and DNS): a label that matches nothing cuts the service off from what
 it needs. A managed PostgreSQL outside the cluster needs an `ipBlock` rule instead of a pod selector.
@@ -728,6 +725,7 @@ connection, which is below the probe's timeout of 4 seconds.
 
 In prod two Pods run (ADR-063), so orders, quotes and debits go on while one is lost or replaced. A PodDisruptionBudget
 keeps one of them through a node drain; the chart leaves it out with a single replica, where it would block every drain.
+The scheduler prefers different machines for the two (`topologySpreadConstraints`); on a single machine both still start.
 A rollout replaces one Pod at a time and starts no third (`maxSurge: 0`). The database role has 10 connections: in prod
 each Pod opens up to 4 (`DATABASE_POOL_MAX`), which leaves 2 for a command run beside them (see "Commands"). The schema
 refuses more than two replicas for the same reason. A Pod that is still stopping can overlap its replacement for a
