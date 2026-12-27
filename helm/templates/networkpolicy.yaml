@@ -5,9 +5,10 @@
 #   internal  Pods whose label app.kubernetes.io/name is in networkPolicy.internal.allowedApps; never the gateway
 #   grpc      Pods whose label app.kubernetes.io/name is in networkPolicy.grpc.allowedApps
 #   metrics   the namespace of Prometheus, networkPolicy.metrics.namespace
-# Out: PostgreSQL, NATS, the identity provider (it serves the signing keys of the tokens) and DNS. Trading calls no other
-# service, so nothing else is open. The smoke test Pod carries the same selector labels but has to reach the Service, so
-# the policy leaves it out. Sources and destinations are Pods of the release's namespace.
+# Out: PostgreSQL, NATS, the identity provider (it serves the signing keys of the tokens), DNS and, with tracing.endpoint,
+# the store of the traces in networkPolicy.egress.tempo.namespace. Trading calls no other service, so nothing else is
+# open. The smoke test Pod carries the same selector labels but has to reach the Service, so the policy leaves it out.
+# Sources and destinations without a namespace are Pods of the release's namespace.
 kind: NetworkPolicy
 apiVersion: networking.k8s.io/v1
 metadata:
@@ -58,6 +59,14 @@ spec:
       to:
         - podSelector: { matchLabels: {{ toJson .podLabels }} }
     {{- end }}
+    {{- end }}
+    {{- if .Values.tracing.endpoint }}
+    {{- include "trading.checkTracingPort" . }}
+    # The traces. Any Pod of that namespace: which one takes them is up to the chart that installs the store.
+    - ports:
+        - { port: {{ .Values.networkPolicy.egress.tempo.port }}, protocol: TCP }
+      to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ quote .Values.networkPolicy.egress.tempo.namespace }} } }
     {{- end }}
     # DNS
     - ports:

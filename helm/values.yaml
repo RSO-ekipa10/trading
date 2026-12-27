@@ -21,6 +21,11 @@ service:
 metrics:
   port: 9464
 
+# Where the traces go: the base address of a receiver of OTLP over HTTP, e.g. http://tempo.monitoring:4318. Rendered as
+# OTEL_EXPORTER_OTLP_ENDPOINT; empty, the service sends none. The NetworkPolicy opens networkPolicy.egress.tempo for it.
+tracing:
+  endpoint: ""
+
 replicaCount: 1
 # The prometheus.io/* annotations are the chart's own, from metrics.port, and are refused here.
 podAnnotations: {}
@@ -149,6 +154,11 @@ networkPolicy:
       port: 5432
       podLabels:
         app.kubernetes.io/name: postgres
+    # Every Pod of the namespace that the traces go to, and only with tracing.endpoint. The port is the endpoint's; the
+    # chart refuses another one.
+    tempo:
+      namespace: monitoring
+      port: 4318
 
 # Pod of "helm test": asks the readiness endpoint through the Service.
 smokeTest:

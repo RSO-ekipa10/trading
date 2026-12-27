@@ -525,6 +525,10 @@ leaves out a schema in quotes, which would name the tenant.
   hooks here are the service's own.
 - **No span** for the probes, the gRPC health check among them, for `/metrics` and for the polls of the background loops, and none
   from the three commands: an event that `npm run parked` runs again is handled without its trace.
+- **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. With it the NetworkPolicy lets the Pods reach
+  `networkPolicy.egress.tempo`, by default the port 4318 of the namespace `monitoring`; the chart refuses a port that is
+  not the endpoint's. The store may need a rule of its own that lets this namespace in.
 
 ## Shutdown
 
@@ -741,7 +745,8 @@ API gateway (and the smoke test of the release) and the internal port the Pods w
 `markets`, `payments` or `market-maker`; the gateway never reaches it. The gRPC port admits only the Pods of
 `networkPolicy.grpc.allowedApps` (`payments`), and the metrics port only the namespace
 `networkPolicy.metrics.namespace` (`monitoring`). The Pods may open connections to PostgreSQL, NATS and the identity
-provider (which serves the signing keys) and to DNS, and to nothing else. A policy filters by port and not by path,
+provider (which serves the signing keys) and to DNS, with `tracing.endpoint` also to the store of the traces, and to nothing
+else. A policy filters by port and not by path,
 hence a port for each API and one for the metrics; the chart refuses two that are equal. It needs a network policy engine in the cluster.
 
 The chart is checked with `helm lint` and `kubeconform` on the dev and the prod values:

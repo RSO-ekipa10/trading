@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { MIGRATION_LOCK_WAIT_MS } from "../src/adapters/postgres/migrate.js";
 import { MIGRATION_ATTEMPTS, MIGRATION_PAUSE_MS } from "../src/migration-retry.js";
@@ -153,7 +155,7 @@ describe("the NetworkPolicy", () => {
   const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
     required: string[];
     definitions: { apps: { items: { pattern: string } } };
-    properties: { networkPolicy: { required: string[]; additionalProperties: boolean; properties: Record<"internal" | "grpc", { properties: { allowedApps: { $ref: string } } }> } };
+    properties: { networkPolicy: { required: string[]; additionalProperties: boolean; properties: Record<"internal" | "grpc", { properties: { allowedApps: { $ref: string } } }> & { egress: { required: string[] } } } };
   };
 
   it("is rendered only when networkPolicy.enabled is set, and that is off by default", () => {
@@ -180,11 +182,71 @@ describe("the NetworkPolicy", () => {
     expect(chartFile("helm/values.yaml")).toMatch(/^ {2}grpc:\r?\n {4}allowedApps:\r?\n {6}- payments\r?\n(?! {6}-)/m);
   });
 
-  it("opens egress to PostgreSQL, NATS, the identity provider and DNS only, and leaves the smoke test Pod out", () => {
+  it("opens egress to PostgreSQL, NATS, the identity provider and DNS, beside the traces, and leaves the smoke test Pod out", () => {
     expect(policy).toContain('range $target := list "postgres" "nats" "keycloak"');
     expect(policy).toContain("{ port: 53, protocol: UDP }");
     expect(policy).toContain("{ key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }");
     expect(policy).toContain("policyTypes: [Ingress, Egress]");
+  });
+
+  it("opens egress to the store of the traces with tracing.endpoint alone, and to nothing more without it", () => {
+    const egress = policy.split("  egress:\n")[1] ?? "";
+    const [, guarded = ""] = /^ {4}\{\{- if \.Values\.tracing\.endpoint \}\}\n([\s\S]*?)^ {4}\{\{- end \}\}$/m.exec(egress) ?? [];
+    expect(guarded.replace(/^ *#.*\n/gm, "")).toBe(
+      [
+        '    {{- include "trading.checkTracingPort" . }}',
+        "    - ports:",
+        "        - { port: {{ .Values.networkPolicy.egress.tempo.port }}, protocol: TCP }",
+        "      to:",
+        "        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ quote .Values.networkPolicy.egress.tempo.namespace }} } }",
+        "",
+      ].join("\n"),
+    );
+    const without = egress.replace(guarded, "");
+    expect(without).not.toContain("tempo");
+    // One rule for the three targets in the loop, one for DNS.
+    expect(without.match(/- ports:/g)).toHaveLength(2);
+    expect(chartFile("helm/values.yaml")).toMatch(/^ {4}tempo:\r?\n {6}namespace: monitoring\r?\n {6}port: 4318$/m);
+    expect(schema.properties.networkPolicy.properties.egress.required).toContain("tempo");
+  });
+
+  // The rendered chart, where helm is installed.
+  describe.skipIf(spawnSync("helm", ["version"]).status !== 0)("rendered with the prod values", () => {
+    const render = (endpoint: string, port: number) => {
+      const chart = fileURLToPath(new URL("../helm", import.meta.url));
+      const settings = `tracing.endpoint=${endpoint},networkPolicy.egress.tempo.port=${port}`;
+      return spawnSync("helm", ["template", "trading", chart, "-f", `${chart}/values-prod.yaml`, "--set", settings], { encoding: "utf8" });
+    };
+    /** The rules that let the Pods out to the namespace monitoring, each with its port. */
+    const portsOf = (rendered: string): number[] => {
+      const out = rendered.split(/^---$/m).find((text) => /^kind: NetworkPolicy$/m.test(text))?.split("  egress:\n")[1] ?? "";
+      const rules = out.split("- ports:").slice(1);
+      expect(rules.length).toBeGreaterThan(0);
+      return rules.filter((rule) => rule.includes('kubernetes.io/metadata.name: "monitoring"')).map((rule) => Number(/port: (\d+), protocol: TCP/.exec(rule)?.[1]));
+    };
+
+    it("has neither the address nor the rule without an endpoint", () => {
+      const { status, stdout, stderr } = render("", 4318);
+      expect(status, stderr).toBe(0);
+      expect(stdout).not.toContain("OTEL_EXPORTER_OTLP_ENDPOINT");
+      expect(portsOf(stdout)).toEqual([]);
+    });
+
+    it.each([
+      ["http://tempo.monitoring:4318", 4318],
+      ["https://tempo.example:14318/otlp", 14318],
+      ["http://tempo.example", 80],
+      ["https://tempo.example/otlp", 443],
+    ])("sends to %s through a rule for port %s, and refuses a rule for another port", (endpoint, port) => {
+      const { status, stdout, stderr } = render(endpoint, port);
+      expect(status, stderr).toBe(0);
+      expect(stdout).toContain(`OTEL_EXPORTER_OTLP_ENDPOINT: "${endpoint}"`);
+      expect(portsOf(stdout)).toEqual([port]);
+
+      const refused = render(endpoint, port + 1);
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain(`networkPolicy.egress.tempo.port must be the port of tracing.endpoint, ${port}`);
+    });
   });
 
   it("is part of the values schema, which asks for every part of it and refuses unknown ones", () => {
@@ -199,6 +261,22 @@ describe("the NetworkPolicy", () => {
     const pattern = new RegExp(schema.definitions.apps.items.pattern);
     for (const value of ["markets", "market-maker", "a", "app.v1_x"]) expect(pattern.test(value), value).toBe(true);
     for (const value of ["", "-markets", "markets-", "a b", "a/b"]) expect(pattern.test(value), value).toBe(false);
+  });
+});
+
+describe("the endpoint of the traces", () => {
+  const schema = JSON.parse(chartFile("helm/values.schema.json")) as Record<string, any>;
+
+  it("is empty by default, and becomes OTEL_EXPORTER_OTLP_ENDPOINT only when it is not", () => {
+    expect(chartFile("helm/values.yaml")).toMatch(/^tracing:\r?\n {2}endpoint: ""$/m);
+    expect(chartFile("helm/templates/configmap.yaml")).toMatch(/^ {2}\{\{- with \.Values\.tracing\.endpoint \}\}\r?\n {2}OTEL_EXPORTER_OTLP_ENDPOINT: \{\{ \. \| quote \}\}\r?\n {2}\{\{- end \}\}$/m);
+  });
+
+  it("is an http or https URL without credentials, which the ConfigMap would show, and never set through env", () => {
+    const endpoint = new RegExp(schema.properties.tracing.properties.endpoint.pattern);
+    for (const url of ["", "http://tempo.monitoring:4318", "https://traces.example/otlp"]) expect(endpoint.test(url), url).toBe(true);
+    for (const url of ["tempo:4318", "grpc://tempo:4317", "https://user:password@traces.example", "http://tempo:4318 ", "http://tempo:4318?a=b", "http://tempo:4318#a"]) expect(endpoint.test(url), url).toBe(false);
+    expect(schema.properties.env.propertyNames.not.enum).toEqual(expect.arrayContaining(["OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]));
   });
 });
 

@@ -30,6 +30,15 @@ grpc: {{ .Values.service.grpcPort }}
 {{- end -}}
 {{- end -}}
 
+{{/* The spans go to the port in tracing.endpoint, and the NetworkPolicy opens one. With another they would be lost without a word. */}}
+{{- define "trading.checkTracingPort" -}}
+{{- $url := urlParse .Values.tracing.endpoint -}}
+{{- $port := trimPrefix ":" (regexFind ":[0-9]+$" $url.host) | default (ternary "443" "80" (eq $url.scheme "https")) -}}
+{{- if ne $port (toString .Values.networkPolicy.egress.tempo.port) -}}
+{{- fail (printf "networkPolicy.egress.tempo.port must be the port of tracing.endpoint, %s" $port) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* One HTTP probe on the public port; the argument is an entry of .Values.probes. */}}
 {{- define "trading.httpProbe" -}}
 httpGet:
