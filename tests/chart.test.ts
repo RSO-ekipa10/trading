@@ -126,6 +126,12 @@ describe("two replicas", () => {
     );
   });
 
+  it("go to different machines when there are two, and still start on one", () => {
+    expect(chartFile("helm/templates/deployment.yaml").replace(/\r\n/g, "\n")).toMatch(
+      /^ {6}topologySpreadConstraints:\n {8}- maxSkew: 1\n {10}topologyKey: kubernetes\.io\/hostname\n {10}whenUnsatisfiable: ScheduleAnyway\n {10}labelSelector:\n {12}matchLabels:\n {14}\{\{- include "trading\.selectorLabels" \. \| nindent 14 \}\}\n/m,
+    );
+  });
+
   it("keep one Pod through a drain; a single replica has no budget, which would block every drain", () => {
     const pdb = chartFile("helm/templates/pdb.yaml").replace(/\r\n/g, "\n");
     const [beforeGuard, guarded] = pdb.split("{{- if gt (int .Values.replicaCount) 1 }}\n");
