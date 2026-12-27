@@ -17,6 +17,7 @@ import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { streamMaxAgeMs } from "./adapters/retention.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { serveInTrace } from "./adapters/tracing/grpc-server.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
@@ -208,7 +209,7 @@ async function main(): Promise<void> {
   // One object for POST /v1/internal/debits and for the gRPC call.
   const debitWithdrawal = new DebitWithdrawal(deps);
   const serviceAuth = internalAuthOptions(config, getKey);
-  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isUnavailable: databaseUnavailable, isDraining: () => draining });
+  const grpcServer = new DebitsGrpcServer({ logger, debitWithdrawal, auth: serviceAuth, isUnavailable: databaseUnavailable, isDraining: () => draining, tracing: serveInTrace });
   const internalApp = buildInternalApp({
     logger,
     metrics,

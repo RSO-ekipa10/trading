@@ -489,14 +489,19 @@ services of the platform.
 |---|---|---|
 | `POST /v1/trading/orders` | each request of the two APIs, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, an id that is too long) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of a user's checked token) |
 | `GET identity` | each attempt of an HTTP call: the signing keys of the identity provider | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+| `chance.trading.v1.Debits/DebitCredits` | each debit over gRPC | `rpc.system`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code` |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to the next service, so trading leaves no hole between two others.
+- **A debit** goes on with the trace of payments over both transports, from the header or from the call's metadata; the
+  proto and the messages know nothing of it.
 - **From the log to the trace.** Every log line written inside a trace has `trace_id` and `span_id`; the logger adds them,
   not the code that logs.
-- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up. An order or a
-  sale refused by `ORDERS_ENABLED=false` has its `503` in the span but no failure: somebody meant it.
+- **What counts as failed.** An answer of `5xx`, a call that got none or `4xx` and up, a caller that hung up.
+  Over gRPC it is the statuses that are the server's failure, such as `UNAVAILABLE`; not a refusal like
+  `FAILED_PRECONDITION`, and not `CANCELLED`, a caller that hung up. An order or a sale refused by
+  `ORDERS_ENABLED=false` has its `503` in the span but no failure: somebody meant it.
 - **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag). A `traceparent` that
   cannot be read, or comes twice, starts a new trace.
 - **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
@@ -505,7 +510,7 @@ services of the platform.
 - **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message. No span has
   a URL, a header, a user, an amount or an idempotency key. The ready-made instrumentations record some of these by
   themselves, which is why the few hooks here are the service's own.
-- **No span** for the probes and for `/metrics`, and none from the three commands.
+- **No span** for the probes, the gRPC health check among them, and for `/metrics`, and none from the three commands.
 
 ## Shutdown
 
