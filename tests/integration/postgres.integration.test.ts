@@ -336,7 +336,7 @@ describe("tenant migrations", () => {
     const rows = await pool.query("SELECT 1 FROM shared.tenant_registry WHERE tenant_id = $1", [tenant]);
     expect(rows.rowCount).toBe(1);
     const applied = await pool.query("SELECT version FROM " + tenantSchemaIdentifier(tenant) + ".schema_migrations ORDER BY version");
-    expect(applied.rows).toEqual([{ version: "001_init.sql" }, { version: "002_invalid_outcome.sql" }, { version: "003_sales.sql" }]);
+    expect(applied.rows).toEqual([{ version: "001_init.sql" }, { version: "002_invalid_outcome.sql" }, { version: "003_sales.sql" }, { version: "004_trades_index.sql" }]);
   });
 
   it("leave no schema and no registration behind when the provisioning transaction fails", async () => {
@@ -718,6 +718,25 @@ describe("the ledger repository", () => {
       { streamId: userStreamId("b"), paidMicro: 5_000_000, returnedMicro: 1_750_000 },
     ]);
     expect(await tenant.repositories.ledger.marketPayments(marketId(3))).toEqual([]);
+  });
+
+  it("finds the n-th newest trade of a user and of the organization, and nothing older than asked for", async () => {
+    await runMigrations(pool, logger);
+    const { repositories } = await tenantStore(tenantId(26));
+    const at = (minutes: number): Date => new Date(now.getTime() + minutes * 60_000);
+    const trade = (tradeId: string, type: "SharesBought" | "SharesSold"): LedgerEvent =>
+      ({ type, data: { tradeId, marketId: marketId(1), side: "YES", sharesMicro: 2, costMicro: 1, proceedsMicro: 1, tradeSequence: 1, fills: [] } }) as LedgerEvent;
+    const write = (user: string, version: number, event: LedgerEvent, recordedAt: Date) => repositories.ledger.append({ streamId: userStreamId(user), expectedVersion: version, events: [event], meta, recordedAt });
+    await write("a", 0, trade("n-1", "SharesBought"), at(0));
+    await write("a", 1, trade("n-2", "SharesSold"), at(10));
+    await write("b", 0, trade("n-3", "SharesBought"), at(20));
+    await write("a", 2, granted("n-grant"), at(30));
+
+    const newest = (nth: number, user: string | null, since = at(-1)) => repositories.ledger.nthNewestTrade(nth, { streamId: user === null ? null : userStreamId(user), since });
+    expect([await newest(1, "a"), await newest(2, "a"), await newest(3, "a")]).toEqual([at(10), at(0), null]);
+    expect([await newest(1, null), await newest(3, null), await newest(4, null)]).toEqual([at(20), at(0), null]);
+    // A trade exactly that old no longer counts.
+    expect([await newest(2, "a", at(0)), await newest(3, null, at(0)), await newest(2, null, at(0))]).toEqual([null, null, at(10)]);
   });
 
   it("lets exactly one of two racing first appends to a stream win", async () => {

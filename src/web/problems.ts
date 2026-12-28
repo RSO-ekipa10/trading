@@ -1,6 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { OrdersPaused, Unavailable, UseCaseError } from "../usecases/errors.js";
+import { OrdersPaused, TooManyTrades, Unavailable, UseCaseError } from "../usecases/errors.js";
 import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
 // Problem details per RFC 9457. This module is the only place where an error turns into an HTTP answer.
@@ -67,6 +67,7 @@ const STATUS_FOR_KIND: Record<UseCaseErrorKind, number> = {
   not_found: 404,
   conflict: 409,
   unprocessable: 422,
+  too_many: 429,
   unavailable: 503,
 };
 
@@ -167,8 +168,8 @@ function answerFor(error: FastifyError | HttpError | UseCaseError, request: Fast
   if (error instanceof UseCaseError) {
     if (error instanceof OrdersPaused) paused.add(request);
     const spec = { status: STATUS_FOR_KIND[error.kind], code: error.code, detail: error.message, fields: error.fields, details: error.details };
-    // A 503 always says when to come back.
-    const headers: Record<string, string> = error instanceof Unavailable ? { "retry-after": String(error.retryAfterSeconds) } : {};
+    // A 429 and a 503 always say when to come back.
+    const headers: Record<string, string> = error instanceof Unavailable || error instanceof TooManyTrades ? { "retry-after": String(error.retryAfterSeconds) } : {};
     return answerWith(request, spec, headers);
   }
 

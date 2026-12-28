@@ -610,6 +610,74 @@ describe("sales racing sales, orders and a replacement", () => {
   });
 });
 
+describe("the limits of trades per day, over two Pods", () => {
+  /** What a second Pod has: a pool and a store of its own on the same database. */
+  async function withTwoPods(run: (place: Array<PlaceOrder["execute"]>, limits: TestRules) => Promise<void>): Promise<void> {
+    const otherPool = createPool(container.getConnectionUri(), 40, logger);
+    Object.assign(otherPool.options, { statement_timeout: 60_000, query_timeout: 61_000 });
+    const limits = new TestRules();
+    try {
+      const pods = [store, new PostgresStore(otherPool, logger)].map((own) => new PlaceOrder({ store: own, clock: systemClock, ids: randomIds, logger, rules: limits }));
+      await run(pods.map((pod) => pod.execute.bind(pod)), limits);
+    } finally {
+      await otherPool.end();
+    }
+  }
+
+  const tradesIn = async (tenant: string): Promise<number> => {
+    const rows = await (await storeOf(tenant)).repositories.ledger.readAll(0, 10_000);
+    return rows.filter((row) => row.type === "SharesBought").length;
+  };
+
+  it("never lets a trader or an organization pass its limit, with every order in a market of its own", async () => {
+    const tenant = await registerTenant(13);
+    const markets = numbers(530, 541).map(marketNo);
+    for (const market of markets) await launchMarket(tenant, market, "creator-1", 100, bookOf(400_000, 600_000, 100_000_000));
+    const users = markets.map((_, index) => `busy-${String(index)}`);
+    for (const user of ["eager", ...users]) await giveCredits(tenant, user, 100);
+    const deadlocksAtStart = await deadlockCount();
+
+    await withTwoPods(async (place, limits) => {
+      limits.rules = { ...limits.rules, userTradesPerDayMax: 4 };
+      const byOne = await Promise.allSettled(markets.map((market, index) => place[index % 2]!(buyOf(tenant, market, "eager", "YES", 1, `eager-key-${String(index)}`))));
+      expect(successesOf(byOne)).toHaveLength(4);
+      expect(new Set(failureCodes(byOne))).toEqual(new Set(["too_many_trades"]));
+
+      limits.rules = { ...limits.rules, tenantTradesPerDayMax: 9 };
+      const byAll = await Promise.allSettled(markets.map((market, index) => place[index % 2]!(buyOf(tenant, market, users[index]!, "YES", 1))));
+      expect(successesOf(byAll)).toHaveLength(5);
+      expect(new Set(failureCodes(byAll))).toEqual(new Set(["too_many_trades"]));
+      expect(await tradesIn(tenant)).toBe(9);
+
+      // What was traded before answers a repeat of its key, whatever the limit says by now.
+      const [done] = successesOf(byAll);
+      const which = byAll.findIndex((outcome) => outcome.status === "fulfilled");
+      expect(await place[1 - (which % 2)]!(buyOf(tenant, markets[which]!, users[which]!, "YES", 1))).toEqual({ result: done?.result, replayed: true });
+    });
+    await expectReplayAgrees(tenant);
+    expect(await deadlockCount()).toBe(deadlocksAtStart);
+  });
+
+  it("holds an organization to its limit when the trades begin far below it, where they do not take turns", async () => {
+    const tenant = await registerTenant(14);
+    const markets = numbers(550, 555).map(marketNo);
+    for (const market of markets) await launchMarket(tenant, market, "creator-1", 200, bookOf(400_000, 600_000, 200_000_000));
+    const users = numbers(1, 24).map((n) => `crowd-${String(n)}`);
+    for (const user of users) await giveCredits(tenant, user, 100);
+
+    await withTwoPods(async (place, limits) => {
+      limits.rules = { ...limits.rules, tenantTradesPerDayMax: 108 };
+      const outcomes = [];
+      for (const round of numbers(1, 5)) {
+        outcomes.push(...(await Promise.allSettled(users.map((user, index) => place[index % 2]!(buyOf(tenant, markets[index % markets.length]!, user, "YES", 1, `round-${String(round)}-${user}`))))));
+      }
+      expect(successesOf(outcomes)).toHaveLength(108);
+      expect(failureCodes(outcomes)).toEqual(Array.from({ length: 12 }, () => "too_many_trades"));
+    });
+    expect(await tradesIn(tenant)).toBe(108);
+  });
+});
+
 describe("a resolution racing sales", () => {
   it.each(["YES", "INVALID"] as const)("%s: a sale is paid for before the settlement or refused after it, and settles only what is left", async (outcome) => {
     const tenant = await registerTenant(outcome === "YES" ? 11 : 12);

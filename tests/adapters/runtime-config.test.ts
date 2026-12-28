@@ -9,13 +9,13 @@ import { RecordingLogger } from "../support/fakes.js";
 
 describe("RuntimeSettingsHolder", () => {
   it("serves the rules it was given until it is given others, and keeps its own copy", () => {
-    const initial: RuntimeSettings = { logLevel: "info", tradingRules: { orderAmountMax: 10, maxOffersPerSide: 4, ordersEnabled: true } };
+    const initial: RuntimeSettings = { logLevel: "info", tradingRules: { orderAmountMax: 10, maxOffersPerSide: 4, ordersEnabled: true, userTradesPerDayMax: 3, tenantTradesPerDayMax: 9 } };
     const holder = new RuntimeSettingsHolder(initial);
     initial.tradingRules.orderAmountMax = 99;
     expect(holder.current().orderAmountMax).toBe(10);
 
-    holder.replace({ logLevel: "warn", tradingRules: { orderAmountMax: 5, maxOffersPerSide: 2, ordersEnabled: false } });
-    expect(holder.current()).toEqual({ orderAmountMax: 5, maxOffersPerSide: 2, ordersEnabled: false });
+    holder.replace({ logLevel: "warn", tradingRules: { orderAmountMax: 5, maxOffersPerSide: 2, ordersEnabled: false, userTradesPerDayMax: 2, tenantTradesPerDayMax: 8 } });
+    expect(holder.current()).toEqual({ orderAmountMax: 5, maxOffersPerSide: 2, ordersEnabled: false, userTradesPerDayMax: 2, tenantTradesPerDayMax: 8 });
     expect(holder.settings().logLevel).toBe("warn");
   });
 });
@@ -52,7 +52,7 @@ describe("RuntimeConfigWatcher", () => {
 
     await writeFile(file, "MAX_OFFERS_PER_SIDE=3\n");
     expect(await watcher.checkNow()).toBe(true);
-    expect(applied.at(-1)?.tradingRules).toEqual({ orderAmountMax: 100_000, maxOffersPerSide: 3, ordersEnabled: true });
+    expect(applied.at(-1)?.tradingRules).toEqual({ ...DEFAULT_RUNTIME_SETTINGS.tradingRules, maxOffersPerSide: 3 });
   });
 
   it("warns again when the file goes missing a second time", async () => {

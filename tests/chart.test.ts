@@ -43,7 +43,7 @@ describe("runtime settings in the chart", () => {
   const schema = JSON.parse(chartFile("helm/values.schema.json")) as {
     properties: {
       env: { properties: Record<"RUNTIME_CONFIG_POLL_MS" | "DATABASE_POOL_MAX" | "OUTBOX_POLL_MS" | "STREAM_MAX_AGE_DAYS" | "NATS_URL", { pattern: string }> };
-      runtime: { properties: Record<"ORDER_AMOUNT_MAX" | "MAX_OFFERS_PER_SIDE", { pattern: string }> };
+      runtime: { properties: Record<"ORDER_AMOUNT_MAX" | "MAX_OFFERS_PER_SIDE" | "USER_TRADES_PER_DAY_MAX" | "TENANT_TRADES_PER_DAY_MAX", { pattern: string }> };
     };
   };
   const accepts = (pattern: string, value: string): boolean => new RegExp(pattern).test(value);
@@ -57,6 +57,8 @@ describe("runtime settings in the chart", () => {
     ["NATS_URL", schema.properties.env.properties.NATS_URL.pattern, ["nats://nats:4222", "tls://nats.example.org:4222"], ["http://nats:4222", "nats://", "nats://a b", "nats"]],
     ["ORDER_AMOUNT_MAX", schema.properties.runtime.properties.ORDER_AMOUNT_MAX.pattern, ["1", "99999", "100000", "1000000"], ["0", "1000001", "010", "-1"]],
     ["MAX_OFFERS_PER_SIDE", schema.properties.runtime.properties.MAX_OFFERS_PER_SIDE.pattern, ["1", "9", "10", "49", "50"], ["0", "51", "100", "05"]],
+    ["USER_TRADES_PER_DAY_MAX", schema.properties.runtime.properties.USER_TRADES_PER_DAY_MAX.pattern, ["1", "300", "999999", "1000000"], ["0", "1000001", "0300", "-1"]],
+    ["TENANT_TRADES_PER_DAY_MAX", schema.properties.runtime.properties.TENANT_TRADES_PER_DAY_MAX.pattern, ["1", "1000", "999999", "1000000"], ["0", "1000001", "01000", "-1"]],
   ])("bounds %s like the service does", (_name, pattern, inside, outside) => {
     for (const value of inside) expect(accepts(pattern, value), value).toBe(true);
     for (const value of outside) expect(accepts(pattern, value), value).toBe(false);

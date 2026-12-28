@@ -45,6 +45,8 @@ the same in every Node service of the platform.
 | `ORDER_AMOUNT_MAX` | `100000` | Runtime key. The largest amount of one order, in credits (1 to 1 000 000) |
 | `MAX_OFFERS_PER_SIDE` | `10` | Runtime key. The most offers the market maker may rest on one side of a market (1 to 50) |
 | `ORDERS_ENABLED` | `true` | Runtime key. `false` pauses new orders and sales; quotes and the internal API keep working |
+| `USER_TRADES_PER_DAY_MAX` | `300` | Runtime key. The most trades, buys and sales together, one trader makes in 24 hours (1 to 1 000 000) |
+| `TENANT_TRADES_PER_DAY_MAX` | `1000` | Runtime key. The most trades of a whole organization in 24 hours (1 to 1 000 000) |
 | `RUNTIME_CONFIG_FILE` | none | Path of the watched runtime file (the chart sets `/etc/trading/runtime/runtime.env`); without it no file is watched |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | How often that file is read again (1000 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | Drain time after SIGTERM (0 to 15000), see "Shutdown" |
@@ -52,8 +54,8 @@ the same in every Node service of the platform.
 
 ### Runtime configuration
 
-Four keys (`LOG_LEVEL`, `ORDER_AMOUNT_MAX`, `MAX_OFFERS_PER_SIDE`, `ORDERS_ENABLED`) change without a restart. The order
-is: defaults, then the watched file, then environment variables. A key set in the environment always wins, and the
+Six keys (`LOG_LEVEL`, `ORDER_AMOUNT_MAX`, `MAX_OFFERS_PER_SIDE`, `ORDERS_ENABLED`, `USER_TRADES_PER_DAY_MAX`,
+`TENANT_TRADES_PER_DAY_MAX`) change without a restart. The order is: defaults, then the watched file, then environment variables. A key set in the environment always wins, and the
 file's value for it is ignored and logged. A key that comes from a file in `SECRETS_DIR` is only the value at start: the
 watched file wins over it.
 
@@ -66,10 +68,10 @@ watched file wins over it.
   start. A misspelled key name is only logged.
 - A missing or unreadable file never stops the service: it keeps its settings and logs the problem once.
 
-In the chart the four keys are the `runtime` block of the values. They are rendered into a second ConfigMap,
+In the chart the six keys are the `runtime` block of the values. They are rendered into a second ConfigMap,
 `<release>-runtime`, which the Pods mount as the directory `/etc/trading/runtime` (never as a `subPath`, which would not
 update). The Deployment's checksum annotation leaves it out on purpose: a change reaches the running Pods within about a
-minute and does not restart them. The four keys live only there, so a value never has two sources.
+minute and does not restart them. The six keys live only there, so a value never has two sources.
 `ORDERS_ENABLED=false` pauses trading in an incident without a deploy.
 
 **Changing a runtime key in the cluster.** Argo CD runs the chart, so a key changes in Git: a pull request in the
@@ -138,6 +140,8 @@ from the request.
   so the key can be used again once the cause is gone.
 - `403 tenant_suspended` on an order or a sale: the organization is suspended (see "Suspended organizations").
 - `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
+- `429 too_many_trades` with `Retry-After` on an order or a sale: the trader or the whole organization has made the
+  trades that 24 hours allow (`USER_TRADES_PER_DAY_MAX`, `TENANT_TRADES_PER_DAY_MAX`; see "How the ledger works").
 - `503` with `Retry-After`: the request may simply be repeated. The token's signing key is not at hand and cannot be fetched
   (`identity_provider_unavailable`; keys once fetched stay in use for an hour while the identity provider is away), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
   changing under the request (`concurrent_update`), trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`) or
@@ -145,8 +149,8 @@ from the request.
   executed, because the answer to its commit can be what got lost: the repeat with the same `Idempotency-Key` gets the
   result and never trades twice.
 - An amount above `ORDER_AMOUNT_MAX` is `400`; the setting does not limit sales. A retry of an order or a sale that
-  already went through answers `200` with the stored result, even after the maximum was lowered, trading was paused or
-  the organization was suspended.
+  already went through answers `200` with the stored result, even after the maximum was lowered, trading was paused, a
+  limit of trades was reached or the organization was suspended.
 
 ## Suspended organizations
 
@@ -266,6 +270,13 @@ and positions are a projection of those events that can be rebuilt from them.
 - **Selling.** A sale is one `SharesSold` on the trader's stream and a `BotSharesSold` of the other side on the bot's,
   in one transaction with the same locks as a buy. One event covers the purchase and the redemption, so a trader without
   credits can sell: a purchase recorded on its own would take the balance below zero.
+- **Limits per day.** Every trade is an event in the stream `TRADING`, which all organizations share, so a flood of tiny
+  trades of one of them would hold up the events of all. A trader and an organization therefore have a limit of trades in
+  any 24 hours, checked for a new key. The trader's are counted under the lock of the trader's account, which every trade of
+  that user takes anyway. The organization's are counted without a lock, so trades in different markets do not wait for each
+  other; only when at most 100 are left does a trade take an advisory lock of its organization until it commits, so that
+  the last ones take turns, in one Pod or in two. A trade that counted before that and commits late is not seen, so an
+  organization can pass its limit by the few trades that were running at that moment. A user's limit is exact.
 - **Replay.** Folding the events of a stream gives its balance and positions; the stored projections must equal that.
   `ReplayLedger` compares them, or rebuilds them from the ledger, and the use-case tests check the comparison after
   every scenario. `npm run replay` does it for the database (see "Commands").

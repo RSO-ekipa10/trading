@@ -23,6 +23,7 @@ const STATUS_FOR_KIND: Record<UseCaseErrorKind, status> = {
   conflict: status.FAILED_PRECONDITION,
   // The one such error of a debit is a withdrawal id that is taken by another request.
   unprocessable: status.ALREADY_EXISTS,
+  too_many: status.RESOURCE_EXHAUSTED,
   unavailable: status.UNAVAILABLE,
 };
 

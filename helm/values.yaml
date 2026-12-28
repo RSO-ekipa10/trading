@@ -83,6 +83,11 @@ runtime:
   MAX_OFFERS_PER_SIDE: "10"
   # "false" pauses new orders and sales; quotes and the internal API keep working.
   ORDERS_ENABLED: "true"
+  # Most trades, buys and sales together, in 24 hours: of one trader and of a whole organization (1 to 1000000). Every
+  # trade is an event of about 1 kB in the stream TRADING, which all organizations share and which keeps 384 MiB for
+  # STREAM_MAX_AGE_DAYS, so about 14000 trades a day of all organizations together fill it. A load test raises both.
+  USER_TRADES_PER_DAY_MAX: "300"
+  TENANT_TRADES_PER_DAY_MAX: "1000"
 
 # Probes hit the public port. timeoutSeconds stays below periodSeconds (1 is the kubelet default); readiness waits
 # 4 seconds because it asks the service's own storage, which is slow under load.

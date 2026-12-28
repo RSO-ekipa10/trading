@@ -3,5 +3,5 @@ name: trading
 description: Credits, positions and trades of Chance, per tenant.
 type: application
 # Chart version: bump on every change to the chart. The pipeline sets the image tag (sha-<commit>).
-version: 0.4.1
+version: 0.5.0
 appVersion: "0.1.0"

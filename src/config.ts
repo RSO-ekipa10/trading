@@ -13,7 +13,10 @@ import type { TradingRules } from "./usecases/ports.js";
 export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
 
 /** The keys the runtime file may set; any other key in it is reported and ignored. */
-export const RUNTIME_KEYS = ["LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"] as const;
+export const RUNTIME_KEYS = ["LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED", "USER_TRADES_PER_DAY_MAX", "TENANT_TRADES_PER_DAY_MAX"] as const;
+
+/** The highest limit of trades per day that the settings accept; a load test needs far more than a normal day. */
+export const TRADES_PER_DAY_LIMIT = 1_000_000;
 
 /** The settings that may change while the service runs. */
 export interface RuntimeSettings {
@@ -23,7 +26,7 @@ export interface RuntimeSettings {
 
 export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
   logLevel: "info",
-  tradingRules: { orderAmountMax: 100_000, maxOffersPerSide: 10, ordersEnabled: true },
+  tradingRules: { orderAmountMax: 100_000, maxOffersPerSide: 10, ordersEnabled: true, userTradesPerDayMax: 300, tenantTradesPerDayMax: 1000 },
 };
 
 /** Where the identity provider's tokens are fetched from and what they must say. */
@@ -219,6 +222,8 @@ function readRuntime(settings: Settings, startup: RuntimeSettings, inForce: Runt
       orderAmountMax: settings.integer("ORDER_AMOUNT_MAX", from.orderAmountMax, 1, CREDIT_AMOUNT_MAX, now.orderAmountMax),
       maxOffersPerSide: settings.integer("MAX_OFFERS_PER_SIDE", from.maxOffersPerSide, 1, MAX_OFFERS_PER_SIDE_LIMIT, now.maxOffersPerSide),
       ordersEnabled: ordersEnabled(),
+      userTradesPerDayMax: settings.integer("USER_TRADES_PER_DAY_MAX", from.userTradesPerDayMax, 1, TRADES_PER_DAY_LIMIT, now.userTradesPerDayMax),
+      tenantTradesPerDayMax: settings.integer("TENANT_TRADES_PER_DAY_MAX", from.tenantTradesPerDayMax, 1, TRADES_PER_DAY_LIMIT, now.tenantTradesPerDayMax),
     },
   };
 }
