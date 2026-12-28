@@ -376,8 +376,3 @@ export function evolve(state: AccountState, event: LedgerEvent): AccountState {
 export function evolveAll(state: AccountState, events: readonly LedgerEvent[]): AccountState {
   return events.reduce(evolve, state);
 }
-
-/** The projection of a whole stream from its first event (replay). */
-export function replayStream(streamId: string, events: readonly LedgerEvent[]): AccountState {
-  return evolveAll(initialStateOf(streamId), events);
-}

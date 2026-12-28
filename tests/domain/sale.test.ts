@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DomainError } from "../../src/domain/errors.js";
-import { emptyBotAccount, emptyUserAccount, evolve, holdingOf, replayStream } from "../../src/domain/ledger.js";
+import { emptyBotAccount, emptyUserAccount, evolveAll, evolve, holdingOf, initialStateOf } from "../../src/domain/ledger.js";
 import type { AccountState, LedgerEvent } from "../../src/domain/ledger.js";
 import { decideSale, planSale } from "../../src/domain/order-book.js";
 import type { Offer, SaleInput } from "../../src/domain/order-book.js";
@@ -139,7 +139,7 @@ describe("SharesSold", () => {
       { type: "SharesBought", data: { tradeId: "t-0", marketId: MARKET_1, side: "YES", sharesMicro: 10 * ONE, costMicro: ONE, tradeSequence: 1, fills: [] } },
       ...decideSale(sale()).trader.events,
     ];
-    expect(replayStream(`account:${TRADER}`, events)).toEqual(decideSale(sale()).trader.next);
+    expect(evolveAll(initialStateOf(`account:${TRADER}`), events)).toEqual(decideSale(sale()).trader.next);
   });
 
   it.each([

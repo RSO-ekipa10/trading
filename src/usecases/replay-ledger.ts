@@ -1,8 +1,8 @@
 import { DomainError } from "../domain/errors.js";
-import { nonEmptyPositions, replayStream } from "../domain/ledger.js";
+import { evolve, initialStateOf, nonEmptyPositions } from "../domain/ledger.js";
 import type { AccountState } from "../domain/ledger.js";
 import { NotFound } from "./errors.js";
-import type { AccountRepository, Clock, LedgerRepository, Logger, RecordedLedgerEvent, Store } from "./ports.js";
+import type { AccountRepository, Clock, LedgerRepository, Logger, Store } from "./ports.js";
 import type { ProjectionDifference, ReplayInput, ReplayLedgerUseCase, ReplayReport } from "./use-cases.js";
 
 /** Events fetched per round trip: the ledger is folded as it streams past, never held in one result. */
@@ -10,36 +10,32 @@ const BATCH_SIZE = 1000;
 
 const textOrder = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** The events of every stream, by stream id, and how many events there were. */
-async function readLedger(ledger: LedgerRepository, batchSize: number) {
-  const streams = new Map<string, RecordedLedgerEvent[]>();
+/**
+ * The state of each stream after its events, the streams that cannot be folded and why, and how many events there were.
+ * Only the states stay in memory: the ledger may be far larger than what a Pod has. A stream ends as unfoldable at its
+ * first event that breaks an invariant.
+ */
+async function foldLedger(ledger: LedgerRepository, batchSize: number) {
+  const states = new Map<string, AccountState>();
+  const unfoldable = new Map<string, string>();
   let events = 0;
   for (let position = 0; ; ) {
     const batch = await ledger.readAll(position, batchSize);
-    if (batch.length === 0) return { streams, events };
+    if (batch.length === 0) return { states, unfoldable, events };
     for (const event of batch) {
-      const own = streams.get(event.streamId);
-      if (own) own.push(event);
-      else streams.set(event.streamId, [event]);
+      const { streamId } = event;
+      if (unfoldable.has(streamId)) continue;
+      try {
+        states.set(streamId, evolve(states.get(streamId) ?? initialStateOf(streamId), event));
+      } catch (error) {
+        if (!(error instanceof DomainError) || error.code !== "invariant_violated") throw error;
+        states.delete(streamId);
+        unfoldable.set(streamId, error.message);
+      }
     }
     events += batch.length;
     position = batch[batch.length - 1]?.position ?? position;
   }
-}
-
-/** The state of each stream after its events, plus the streams that cannot be folded and why. */
-function fold(streams: ReadonlyMap<string, readonly RecordedLedgerEvent[]>) {
-  const states = new Map<string, AccountState>();
-  const unfoldable = new Map<string, string>();
-  for (const [streamId, events] of streams) {
-    try {
-      states.set(streamId, replayStream(streamId, events));
-    } catch (error) {
-      if (!(error instanceof DomainError) || error.code !== "invariant_violated") throw error;
-      unfoldable.set(streamId, error.message);
-    }
-  }
-  return { states, unfoldable };
 }
 
 /** How the stored projection of one stream departs from the replayed one (empty when they agree). */
@@ -94,8 +90,7 @@ export class ReplayLedger implements ReplayLedgerUseCase {
 
     const report = await tenant.transaction(async ({ ledger, accounts }): Promise<ReplayReport> => {
       await ledger.lockForReplay();
-      const { streams, events } = await readLedger(ledger, this.batchSize);
-      const { states, unfoldable } = fold(streams);
+      const { states, unfoldable, events } = await foldLedger(ledger, this.batchSize);
       const stored = new Map((await accounts.all()).map((account) => [account.streamId, account]));
 
       const streamIds = [...new Set([...states.keys(), ...unfoldable.keys(), ...stored.keys()])].sort(textOrder);
@@ -108,7 +103,7 @@ export class ReplayLedger implements ReplayLedgerUseCase {
 
       const rebuilt = rebuild && unfoldable.size === 0;
       if (rebuilt) await rewrite(accounts, states, clock.now());
-      return { tenantId, events, streams: streams.size, differences, rebuilt };
+      return { tenantId, events, streams: states.size + unfoldable.size, differences, rebuilt };
     });
 
     logger.info({ tenantId, events: report.events, streams: report.streams, differences: report.differences.length, rebuilt: report.rebuilt }, "Ledger replayed");
