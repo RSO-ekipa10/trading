@@ -135,6 +135,9 @@ function inboxOver(db: Db): InboxRepository {
       );
       return affected(written) === 1;
     },
+    async wasProcessed(consumer, eventId) {
+      return affected(await db.query("SELECT 1 FROM shared.inbox WHERE consumer = $1 AND event_id = $2", [consumer, eventId])) > 0;
+    },
     purge(before) {
       return purgeInBatches(db, "shared.inbox", "processed_at < $1", [before]);
     },

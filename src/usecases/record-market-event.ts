@@ -6,7 +6,7 @@ import type { Applied, MarketState } from "../domain/market-state.js";
 import { decideRefundSettlement, decideSettlement } from "../domain/settlement.js";
 import { guardDomain } from "./errors.js";
 import type { TenantRepositories, UseCaseDeps } from "./ports.js";
-import { MARKET_EVENTS_CONSUMER, eventContext, eventMeta, outboxMessage, withConflictRetry } from "./support.js";
+import { MARKET_EVENTS_CONSUMER, eventContext, eventMeta, outboxMessage, tenantOfEvent, withConflictRetry } from "./support.js";
 import type { MarketEventResult, RecordMarketEventUseCase } from "./use-cases.js";
 
 /** The copy after the event, under markets' version rule: an event with a version no higher than the copy's changes nothing. */
@@ -31,10 +31,10 @@ export class RecordMarketEvent implements RecordMarketEventUseCase {
 
   async execute(notice: MarketEventNotice): Promise<MarketEventResult> {
     const { clock, logger, store } = this.deps;
-    const tenant = await store.ensureTenant(notice.tenantId, clock.now());
+    const tenant = await tenantOfEvent(store, MARKET_EVENTS_CONSUMER, notice, clock.now());
     const { marketId } = notice.facts;
 
-    const result = await withConflictRetry(() => tenant.transaction((repositories) => this.handle(repositories, notice)));
+    const result = tenant === null ? "duplicate" : await withConflictRetry(() => tenant.transaction((repositories) => this.handle(repositories, notice)));
     logger.info({ tenantId: notice.tenantId, marketId, eventId: notice.eventId, kind: notice.kind, result, correlationId: notice.correlationId }, "Market event processed");
     return result;
   }

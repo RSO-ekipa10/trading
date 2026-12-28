@@ -83,6 +83,8 @@ export type InboxEntry = {
 export interface InboxRepository {
   /** True when the event is new to the consumer, false when it was processed before. */
   record(entry: InboxEntry): Promise<boolean>;
+  /** Only asks; `record`, in the transaction of the effect, decides. */
+  wasProcessed(consumer: string, eventId: string): Promise<boolean>;
   purge(before: Date): Promise<number>;
 }
 

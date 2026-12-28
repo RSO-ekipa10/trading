@@ -24,6 +24,8 @@ import { LedgerConflict, TenantNotReady } from "../../src/usecases/errors.js";
 import { GetPortfolio } from "../../src/usecases/get-portfolio.js";
 import type { OutboxMessage, TenantStore } from "../../src/usecases/ports.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
+import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
+import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
 import { RecordingLogger, TestClock, actor } from "../support/fakes.js";
 
 // Needs a Docker daemon (npm run test:integration); "npm test" leaves this folder out. One PostgreSQL 18 container serves
@@ -99,6 +101,14 @@ async function inSchema<T>(tenant: string, work: (client: pg.PoolClient) => Prom
 const violationIn = (tenant: string, sql: string, params: unknown[] = []): Promise<string> => violation(inSchema(tenant, (client) => client.query(sql, params)));
 
 const tenantStore = (tenant: string): Promise<TenantStore> => store.ensureTenant(tenant, now);
+
+/** As an operator removes an organization: in one transaction, the schema and every shared row that names it. */
+const removeTenant = (tenant: string): Promise<unknown> =>
+  withClient(pool, (client) =>
+    client.query(`BEGIN; DROP SCHEMA ${tenantSchemaIdentifier(tenant)} CASCADE;
+      DELETE FROM shared.withdrawal_directory WHERE tenant_id = '${tenant}'; DELETE FROM shared.market_directory WHERE tenant_id = '${tenant}';
+      DELETE FROM shared.tenant_registry WHERE tenant_id = '${tenant}'; COMMIT`),
+  );
 
 const columnsOf = async (schema: string, table: string): Promise<string[]> =>
   (await pool.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position", [schema, table])).rows.map(
@@ -1234,12 +1244,7 @@ describe("the shared repositories", () => {
     expect(await portfolio()).toMatchObject({ balanceMicro: 0 });
     await running.repositories.marketDirectory.register(marketId(570), tenant, now);
 
-    // As an operator removes an organization: in one transaction, the schema and every shared row that names it.
-    await withClient(pool, (client) =>
-      client.query(`BEGIN; DROP SCHEMA ${tenantSchemaIdentifier(tenant)} CASCADE;
-        DELETE FROM shared.withdrawal_directory WHERE tenant_id = '${tenant}'; DELETE FROM shared.market_directory WHERE tenant_id = '${tenant}';
-        DELETE FROM shared.tenant_registry WHERE tenant_id = '${tenant}'; COMMIT`),
-    );
+    await removeTenant(tenant);
 
     await expect(portfolio()).rejects.toBeInstanceOf(TenantNotReady);
 
@@ -1247,5 +1252,27 @@ describe("the shared repositories", () => {
     await tenantStore(tenant);
     expect(await portfolio()).toMatchObject({ balanceMicro: 0 });
     expect(await tablesOf(tenantSchemaName(tenant))).toContain("after_removal_marker");
+  });
+
+  it("leaves a removed tenant gone when events that were handled before are read again, of every stream", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(58);
+    let made = 0;
+    const deps = { store, clock: new TestClock(), logger, ids: { newId: () => marketId(5800 + (made += 1)) } };
+    const about = (eventId: string, eventType: string) => ({ eventId, eventType, tenantId: tenant, correlationId: null });
+    const facts = { marketId: marketId(580), version: 1, question: "Will it rain?", closeTime: new Date(deps.clock.now().getTime() + 86_400_000), startingPriceMicro: 500_000, creatorId: "creator-1", openedAt: deps.clock.now() };
+    const deliver = async () => [
+      await new ProvisionTenant(deps).execute(about("gone-1", TENANT_CREATED_TYPE)),
+      await new RecordMarketEvent(deps).execute({ ...about("gone-2", "market-opened"), kind: "market_opened", facts, fundingAmount: 100 }),
+      await new RecordPaymentEvent(deps).execute({ ...about("gone-3", "deposit"), kind: "deposit_succeeded", depositId: marketId(581), userId: "user-1", amount: 5 }),
+      await new ChangeTenantStatus(deps).execute({ ...about("gone-4", TENANT_SUSPENDED_TYPE), status: "suspended", statusVersion: 1 }),
+    ];
+    expect(await deliver()).toEqual(["provisioned", "applied", "credited", "applied"]);
+    await removeTenant(tenant);
+
+    expect(await deliver()).toEqual(["duplicate", "duplicate", "duplicate", "duplicate"]);
+
+    expect(await store.forTenant(tenant)).toBeNull();
+    expect(await tablesOf(tenantSchemaName(tenant))).toEqual([]);
   });
 });

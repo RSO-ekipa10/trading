@@ -183,6 +183,17 @@ export function botMarketOf(tenantId: string, market: MarketState): BotMarket {
   return { marketId, tenantId, status, version, closeTime, startingPriceMicro, fundingMicro, tradeSequence };
 }
 
+/**
+ * The tenant of a consumed event, set up first when it is unknown; null when the event was handled before. Its tenant was
+ * then removed, and an event that is read again must not bring it back.
+ */
+export async function tenantOfEvent(store: Store, consumer: string, { tenantId, eventId }: { tenantId: string; eventId: string }, now: Date): Promise<TenantStore | null> {
+  const known = await store.forTenant(tenantId);
+  if (known !== null) return known;
+  if (await store.repositories.inbox.wasProcessed(consumer, eventId)) return null;
+  return store.ensureTenant(tenantId, now);
+}
+
 /** The internal API names only the market: the directory says whose it is, and the store of that tenant follows. */
 export async function storeOfMarket(store: Store, marketId: string): Promise<{ tenantId: string; tenant: TenantStore }> {
   const tenantId = await store.repositories.marketDirectory.tenantOf(marketId);

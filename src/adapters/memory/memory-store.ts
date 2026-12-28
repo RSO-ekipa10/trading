@@ -163,6 +163,7 @@ function sharedRepositories(access: Access): SharedRepositories {
           rows.push({ ...entry });
           return true;
         }),
+      wasProcessed: (consumer, eventId) => run(() => data().inbox.some((row) => row.consumer === consumer && row.eventId === eventId)),
       purge: (olderThan) => run(() => removeWhere(data().inbox, (row) => row.processedAt < olderThan)),
     },
     tenants: {
