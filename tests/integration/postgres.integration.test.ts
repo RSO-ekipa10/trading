@@ -136,23 +136,23 @@ const message = (id: string, seq: number, aggregateId = "agg-1"): OutboxMessage 
 describe("shared migrations", () => {
   it("create the shared tables, record each file with its checksum and apply nothing on a second run", async () => {
     const first = await runMigrations(pool, logger);
-    expect(first).toEqual({ shared: ["001_init.sql", "002_tenant_status.sql", "003_outbox_traceparent.sql"], tenants: {} });
+    expect(first).toEqual({ shared: ["001_init.sql", "002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"], tenants: {} });
     expect(await tablesOf("shared")).toEqual(["inbox", "market_directory", "outbox", "parked_events", "schema_migrations", "tenant_registry", "withdrawal_directory"]);
 
     expect(await runMigrations(pool, logger)).toEqual({ shared: [], tenants: {} });
     const recorded = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations");
-    expect(recorded.rows).toHaveLength(3);
+    expect(recorded.rows).toHaveLength(4);
     expect(recorded.rows[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("add the tenant status to a registry that holds tenants already: each is active at version 0", async () => {
     const before = await foldersWith("before-status");
-    for (const file of ["002_tenant_status.sql", "003_outbox_traceparent.sql"]) await rm(join(fileURLToPath(before.shared), file));
+    for (const file of ["002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"]) await rm(join(fileURLToPath(before.shared), file));
     await pool.query("DROP SCHEMA shared CASCADE");
     await runMigrations(pool, logger, before);
     await pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [tenantId(94), tenantSchemaName(tenantId(94)), now]);
 
-    expect((await runMigrations(pool, logger)).shared).toEqual(["002_tenant_status.sql", "003_outbox_traceparent.sql"]);
+    expect((await runMigrations(pool, logger)).shared).toEqual(["002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"]);
 
     const row = await pool.query("SELECT status, status_version FROM shared.tenant_registry WHERE tenant_id = $1", [tenantId(94)]);
     expect(row.rows).toEqual([{ status: "active", status_version: 0 }]);
@@ -161,7 +161,7 @@ describe("shared migrations", () => {
 
   it("add the trace to an outbox that has rows already, and an earlier version can go on writing", async () => {
     const before = await foldersWith("before-traceparent");
-    await rm(join(fileURLToPath(before.shared), "003_outbox_traceparent.sql"));
+    for (const file of ["003_outbox_traceparent.sql", "004_outbox_published_index.sql"]) await rm(join(fileURLToPath(before.shared), file));
     await pool.query("DROP SCHEMA shared CASCADE");
     await runMigrations(pool, logger, before);
     const writeAsBefore = (id: string) =>
@@ -169,7 +169,7 @@ describe("shared migrations", () => {
     const ids = ["00000000-0000-7000-8000-00000000e001", "00000000-0000-7000-8000-00000000e002"];
     await writeAsBefore(ids[0] as string);
 
-    expect((await runMigrations(pool, logger)).shared).toEqual(["003_outbox_traceparent.sql"]);
+    expect((await runMigrations(pool, logger)).shared).toEqual(["003_outbox_traceparent.sql", "004_outbox_published_index.sql"]);
     await writeAsBefore(ids[1] as string);
 
     const rows = await store.repositories.outbox.claimBatch(10);
@@ -1093,6 +1093,18 @@ describe("the shared repositories", () => {
 
     expect(memory.published.map(({ messageId }) => messageId)).toEqual(ids);
     expect((await pool.query("SELECT count(*)::int AS n FROM shared.outbox WHERE published_at IS NULL")).rows[0]).toEqual({ n: 0 });
+  });
+
+  it("outbox: finds the rows to purge through an index, not by reading the table", async () => {
+    await runMigrations(pool, logger);
+    await pool.query(`INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at, published_at)
+      SELECT gen_random_uuid(), 'indexed', 's', 't', '{}', $1, $1 FROM generate_series(1, 5000)`, [now]);
+    await pool.query("ANALYZE shared.outbox");
+
+    const plan = await pool.query<{ "QUERY PLAN": string }>("EXPLAIN SELECT ctid FROM shared.outbox WHERE published_at IS NOT NULL AND published_at < $1 LIMIT 1000", [new Date(now.getTime() - 86_400_000)]);
+
+    expect(plan.rows.map((row) => row["QUERY PLAN"]).join("\n")).toContain("outbox_published_idx");
+    await pool.query("DELETE FROM shared.outbox WHERE aggregate_id = 'indexed'");
   });
 
   it("inbox: records an event once per consumer and purges the old entries", async () => {
