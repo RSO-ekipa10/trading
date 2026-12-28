@@ -7,7 +7,7 @@ import { ListOpenMarkets } from "../../src/usecases/list-open-markets.js";
 import type { Store } from "../../src/usecases/ports.js";
 import { ReplaceBotOrders } from "../../src/usecases/replace-bot-orders.js";
 import { decodeMarketCursor, encodeMarketCursor } from "../../src/usecases/support.js";
-import { serviceCaller } from "../support/fakes.js";
+import { RecordingLogger, serviceCaller } from "../support/fakes.js";
 import type { Core } from "./core.js";
 import { CREATOR, CREDIT, DEFAULT_OFFERS, MARKET_1, MARKET_2, TENANT_A, TENANT_B, createCore, fundInput, grant, marketClosed, marketOpened, marketResolved, openMarket, putOffers, wrapRepositories } from "./core.js";
 
@@ -106,7 +106,35 @@ describe("ListOpenMarkets", () => {
     const core = await threeOpenMarkets();
     const store = { repositories: core.store.repositories, forTenant: (tenantId: string) => (tenantId === TENANT_B ? Promise.resolve(null) : core.store.forTenant(tenantId)) } as unknown as Store;
 
-    expect(marketIds(await new ListOpenMarkets({ store }).execute({ caller }))).toEqual([MARKET_1, MARKET_2]);
+    expect(marketIds(await new ListOpenMarkets({ store, logger: core.logger }).execute({ caller }))).toEqual([MARKET_1, MARKET_2]);
+  });
+
+  describe("with a tenant whose schema cannot be read", () => {
+    const broken = new Error('relation "market_state" does not exist');
+    const listWithout = (core: Core, unreadable: string[], logger: RecordingLogger) => {
+      const forTenant = (tenantId: string) => (unreadable.includes(tenantId) ? Promise.reject(broken) : core.store.forTenant(tenantId));
+      return new ListOpenMarkets({ store: { repositories: core.store.repositories, forTenant } as unknown as Store, logger });
+    };
+
+    it("lists the markets of the others, page after page, and logs an error that names the tenant", async () => {
+      const core = await createCore();
+      await openMarket(core, { marketId: MARKET_1, offers: [] });
+      await openMarket(core, { marketId: MARKET_2, offers: [], tenantId: TENANT_B });
+      await openMarket(core, { marketId: MARKET_3, offers: [], tenantId: TENANT_B });
+      const logger = new RecordingLogger();
+      const useCase = listWithout(core, [TENANT_A], logger);
+
+      const first = await useCase.execute({ caller, limit: 1 });
+      const second = await useCase.execute({ caller, limit: 1, cursor: first.nextCursor ?? undefined });
+
+      expect([marketIds(first), marketIds(second), second.nextCursor]).toEqual([[MARKET_2], [MARKET_3], null]);
+      expect(logger.lines[0]).toMatchObject({ level: "error", fields: { tenantId: TENANT_A, err: broken } });
+    });
+
+    it("fails when no tenant can be read, rather than say that no market is open", async () => {
+      const core = await threeOpenMarkets();
+      await expect(listWithout(core, [TENANT_A, TENANT_B], new RecordingLogger()).execute({ caller })).rejects.toBe(broken);
+    });
   });
 
   it("writes a cursor that reads back to the same position", () => {
