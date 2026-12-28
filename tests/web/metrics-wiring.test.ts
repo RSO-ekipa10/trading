@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
 
 describe("the metrics in src/main.ts", () => {
-  it("name the tenant of the verified token, report the store's pool and reach both applications", () => {
-    expect(main).toContain("createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });");
+  it("name the tenant of the verified token and the running version, report the store's pool and reach both applications", () => {
+    expect(main).toContain("createMetrics({ tenantOf: tenantOfRequest, version: config.version, pool: pool ?? undefined });");
     expect(main).toContain("buildPublicApp({ logger, metrics, ");
     expect(main).toContain("buildInternalApp({ logger, metrics, ");
   });

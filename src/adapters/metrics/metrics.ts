@@ -10,10 +10,14 @@
 //     an id as a label value would grow the number of series without bound.
 //   - Fastify answers a URL it cannot route (400 for a broken encoding, 414 for too long a parameter) without running
 //     any hook. The service's frameworkErrors handler reports those through recordFrameworkError, as "unmatched".
+//   - A client that hangs up before its answer is complete gets no status, so its request has the status_code 499 and
+//     the time until then. Without them the slowest requests, those a caller gave up on, would be missing.
 //   - tenant is the tenant of the token that the service itself verified, or "none". It is never read from a header
 //     or the body, which any caller can write.
 //   - A service with a database also reports its connection pool, read at every scrape: db_pool_connections (gauge,
 //     state "total" or "idle") and db_pool_waiting_clients (gauge).
+//   - service_info (gauge, always 1) says which version runs in its label version, so that a change in any other series
+//     can be set against a release.
 //   - GET /metrics has a listener of its own on METRICS_PORT (9464 by default). The API port never serves it, so the
 //     gateway has nothing to route there. The listener closes with the service.
 //   - The chart names the container port "metrics", writes the Pod annotations prometheus.io/scrape, /port and /path,
@@ -37,6 +41,8 @@ export const METRICS_PATH = "/metrics";
 export const UNMATCHED_ROUTE = "unmatched";
 /** The tenant label of a request without a verified tenant. */
 export const NO_TENANT = "none";
+/** The status label of a request whose connection closed before its answer was complete; nginx's number for it. */
+export const CLIENT_CLOSED_REQUEST = 499;
 
 export interface MetricsOptions {
   /**
@@ -44,6 +50,8 @@ export interface MetricsOptions {
    * names no tenant. It may read only what the service's own token check left on the request.
    */
   tenantOf: (request: FastifyRequest) => string | null | undefined;
+  /** The running version of the service (SERVICE_VERSION). */
+  version: string;
   /** The service's database pool (a pg.Pool has these counts); a service without a database leaves it out. */
   pool?: { readonly totalCount: number; readonly idleCount: number; readonly waitingCount: number };
 }
@@ -51,8 +59,8 @@ export interface MetricsOptions {
 export interface Metrics {
   registry: Registry;
   /**
-   * Adds the hook that records every answered request, and recordFrameworkError for the answers no hook sees. Fastify
-   * takes no hook once the application is ready.
+   * Adds the hooks that record every request, answered or given up by its client, and recordFrameworkError for the
+   * answers no hook sees. Fastify takes no hook once the application is ready.
    */
   attach(app: FastifyInstance): void;
 }
@@ -77,24 +85,31 @@ const REQUEST_LABELS = [...DURATION_LABELS, "tenant"] as const;
 const CLOSE_GRACE_MS = 1000;
 
 /**
- * A registry with the process metrics, the two request metrics and, given a pool, its two gauges; and the hook that
- * records the requests.
+ * A registry with the process metrics, the two request metrics, the version and, given a pool, its two gauges; and the
+ * hooks that record the requests.
  */
 export function createMetrics(options: MetricsOptions): Metrics {
   const registry = new Registry();
   collectDefaultMetrics({ register: registry });
   const requests = new Counter({
     name: "http_requests_total",
-    help: "Answered HTTP requests by method, route template, status code and tenant.",
+    help: "HTTP requests by method, route template, status code (499: the client hung up) and tenant.",
     labelNames: REQUEST_LABELS,
     registers: [registry],
   });
   const durations = new Histogram({
     name: "http_request_duration_seconds",
-    help: "Seconds from the arrival of an HTTP request to the end of its answer.",
+    help: "Seconds from the arrival of an HTTP request to the end of its answer, or until its client hung up.",
     labelNames: DURATION_LABELS,
     registers: [registry],
   });
+
+  new Gauge({
+    name: "service_info",
+    help: "Always 1; the label is the running version of the service.",
+    labelNames: ["version"],
+    registers: [registry],
+  }).set({ version: options.version }, 1);
 
   // Read when Prometheus asks, not on a timer: the counts are the pool's own and always current.
   const { pool } = options;
@@ -132,22 +147,39 @@ export function createMetrics(options: MetricsOptions): Metrics {
   // Only a request that the not-found handler answered has no template; a 404 sent by a matched route keeps its own.
   const routeLabel = (request: FastifyRequest): string => request.routeOptions.url ?? UNMATCHED_ROUTE;
 
-  const record = (request: FastifyRequest, reply: FastifyReply, route: string, tenant: string): void => {
-    const labels = { method: request.method, route, status_code: String(reply.statusCode) };
+  const record = (request: FastifyRequest, reply: FastifyReply, status: number, route: string, tenant: string): void => {
+    const labels = { method: request.method, route, status_code: String(status) };
     requests.inc({ ...labels, tenant });
-    // elapsedTime is in milliseconds, counted from the moment Fastify got the request.
+    // elapsedTime is in milliseconds, counted from the moment Fastify got the request; 0 for a framework error, whose
+    // time Fastify does not take.
     durations.observe(labels, reply.elapsedTime / 1000);
+  };
+
+  // An answer that went out comes to its end twice, as onResponse and as "close".
+  const recorded = new WeakSet<FastifyRequest>();
+  const recordOnce = (request: FastifyRequest, reply: FastifyReply): void => {
+    if (recorded.has(request)) return;
+    recorded.add(request);
+    // Until a handler answers, reply.statusCode is a 200 that nobody was sent.
+    const status = reply.raw.writableEnded ? reply.statusCode : CLIENT_CLOSED_REQUEST;
+    record(request, reply, status, routeLabel(request), tenantLabel(request));
   };
 
   return {
     registry,
     attach: (app) => {
+      app.addHook("onRequest", (request, reply, done) => {
+        // Not onRequestAbort: it never comes once the body has been read, which leaves out nearly every POST.
+        reply.raw.once("close", () => recordOnce(request, reply));
+        done();
+      });
+      // Not "close" alone: a hook that refuses a request before the one above leaves it without the listener.
       app.addHook("onResponse", (request, reply, done) => {
-        record(request, reply, routeLabel(request), tenantLabel(request));
+        recordOnce(request, reply);
         done();
       });
       // No route matched and no token was checked before these answers.
-      app.decorate("recordFrameworkError", (request: FastifyRequest, reply: FastifyReply) => record(request, reply, UNMATCHED_ROUTE, NO_TENANT));
+      app.decorate("recordFrameworkError", (request: FastifyRequest, reply: FastifyReply) => record(request, reply, reply.statusCode, UNMATCHED_ROUTE, NO_TENANT));
     },
   };
 }

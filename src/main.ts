@@ -187,7 +187,7 @@ async function main(): Promise<void> {
   });
 
   // One registry for both applications; the service calls of the internal port have no tenant label.
-  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, version: config.version, pool: pool ?? undefined });
 
   const events = { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps), changeTenantStatus: new ChangeTenantStatus(deps) };
   const consumers = natsConsumers(config.natsUrl, store, events, logger);

@@ -25,7 +25,7 @@ the same in every Node service of the platform.
 | `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT`, `GRPC_PORT` and `METRICS_PORT`. A local identity provider listens on 8081, hence 8091 |
 | `GRPC_PORT` | `8082` | Port of the gRPC debit (1 to 65535), different from `PORT`, `INTERNAL_PORT` and `METRICS_PORT`, see "gRPC debit" |
 | `METRICS_PORT` | `9464` | Port of the listener that serves `GET /metrics` (1 to 65535), different from the three above, see "Metrics" |
-| `SERVICE_VERSION` | `unknown` | The running version, which the traces name. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `SERVICE_VERSION` | `unknown` | The running version, in the metric `service_info` and in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent, see "Traces" |
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
@@ -477,12 +477,16 @@ platform (prom-client 15).
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
 | `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
+| `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `trading_trades_total` | counter | `kind` |
 | `trading_orders_refused_total` | counter | `kind`, `reason`, `market_status` |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` |
 | `db_pool_waiting_clients` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
+- `status_code` `499` is a request whose connection closed before its answer was complete, with the time until then: the
+  user closed the page, or the gateway or a calling service stopped waiting. The work goes on: an order whose client is
+  gone is executed all the same, and a repeat with the same `Idempotency-Key` gets its answer.
 - The HTTP series cover the public and the internal port. **gRPC calls are not in them**: a debit over gRPC shows only
   in the logs.
 - `route` is the route's template (`/v1/trading/orders`), or `unmatched` when no route matched, so an id or a raw URL
