@@ -49,8 +49,11 @@ describe("a tenant that has not been announced", () => {
     expect(h.core.store.snapshot().tenants).toContain(unseen);
   });
 
-  it("is no failure of the service when its schema did not get a lock in time: a funding and a debit may be repeated", async () => {
-    const ensureTenant = vi.spyOn(h.core.store, "ensureTenant").mockRejectedValue(new MigrationLockTimeout("nothing of it was kept"));
+  it.each([
+    ["a schema that did not get a lock in time", new MigrationLockTimeout("nothing of it was kept")],
+    ["a deadlock", Object.assign(new Error("deadlock detected"), { code: "40P01" })],
+  ])("is no failure of the service after %s: a funding and a debit may be repeated", async (_case, failure) => {
+    const ensureTenant = vi.spyOn(h.core.store, "ensureTenant").mockRejectedValue(failure);
     const answers = [
       await callInternal(h, "POST", "/v1/internal/market-funding", { token: await signService("markets"), headers: { "idempotency-key": MARKET_3 }, body: { marketId: MARKET_3, tenantId: UNSEEN_TENANT, creatorId: CREATOR, amount: 100 } }),
       await callInternal(h, "POST", "/v1/internal/debits", { token: await signService("payments"), body: { withdrawalId: "018f3c1e-7a00-7000-8000-0000000000d4", tenantId: UNSEEN_TENANT, userId: "nobody", amount: 5 } }),

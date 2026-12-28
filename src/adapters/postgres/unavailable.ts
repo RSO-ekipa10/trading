@@ -1,7 +1,8 @@
 // 55P03 is a lock that a migration did not get in time, 57014 the statement timeout, 25P03 the one of an idle transaction,
-// 57P0x a server that stops or starts, 53300 one without a free connection; the rest are Node's, from the socket.
+// 57P0x a server that stops or starts, 53300 one without a free connection, 40P01 a deadlock that ended this transaction;
+// the rest are Node's, from the socket.
 const CODES: ReadonlySet<string> = new Set([
-  "55P03", "57014", "25P03", "57P01", "57P02", "57P03", "53300",
+  "55P03", "57014", "25P03", "57P01", "57P02", "57P03", "53300", "40P01",
   "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH",
 ]);
 
