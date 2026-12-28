@@ -21,6 +21,7 @@
 //   PERMISSION_DENIED    forbidden                       403   no: not the client `payments`
 //   UNAVAILABLE          concurrent_update,              503   no: repeat after retry-after seconds
 //                        identity_provider_unavailable,
+//                        tenant_not_ready,
 //                        database_unavailable
 //   INTERNAL             internal_error                  500   no
 //

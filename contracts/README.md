@@ -97,7 +97,8 @@ audience `chance`, and its client id (`azp`) has to be the one the endpoint acce
   are `201` for a new funding, `200` for a repeat, `409 insufficient_credits` (not stored, so it is decided again on
   a later call), `409 market_closed` and `422 idempotency_key_reused`. A repeat that arrives while the first call is
   running waits for it, so `idempotency_in_progress` is never sent. A tenant that trading has not seen yet is
-  provisioned by this call, so the `503 tenant_not_ready` that markets allows for does not occur.
+  provisioned by this call. `503 tenant_not_ready`, which markets allows for, is rare: it comes for a known tenant whose
+  tables are still being brought up to date after an update of trading, and the repeat is served.
 - **payments** follows `contracts/trading-debit.openapi.yaml` in the payments repository. The answer is
   `200 {withdrawalId, status: "debited"}` or `409 insufficient_credits`; both are final and stored under
   `withdrawalId`. Anything that is not final is `503`. There is no refund call: trading consumes `WithdrawalFailed`

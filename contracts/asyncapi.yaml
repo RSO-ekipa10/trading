@@ -467,7 +467,8 @@ components:
           $ref: '#/components/schemas/Micro'
           description: |
             The amount sent back to the creator from the market's bot account. Together with payoutTotalMicro it adds up
-            to everything that went into the market, which is the funding plus what traders paid.
+            to what was still in the market: the funding plus what traders paid for shares, less what they got for the
+            shares they sold.
         settledAt:
           type: string
           format: date-time
