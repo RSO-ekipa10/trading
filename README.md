@@ -368,7 +368,8 @@ if and only if they do. The relay in the service reads the outbox and publishes 
   tries again until older messages have passed the max age.
 - **Retention.** The stream is created, or brought to its size and `STREAM_MAX_AGE_DAYS`, on every connection (a shorter
   age deletes older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
-  and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay.
+  and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay. Each of the
+  three deletions fails on its own, with a warning in the log, and the others still run.
 
 Without `NATS_URL` (a local run) the events are logged and not kept.
 

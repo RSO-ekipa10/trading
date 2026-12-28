@@ -222,7 +222,7 @@ describe("OutboxRelay in the background", () => {
     await relay.stop();
   });
 
-  it("keeps publishing when deleting old rows fails", async () => {
+  it("keeps publishing when deleting old events fails", async () => {
     const { relay, write, store, logger, published } = setup();
     store.repositories.outbox.purgePublished = () => Promise.reject(new Error("purge failed"));
     await write("a");
@@ -233,7 +233,7 @@ describe("OutboxRelay in the background", () => {
     await vi.advanceTimersByTimeAsync(100);
 
     expect(published()).toEqual(["a", "b"]);
-    expect(logger.messages("warn")).toContain("The outbox relay could not delete old published events, inbox entries or order keys");
+    expect(logger.messages("warn")).toContain("The outbox relay could not delete old published events");
     await relay.stop();
   });
 });
@@ -317,6 +317,33 @@ describe("OutboxRelay.purgeIfDue", () => {
     await relay.purgeIfDue();
 
     expect(store.snapshot().inbox).toEqual([]);
+  });
+});
+
+describe("OutboxRelay.purgeIfDue when a step fails", () => {
+  const DOWN = new Error("statement timeout");
+
+  it.each(["published events", "inbox entries", "order keys"])("says that the %s stay, and still deletes the rest", async (failing) => {
+    const { relay, write, store, clock, logger } = setup();
+    await write("sent");
+    await relay.runOnce();
+    await store.repositories.inbox.record({ consumer: "market-events", eventId: "e", eventType: "t", processedAt: clock.now() });
+    const tenant = await store.ensureTenant(TENANT_A, clock.now());
+    await tenant.transaction(async ({ idempotency }) => {
+      await idempotency.claim({ scope: orderScope("trader-1"), key: "order-key-1", requestHash: "hash", now: clock.now() });
+      await idempotency.complete(orderScope("trader-1"), "order-key-1", { ok: true });
+    });
+    clock.advanceMs((MAX_AGE_DAYS + 2) * DAY_MS);
+    if (failing === "published events") store.repositories.outbox.purgePublished = () => Promise.reject(DOWN);
+    if (failing === "inbox entries") store.repositories.inbox.purge = () => Promise.reject(DOWN);
+    if (failing === "order keys") store.repositories.tenants.list = () => Promise.reject(DOWN);
+
+    await relay.purgeIfDue();
+
+    const { outbox, inbox, tenantData } = store.snapshot();
+    const left = { "published events": outbox.length, "inbox entries": inbox.length, "order keys": tenantData[TENANT_A]?.idempotency.length };
+    expect(left).toEqual({ "published events": 0, "inbox entries": 0, "order keys": 0, [failing]: 1 });
+    expect(logger.messages("warn")).toEqual([`The outbox relay could not delete old ${failing}`]);
   });
 });
 
