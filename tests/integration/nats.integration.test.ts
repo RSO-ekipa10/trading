@@ -22,6 +22,7 @@ import type { TenantCreatedNotice, TenantStatusNotice } from "../../src/domain/t
 import type { EventPublisher, ParkedEvent } from "../../src/usecases/ports.js";
 import type { ChangeTenantStatusResult, MarketEventResult, PaymentEventResult, ProvisionTenantResult } from "../../src/usecases/use-cases.js";
 import { MARKET_1, RecordingLogger, TENANT_A, TENANT_B, TRADER, TestClock } from "../support/fakes.js";
+import { ownPorts } from "../support/ports.js";
 import { CREDIT, createCore, trader } from "../usecases/core.js";
 
 // Needs a Docker daemon (npm run test:integration). The adapters in src/adapters/nats are calls to the broker's stream
@@ -33,10 +34,11 @@ let nc: NatsConnection;
 let jsm: JetStreamManager;
 let js: JetStreamClient;
 
-async function startBroker(): Promise<StartedTestContainer> {
+/** A broker with an empty disk, on the given port of this machine or on any. */
+async function startBroker(port?: number): Promise<StartedTestContainer> {
   return new GenericContainer("nats:2.15.2-alpine")
     .withCommand(["-js"])
-    .withExposedPorts(4222)
+    .withExposedPorts(port === undefined ? 4222 : { container: 4222, host: port })
     .withWaitStrategy(Wait.forLogMessage(/Server is ready/))
     .start();
 }
@@ -143,6 +145,32 @@ describe("NatsEventPublisher", () => {
       expect((await jsm.streams.info(STREAM_NAME)).config.max_age, `${String(days)} days`).toBe(nanos(streamMaxAgeMs(days)));
       await restarted.close();
     }
+  });
+
+  it("makes the stream again after it vanished, at the publish after the one that found out", async () => {
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(20)), eventId(20));
+    await jsm.streams.delete(STREAM_NAME);
+
+    await expect(publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(21)), eventId(21))).rejects.toThrow();
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(21)), eventId(21));
+
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(1);
+  });
+
+  it("lets no late refusal of the old connection close the new one", async () => {
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(30)), eventId(30));
+    await jsm.streams.delete(STREAM_NAME);
+    const ids = Array.from({ length: 20 }, (_, n) => eventId(31 + n));
+
+    await Promise.all(
+      ids.map(async (id) => {
+        const attempt = (): Promise<void> => publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(id), id);
+        await expect(attempt()).rejects.toThrow();
+        await attempt();
+      }),
+    );
+
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(ids.length);
   });
 
   it("refuses a publish while the broker cannot be reached, so the row stays in the outbox", async () => {
@@ -474,6 +502,52 @@ describe("JetStreamConsumer", () => {
 
     expect(handler.bodies).toEqual(["before", "after"]);
   });
+});
+
+describe("a broker that comes back empty", () => {
+  it("gets the events of the outbox and delivers those of the other services, with no restart of the service", async () => {
+    const { ports, release } = await ownPorts();
+    const [port = 0] = ports;
+    const address = `nats://127.0.0.1:${String(port)}`;
+    const store = new MemoryStore();
+    const clock = new TestClock();
+    const logger = new RecordingLogger();
+    const publisher = new NatsEventPublisher(address, logger, MAX_AGE_MS);
+    const relay = new OutboxRelay({ store, publisher, clock, logger, pollMs: 20, maxBackoffMs: 200, streamMaxAgeMs: MAX_AGE_MS });
+    const handler = new ScriptedHandler();
+    const consumer = new JetStreamConsumer({ logger, url: address, spec: MARKETS_CONSUMER, handle: handler.handle, park: () => Promise.reject(new Error("not expected")), reconnectDelayMs: 50 });
+    const written = (id: string) => store.repositories.outbox.add({ id, aggregateId: MARKET_1, subject: natsSubject("MarketFunded", TENANT_A), type: eventType("MarketFunded"), payload: fundedEvent(id), createdAt: clock.now() });
+    const allSent = (): boolean => store.snapshot().outbox.every((row) => row.publishedAt !== null);
+    /** What the markets service does with its own stream. */
+    const announce = async (body: string): Promise<void> => {
+      const markets = await connect({ servers: address });
+      await (await jetstreamManager(markets)).streams.add({ name: "MARKETS", subjects: ["chance.markets.>"] });
+      await jetstream(markets).publish(`chance.markets.MarketClosed.${TENANT_A}`, new TextEncoder().encode(body));
+      await markets.close();
+    };
+
+    let own = await startBroker(port);
+    try {
+      relay.start();
+      consumer.start();
+      await written(eventId(300));
+      await announce("before");
+      await until(() => allSent() && handler.bodies.length === 1);
+
+      await own.stop();
+      own = await startBroker(port);
+      await written(eventId(301));
+      await announce("after");
+      await until(() => allSent() && handler.bodies.length === 2, 60_000);
+
+      expect(handler.bodies).toEqual(["before", "after"]);
+    } finally {
+      await Promise.all([consumer.stop(), relay.stop()]);
+      await publisher.close();
+      await own.stop();
+      await release();
+    }
+  }, 120_000);
 });
 
 /** The real handlers on the real consumers, wired as main.ts wires them. */

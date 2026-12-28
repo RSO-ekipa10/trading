@@ -361,7 +361,8 @@ if and only if they do. The relay in the service reads the outbox and publishes 
 - **At least once.** A crash between the publish and the mark sends the row again. The event id is the message id, which
   the broker drops inside its two minute duplicate window, and it is the id every consumer keeps in its inbox.
 - **Broker down.** The service starts and serves without NATS: the connection is made on first use and again after a
-  failure, and the events wait in the outbox.
+  failure, and the events wait in the outbox. A stream that is gone (a broker that came back with an empty disk) is made
+  again: the publish that finds nobody gives the connection up, and the next try opens one.
 - **Retention.** The stream is created, or brought to `STREAM_MAX_AGE_DAYS`, on every connection (a shorter age deletes
   older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
   and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay.
