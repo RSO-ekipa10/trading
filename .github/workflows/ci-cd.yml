@@ -29,7 +29,7 @@ concurrency:
 jobs:
   pipeline:
     # The commit of a release tag, so that a change there reaches this service only with a change here.
-    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@2b69b7da8e8f64da7312cac3c407c6401c20b28c # v1.9.2
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@8c414eeda0a36c58d34b67a104511c76c5ee4a15 # v1.9.3
     # Upper bound for the called workflow.
     permissions:
       contents: read
