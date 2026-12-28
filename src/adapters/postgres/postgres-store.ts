@@ -23,6 +23,12 @@ type Db = Pick<pg.Pool, "query">;
 /** Session-level advisory lock that lets one relay at a time publish outbox rows. The migration lock (migrate.ts) is the number before. */
 export const OUTBOX_RELAY_LOCK_KEY = 737_002;
 
+/**
+ * First key of the advisory lock around the trade count of an organization; the second is a hash of its schema. Two
+ * organizations with one hash only wait for each other. Pairs of keys never meet the single keys above.
+ */
+const TRADE_COUNT_LOCK_KEY = 737_003;
+
 /** A stored error text is cut here, so a long message cannot grow a row without bound. */
 const ERROR_TEXT_LIMIT = 2000;
 
@@ -366,6 +372,20 @@ function ledgerOver(db: Db, tenantId: string): LedgerRepository {
         [marketId.toLowerCase()],
       );
       return found.rows.map((row) => ({ streamId: row.stream_id, paidMicro: safeInteger(row.paid, "paid"), returnedMicro: safeInteger(row.returned, "returned") }));
+    },
+    async nthNewestTrade(nth, { streamId, since }) {
+      // The types are those of the two partial indexes, one by time and one by stream and time, so that either count reads
+      // at most `nth` entries and nothing older than `since`.
+      const found = await db.query<{ recorded_at: Date }>(
+        `SELECT recorded_at FROM ${table}
+          WHERE type IN ('SharesBought', 'SharesSold') AND recorded_at > $1${streamId === null ? "" : " AND stream_id = $3"}
+          ORDER BY recorded_at DESC OFFSET $2 LIMIT 1`,
+        streamId === null ? [since, nth - 1] : [since, nth - 1, streamId],
+      );
+      return found.rows[0]?.recorded_at ?? null;
+    },
+    async lockTradeCount() {
+      await db.query("SELECT pg_advisory_xact_lock($1, hashtext($2))", [TRADE_COUNT_LOCK_KEY, schema]);
     },
     async readAll(after, limit) {
       const found = await db.query<LedgerColumns>(`SELECT ${LEDGER_SELECT} FROM ${table} WHERE position > $1 ORDER BY position LIMIT $2`, [after, limit]);

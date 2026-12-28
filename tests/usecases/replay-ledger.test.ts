@@ -1,5 +1,7 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import type { AccountState } from "../../src/domain/ledger.js";
+import type { AccountState, LedgerEvent } from "../../src/domain/ledger.js";
 import { ReplayLedger } from "../../src/usecases/replay-ledger.js";
 import { CREDIT, MARKET_1, TENANT_A, TENANT_B, TRADER, accountsOf, createCore, grant, marketResolved, openMarket, order, wrapRepositories } from "./core.js";
 import type { Core } from "./core.js";
@@ -30,6 +32,37 @@ describe("ReplayLedger", () => {
     for (const user of ["a", "b", "c", "d", "e"]) await grant(core, user, 1);
     const small = new ReplayLedger(core.deps, 2);
     expect(await small.execute({ tenantId: TENANT_A, rebuild: false })).toMatchObject({ events: 5, streams: 5, differences: [] });
+  });
+
+  it("lets go of the events of a batch before it reads on, however long the ledger is", async () => {
+    const core = await createCore();
+    for (let n = 0; n < 12; n += 1) await grant(core, TRADER, 1);
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    const read: WeakRef<object>[] = [];
+    const held: number[] = [];
+    const watched = wrapRepositories(core.store, (repositories) => ({
+      ...repositories,
+      ledger: {
+        ...repositories.ledger,
+        readAll: async (after, limit) => {
+          // A WeakRef holds its target until the current task has ended.
+          await new Promise((resolve) => setImmediate(resolve));
+          collectGarbage();
+          held.push(read.filter((event) => event.deref() !== undefined).length);
+          const batch = structuredClone(await repositories.ledger.readAll(after, limit));
+          read.push(...batch.map((event) => new WeakRef(event)));
+          return batch;
+        },
+      },
+    }));
+
+    const report = await new ReplayLedger({ ...core.deps, store: watched }, 2).execute({ tenantId: TENANT_A, rebuild: false });
+
+    expect(report).toMatchObject({ events: 12, streams: 1, differences: [] });
+    expect(held).toHaveLength(7);
+    // The batch just folded may still be in a register of the loop; none before it is.
+    expect(Math.max(...held)).toBeLessThanOrEqual(2);
   });
 
   it("names a wrong balance, version and position, a missing account and an extra one, and keeps them with rebuild off", async () => {
@@ -110,6 +143,22 @@ describe("ReplayLedger", () => {
       { streamId: `account:${TRADER}`, what: "balance", expected: 10 * CREDIT, actual: 2 },
     ]);
     expect((await repos.accounts.load(`account:${TRADER}`))?.balanceMicro).toBe(2);
+  });
+
+  it("stops a stream at its first event that breaks a rule, also when valid ones follow in later batches", async () => {
+    const core = await createCore();
+    await grant(core, TRADER, 10);
+    const { ledger } = await tenantRepos(core);
+    const events: LedgerEvent[] = [
+      { type: "CreditsGranted", data: { grantId: "g-1", amountMicro: 1, reason: "test" } },
+      { type: "WithdrawalDebited", data: { withdrawalId: "w-1", amountMicro: 5 } },
+      { type: "CreditsGranted", data: { grantId: "g-2", amountMicro: 9, reason: "test" } },
+    ];
+    await ledger.append({ streamId: "account:broke", expectedVersion: 0, events, meta: META, recordedAt: core.clock.now() });
+
+    const report = await new ReplayLedger(core.deps, 1).execute({ tenantId: TENANT_A, rebuild: true });
+
+    expect(report).toEqual({ tenantId: TENANT_A, events: 4, streams: 2, rebuilt: false, differences: [{ streamId: "account:broke", what: "unfoldable", expected: expect.any(String), actual: null }] });
   });
 
   it("is not available for a tenant that is not registered", async () => {

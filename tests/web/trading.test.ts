@@ -311,6 +311,22 @@ describe("POST /v1/trading/orders", () => {
     expect((await place(orderBody(MARKET_1), key)).status).toBe(201);
   });
 
+  it("answers 429 with Retry-After once the trader or the organization has made the trades of a day, and a repeated key as before", async () => {
+    const key = newKey(h.core);
+    const first = await place(orderBody(MARKET_1), key);
+    expect(first.status).toBe(201);
+
+    for (const [limit, detail] of [["userTradesPerDayMax", "You have"], ["tenantTradesPerDayMax", "Your organization has"]] as const) {
+      const [refused, repeated] = await withRules({ [limit]: 1 }, async () => [await place(orderBody(MARKET_1)), await place(orderBody(MARKET_1), key)] as const);
+      expect(refused.status).toBe(429);
+      expect(refused.headers["retry-after"]).toBe("86400");
+      expect(refused.body).toMatchObject({ code: "too_many_trades", type: "urn:chance:problem:too-many-trades", detail: `${detail} reached the limit of 1 trades in 24 hours; nothing was traded` });
+      expectPublicContract(ORDERS, "POST", refused);
+      expect(repeated.status).toBe(200);
+      expect(repeated.body).toEqual(first.body);
+    }
+  });
+
   it("answers 503 for a tenant that is not set up, and for accounts that keep changing under the order", async () => {
     const notReady = await place(orderBody(MARKET_1), newKey(h.core), NOT_REGISTERED);
     expect(notReady.status).toBe(503);

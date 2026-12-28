@@ -33,6 +33,10 @@ export type TradingRules = {
   maxOffersPerSide: number;
   /** False pauses new orders and sales; everything else goes on. */
   ordersEnabled: boolean;
+  /** Most trades, buys and sales together, of one trader in 24 hours. */
+  userTradesPerDayMax: number;
+  /** Most trades of a whole organization in 24 hours. */
+  tenantTradesPerDayMax: number;
 };
 
 export interface TradingRulesSource {
@@ -208,6 +212,16 @@ export interface LedgerRepository {
    * stream id. Read it under the market's lock, which every trade takes first.
    */
   marketPayments(marketId: string): Promise<MarketPayment[]>;
+  /**
+   * When the `nth` newest trade (a buy or a sale) after `since` was made: by the user of `streamId`, or with null by
+   * anybody in the organization. Null when there are fewer.
+   */
+  nthNewestTrade(nth: number, range: { streamId: string | null; since: Date }): Promise<Date | null>;
+  /**
+   * From here until the transaction ends no other one passes this call in the same organization, so the trades counted
+   * next include every one that passed it before. Take it after every other lock.
+   */
+  lockTradeCount(): Promise<void>;
   /** At most `limit` events behind `afterPosition`, in ledger order. */
   readAll(after: number, limit: number): Promise<RecordedLedgerEvent[]>;
   /**

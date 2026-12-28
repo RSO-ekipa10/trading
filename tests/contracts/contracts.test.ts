@@ -160,6 +160,18 @@ async function withoutKeys<T>(harness: Harness, work: () => Promise<T>): Promise
   }
 }
 
+/** Runs `work` with a limit that the trades made before have reached. */
+async function withOneTradeADay<T>(harness: Harness, work: () => Promise<T>): Promise<T> {
+  const { rules } = harness.core;
+  const saved = rules.rules;
+  rules.rules = { ...saved, userTradesPerDayMax: 1 };
+  try {
+    return await work();
+  } finally {
+    rules.rules = saved;
+  }
+}
+
 /** Runs `work` with the orders paused. */
 async function withOrdersPaused<T>(harness: Harness, work: () => Promise<T>): Promise<T> {
   harness.core.rules.rules = { ...harness.core.rules.rules, ordersEnabled: false };
@@ -220,6 +232,7 @@ const publicScenarios: Scenario[] = [
   ["POST /v1/trading/orders", 413, (x) => publicRaw(x, "/v1/trading/orders", "application/json", oversized(16))],
   ["POST /v1/trading/orders", 415, (x) => publicRaw(x, "/v1/trading/orders", "application/xml", "<order/>")],
   ["POST /v1/trading/orders", 422, (x) => post(x, REPEATED_KEY, buy({ amount: 8 }))],
+  ["POST /v1/trading/orders", 429, (x) => withOneTradeADay(x, () => post(x, newKey(x.core), buy()))],
   ["POST /v1/trading/orders", 503, (x) => withOrdersPaused(x, () => post(x, newKey(x.core), buy()))],
   ["GET /v1/trading/sale-quote", 200, (x) => get(x, saleQuoteOf(CREDIT))],
   ["GET /v1/trading/sale-quote", 400, (x) => get(x, saleQuoteOf(0))],
@@ -246,6 +259,7 @@ const publicScenarios: Scenario[] = [
   ["POST /v1/trading/sales", 413, (x) => publicRaw(x, "/v1/trading/sales", "application/json", oversized(16))],
   ["POST /v1/trading/sales", 415, (x) => publicRaw(x, "/v1/trading/sales", "application/xml", "<sale/>")],
   ["POST /v1/trading/sales", 422, (x) => sellPost(x, REPEATED_SALE_KEY, sale({ sharesMicro: 2 * CREDIT }))],
+  ["POST /v1/trading/sales", 429, (x) => withOneTradeADay(x, () => sellPost(x, newKey(x.core), sale()))],
   ["POST /v1/trading/sales", 503, (x) => withOrdersPaused(x, () => sellPost(x, newKey(x.core), sale()))],
   ["GET /v1/trading/portfolio", 200, (x) => get(x, "/v1/trading/portfolio")],
   ["GET /v1/trading/portfolio", 400, (x) => get(x, "/v1/trading/portfolio?limit=0")],

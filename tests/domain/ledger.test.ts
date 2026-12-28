@@ -17,7 +17,6 @@ import {
   parseMarketId,
   parseStreamId,
   parseUserId,
-  replayStream,
   userStreamId,
 } from "../../src/domain/ledger.js";
 import type { AccountState, LedgerEvent } from "../../src/domain/ledger.js";
@@ -168,7 +167,7 @@ describe("a user stream", () => {
   });
 
   it("is the same when replayed from its id", () => {
-    expect(replayStream(USER_STREAM, events)).toEqual(evolveAll(emptyUserAccount(TRADER), events));
+    expect(evolveAll(initialStateOf(USER_STREAM), events)).toEqual(evolveAll(emptyUserAccount(TRADER), events));
   });
 
   it("credits grants and refunds, and debits funding", () => {

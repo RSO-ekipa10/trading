@@ -76,7 +76,7 @@
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": {
-          "enum": ["GRPC_PORT", "INTERNAL_PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "PORT", "RUNTIME_CONFIG_FILE", "SECRETS_DIR", "SERVICE_VERSION", "SEED_CREDITS", "DATABASE_URL", "LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED"]
+          "enum": ["GRPC_PORT", "INTERNAL_PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "PORT", "RUNTIME_CONFIG_FILE", "SECRETS_DIR", "SERVICE_VERSION", "SEED_CREDITS", "DATABASE_URL", "LOG_LEVEL", "ORDER_AMOUNT_MAX", "MAX_OFFERS_PER_SIDE", "ORDERS_ENABLED", "USER_TRADES_PER_DAY_MAX", "TENANT_TRADES_PER_DAY_MAX"]
         }
       },
       "additionalProperties": { "type": "string" },
@@ -106,7 +106,9 @@
         "LOG_LEVEL": { "type": "string", "enum": ["fatal", "error", "warn", "info", "debug", "trace", "silent"] },
         "ORDER_AMOUNT_MAX": { "type": "string", "description": "1 to 1000000 credits, the range src/config.ts accepts", "pattern": "^([1-9][0-9]{0,5}|1000000)$" },
         "MAX_OFFERS_PER_SIDE": { "type": "string", "description": "1 to 50, the range src/config.ts accepts", "pattern": "^([1-9]|[1-4][0-9]|50)$" },
-        "ORDERS_ENABLED": { "type": "string", "enum": ["true", "false"] }
+        "ORDERS_ENABLED": { "type": "string", "enum": ["true", "false"] },
+        "USER_TRADES_PER_DAY_MAX": { "type": "string", "description": "1 to 1000000, the range src/config.ts accepts", "pattern": "^([1-9][0-9]{0,5}|1000000)$" },
+        "TENANT_TRADES_PER_DAY_MAX": { "type": "string", "description": "1 to 1000000, the range src/config.ts accepts", "pattern": "^([1-9][0-9]{0,5}|1000000)$" }
       }
     },
     "probes": {

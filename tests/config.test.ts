@@ -40,7 +40,7 @@ describe("loadConfig", () => {
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "realm_access.roles", tenantClaim: "organization" },
       internalAuth: { audience: "chance", clientClaim: "azp", marketsClientId: "markets", paymentsClientId: "payments", marketMakerClientId: "market-maker" },
       logLevel: "info",
-      tradingRules: { orderAmountMax: 100_000, maxOffersPerSide: 10, ordersEnabled: true },
+      tradingRules: { orderAmountMax: 100_000, maxOffersPerSide: 10, ordersEnabled: true, userTradesPerDayMax: 300, tenantTradesPerDayMax: 1000 },
       runtimeConfigFile: null,
       runtimeConfigPollMs: 10_000,
       databaseUrl: DATABASE_URL,
@@ -92,6 +92,8 @@ describe("loadConfig", () => {
       ORDER_AMOUNT_MAX: "500",
       MAX_OFFERS_PER_SIDE: "4",
       ORDERS_ENABLED: "false",
+      USER_TRADES_PER_DAY_MAX: "20",
+      TENANT_TRADES_PER_DAY_MAX: "1000000",
       RUNTIME_CONFIG_FILE: "/etc/trading/runtime/runtime.env",
       RUNTIME_CONFIG_POLL_MS: "2000",
       DATABASE_POOL_MAX: "12",
@@ -118,7 +120,7 @@ describe("loadConfig", () => {
       auth: { jwksUrl: DEPLOYED_ENV.AUTH_JWKS_URL, issuer: DEPLOYED_ENV.AUTH_ISSUER, audience: "chance", rolesClaim: "roles", tenantClaim: "orgs" },
       internalAuth: { audience: "chance-internal", clientClaim: "client_id", marketsClientId: "m", paymentsClientId: "p", marketMakerClientId: "mm" },
       logLevel: "debug",
-      tradingRules: { orderAmountMax: 500, maxOffersPerSide: 4, ordersEnabled: false },
+      tradingRules: { orderAmountMax: 500, maxOffersPerSide: 4, ordersEnabled: false, userTradesPerDayMax: 20, tenantTradesPerDayMax: 1_000_000 },
       runtimeConfigFile: "/etc/trading/runtime/runtime.env",
       runtimeConfigPollMs: 2000,
       databaseUrl: DATABASE_URL,
@@ -219,6 +221,8 @@ describe("loadConfig", () => {
   it.each([
     ["ORDER_AMOUNT_MAX", ["0", "1000001", "1.5", "lots"], "an integer from 1 to 1000000"],
     ["MAX_OFFERS_PER_SIDE", ["0", "51", "ten"], "an integer from 1 to 50"],
+    ["USER_TRADES_PER_DAY_MAX", ["0", "1000001", "2.5"], "an integer from 1 to 1000000"],
+    ["TENANT_TRADES_PER_DAY_MAX", ["0", "1000001", "all"], "an integer from 1 to 1000000"],
     ["RUNTIME_CONFIG_POLL_MS", ["999", "3600001", "soon"], "an integer from 1000 to 3600000"],
     ["DATABASE_POOL_MAX", ["0", "51", "many"], "an integer from 1 to 50"],
     ["OUTBOX_POLL_MS", ["49", "60001", "often"], "an integer from 50 to 60000"],
@@ -304,11 +308,11 @@ describe("SEED_CREDITS", () => {
 
 describe("runtime file (ADR-037)", () => {
   const startup = runtimeSettingsOf(loadConfig({ APP_ENV: "local" }));
-  const KEYS = "(LOG_LEVEL, ORDER_AMOUNT_MAX, MAX_OFFERS_PER_SIDE, ORDERS_ENABLED)";
+  const KEYS = "(LOG_LEVEL, ORDER_AMOUNT_MAX, MAX_OFFERS_PER_SIDE, ORDERS_ENABLED, USER_TRADES_PER_DAY_MAX, TENANT_TRADES_PER_DAY_MAX)";
 
   it("applies the runtime keys, takes the startup value for those it leaves out and reports other keys", () => {
-    const { settings, problems } = parseRuntimeFile("# comment\nORDERS_ENABLED=false\nORDER_AMOUNT_MAX=250\nPORT=1\n\nLOG_LEVEL=warn\n", startup);
-    expect(settings).toEqual({ logLevel: "warn", tradingRules: { orderAmountMax: 250, maxOffersPerSide: 10, ordersEnabled: false } });
+    const { settings, problems } = parseRuntimeFile("# comment\nORDERS_ENABLED=false\nORDER_AMOUNT_MAX=250\nPORT=1\n\nLOG_LEVEL=warn\nUSER_TRADES_PER_DAY_MAX=5000\n", startup);
+    expect(settings).toEqual({ logLevel: "warn", tradingRules: { orderAmountMax: 250, maxOffersPerSide: 10, ordersEnabled: false, userTradesPerDayMax: 5000, tenantTradesPerDayMax: 1000 } });
     expect(problems).toEqual([`Line 4: PORT is not a runtime key ${KEYS}`]);
   });
 
@@ -332,12 +336,12 @@ describe("runtime file (ADR-037)", () => {
   });
 
   it("keeps the value in force for an invalid key and goes back to the startup value for a key that is left out", () => {
-    const running = { logLevel: "warn", tradingRules: { orderAmountMax: 250, maxOffersPerSide: 4, ordersEnabled: false } };
+    const running = { logLevel: "warn", tradingRules: { orderAmountMax: 250, maxOffersPerSide: 4, ordersEnabled: false, userTradesPerDayMax: 7, tenantTradesPerDayMax: 70 } };
 
-    const typos = parseRuntimeFile("ORDERS_ENABLED=flase\nORDER_AMOUNT_MAX=5O\nMAX_OFFERS_PER_SIDE=0\nLOG_LEVEL=loud", startup, [], running);
+    const typos = parseRuntimeFile("ORDERS_ENABLED=flase\nORDER_AMOUNT_MAX=5O\nMAX_OFFERS_PER_SIDE=0\nLOG_LEVEL=loud\nUSER_TRADES_PER_DAY_MAX=0\nTENANT_TRADES_PER_DAY_MAX=1e3x", startup, [], running);
 
     expect(typos.settings).toEqual(running);
-    expect(typos.problems).toHaveLength(4);
+    expect(typos.problems).toHaveLength(6);
     expect(parseRuntimeFile("ORDER_AMOUNT_MAX=300", startup, [], running).settings).toEqual({ ...startup, tradingRules: { ...startup.tradingRules, orderAmountMax: 300 } });
     expect(parseRuntimeFile("", startup, [], running).settings).toEqual(startup);
   });

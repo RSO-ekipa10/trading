@@ -6,12 +6,21 @@ import { assertTradable, withTrade } from "../domain/market-state.js";
 import type { MarketState } from "../domain/market-state.js";
 import type { Offer } from "../domain/order-book.js";
 import type { StreamDecision } from "../domain/accounts.js";
-import { IdempotencyKeyReused, MarketNotOpen, NotFound, OrdersPaused, TenantNotReady, TenantSuspended, guardDomain } from "./errors.js";
+import { IdempotencyKeyReused, MarketNotOpen, NotFound, OrdersPaused, TenantNotReady, TenantSuspended, TooManyTrades, guardDomain } from "./errors.js";
 import type { Actor, BotOrderBook, RuleDeps, TenantRepositories, UseCaseDeps } from "./ports.js";
 import { eventContext, orderScope, outboxMessage, requestHash, userMeta, withConflictRetry } from "./support.js";
 
-// What a buy and a sale share: what their quotes read, and for the trade itself the one transaction, its key, locks
-// and writes. Lock order: the market row, the bot account, the trader's account.
+// What a buy and a sale share: what their quotes read, and for the trade itself the one transaction, its key, locks,
+// limits and writes. Lock order: the market row, the bot account, the trader's account, and close to the limit of the
+// organization its trade count.
+
+const DAY_MS = 86_400_000;
+
+/**
+ * With at most this many trades left, the trades of an organization take turns. It is far more than run at once, which a
+ * count does not see before they commit: two Pods with four connections each run eight.
+ */
+export const TRADES_IN_FLIGHT_MAX = 100;
 
 /** What a quote is made from: a market that takes trades, the offers resting in it and the time. Changes nothing. */
 export async function readQuoteBook(deps: UseCaseDeps, tenantId: string, marketId: string) {
@@ -96,7 +105,36 @@ export async function lockTrade(deps: RuleDeps, repositories: TenantRepositories
   // hold a lower sequence.
   const now = deps.clock.now();
   guardDomain(() => assertTradable(market, now));
+  await checkTradeLimits(deps, repositories, userId, now);
   return { market, book, bot, trader, now };
+}
+
+/**
+ * Refuses the trade that would be one too many in 24 hours: every trade is an event in a stream all organizations
+ * share, so nobody may fill it with tiny ones. Called under the lock of the trader's account, which the trades of one
+ * user take in turn in every market and Pod, so the user's count is exact.
+ *
+ * Trades of one organization in different markets run at the same time and stay that way: the organization's count takes
+ * no lock until at most TRADES_IN_FLIGHT_MAX trades are left, and the last ones of the day take turns until each has
+ * committed. Its limit is therefore not exact: a trade that counted without the lock and then stalls can commit after the
+ * others have used up the rest. The organization passes the limit by no more than the trades that were in flight like
+ * that, a few in a thousand, which the room in the stream allows for.
+ */
+async function checkTradeLimits(deps: RuleDeps, { ledger }: TenantRepositories, userId: string, now: Date): Promise<void> {
+  const { userTradesPerDayMax, tenantTradesPerDayMax } = deps.rules.current();
+  const since = new Date(now.getTime() - DAY_MS);
+  const refuseAt = async (max: number, whose: "user" | "organization", streamId: string | null): Promise<void> => {
+    const oldest = await ledger.nthNewestTrade(max, { streamId, since });
+    if (oldest !== null) throw new TooManyTrades(whose, max, Math.max(1, Math.ceil((oldest.getTime() - since.getTime()) / 1000)));
+  };
+
+  await refuseAt(userTradesPerDayMax, "user", userStreamId(userId));
+  const unguarded = tenantTradesPerDayMax - TRADES_IN_FLIGHT_MAX;
+  if (unguarded > 0 && (await ledger.nthNewestTrade(unguarded, { streamId: null, since })) === null) return;
+  // Without the lock first: an organization that has reached its limit is refused without a queue.
+  await refuseAt(tenantTradesPerDayMax, "organization", null);
+  await ledger.lockTradeCount();
+  await refuseAt(tenantTradesPerDayMax, "organization", null);
 }
 
 /**

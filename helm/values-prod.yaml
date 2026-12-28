@@ -16,6 +16,8 @@ runtime:
   ORDER_AMOUNT_MAX: "100000"
   MAX_OFFERS_PER_SIDE: "10"
   ORDERS_ENABLED: "true"
+  USER_TRADES_PER_DAY_MAX: "300"
+  TENANT_TRADES_PER_DAY_MAX: "1000"
 
 # Only takes effect where the cluster has a network policy engine.
 networkPolicy:

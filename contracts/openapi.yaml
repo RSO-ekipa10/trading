@@ -22,6 +22,10 @@ info:
       `POST /v1/trading/sales` answer `403` with the code `tenant_suspended`. Quotes and the portfolio work as before,
       and so do deposits and withdrawals, so members can still see and withdraw their credits.
 
+    Limits
+    - A trader makes at most 300 trades in 24 hours and an organization 1 000, buys and sales together; an operator can
+      set other numbers. The next one gets `429` with the code `too_many_trades` and `Retry-After`.
+
     Units
     - `amount` is a whole number of credits (1 credit = 1 EUR cent, the unit payments uses).
     - Every other quantity is an exact integer in micro-units. Fields ending in `Micro` hold microcredits
@@ -263,6 +267,8 @@ paths:
                 detail: The Idempotency-Key was used before with another request
                 instance: /v1/trading/orders
                 code: idempotency_key_reused
+        '429':
+          $ref: '#/components/responses/TooManyTrades'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/trading/sale-quote:
@@ -463,6 +469,8 @@ paths:
                 detail: The Idempotency-Key was used before with another request
                 instance: /v1/trading/sales
                 code: idempotency_key_reused
+        '429':
+          $ref: '#/components/responses/TooManyTrades'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/trading/portfolio:
@@ -957,6 +965,38 @@ components:
             detail: Unsupported Media Type
             instance: /v1/trading/orders
             code: bad_request
+    TooManyTrades:
+      description: |
+        The caller, or everybody in the caller's organization together, has made as many trades in the last 24 hours as
+        allowed (code `too_many_trades`; buys and sales count together). Nothing was bought or sold and the
+        `Idempotency-Key` is not remembered, so the same request can be sent again after the `Retry-After` time. A key
+        that completed before still answers `200` with its stored result.
+      headers:
+        Retry-After:
+          description: How many seconds until the oldest of the counted trades is a day old
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            user:
+              value:
+                type: urn:chance:problem:too-many-trades
+                title: Too Many Requests
+                status: 429
+                detail: You have reached the limit of 300 trades in 24 hours; nothing was traded
+                instance: /v1/trading/orders
+                code: too_many_trades
+            organization:
+              value:
+                type: urn:chance:problem:too-many-trades
+                title: Too Many Requests
+                status: 429
+                detail: Your organization has reached the limit of 1000 trades in 24 hours; nothing was traded
+                instance: /v1/trading/orders
+                code: too_many_trades
     ServiceUnavailable:
       description: |
         Repeat the request once the `Retry-After` time has passed. The `code` gives the reason:
@@ -1553,6 +1593,7 @@ components:
             - price_limit_exceeded
             - tenant_not_ready
             - tenant_suspended
+            - too_many_trades
         errors:
           type: array
           items:

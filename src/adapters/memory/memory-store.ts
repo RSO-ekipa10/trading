@@ -274,6 +274,20 @@ class MemoryLedger implements LedgerRepository {
     });
   }
 
+  nthNewestTrade(nth: number, { streamId, since }: { streamId: string | null; since: Date }): Promise<Date | null> {
+    return this.access.run(() => {
+      const trades = this.rows.filter((row) => (row.type === "SharesBought" || row.type === "SharesSold") && (streamId === null || row.streamId === streamId) && row.recordedAt > since);
+      const times = trades.map((row) => row.recordedAt.getTime()).sort((a, b) => b - a);
+      const time = times[nth - 1];
+      return time === undefined ? null : new Date(time);
+    });
+  }
+
+  // Transactions run one at a time here, so every count is complete.
+  lockTradeCount(): Promise<void> {
+    return this.access.run(() => undefined);
+  }
+
   readAll(afterPosition: number, limit: number): Promise<RecordedLedgerEvent[]> {
     return this.access.run(() => structuredClone(this.rows.filter((row) => row.position > afterPosition).sort((a, b) => a.position - b.position).slice(0, limit)));
   }

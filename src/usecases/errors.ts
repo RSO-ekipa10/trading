@@ -2,7 +2,7 @@ import { DomainError } from "../domain/errors.js";
 import type { DomainErrorCode } from "../domain/errors.js";
 
 // Failures of use cases carry no transport detail. Only src/web decides the HTTP status, from `kind`.
-export type UseCaseErrorKind = "validation" | "forbidden" | "not_found" | "conflict" | "unprocessable" | "unavailable";
+export type UseCaseErrorKind = "validation" | "forbidden" | "not_found" | "conflict" | "unprocessable" | "too_many" | "unavailable";
 
 export interface FieldError {
   field: string;
@@ -100,6 +100,18 @@ export class ProceedsBelowMinimum extends Conflict {
 export class InsufficientCredits extends Conflict {
   constructor(message = "The balance cannot cover the request", extra: Readonly<Record<string, unknown>> = {}) {
     super("insufficient_credits", message, extra);
+  }
+}
+
+/** The trader or the whole organization has made all the trades that 24 hours allow (HTTP 429 with Retry-After). */
+export class TooManyTrades extends UseCaseError {
+  constructor(
+    whose: "user" | "organization",
+    max: number,
+    /** Until the oldest trade that counts is a day old and makes room for one more. */
+    readonly retryAfterSeconds: number,
+  ) {
+    super("too_many", "too_many_trades", `${whose === "user" ? "You have" : "Your organization has"} reached the limit of ${max} trades in 24 hours; nothing was traded`);
   }
 }
 
