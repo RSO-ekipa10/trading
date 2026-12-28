@@ -48,7 +48,7 @@ async function startBroker(port?: number): Promise<StartedTestContainer> {
 beforeAll(async () => {
   broker = await startBroker();
   url = `nats://${broker.getHost()}:${String(broker.getMappedPort(4222))}`;
-  nc = await connect({ servers: url });
+  nc = await connect({ servers: url, waitOnFirstConnect: true });
   jsm = await jetstreamManager(nc);
   js = jetstream(nc);
 }, 180_000);
@@ -572,9 +572,9 @@ describe("a broker that comes back empty", () => {
     const consumer = new JetStreamConsumer({ logger, url: address, spec: MARKETS_CONSUMER, handle: handler.handle, park: () => Promise.reject(new Error("not expected")), reconnectDelayMs: 50 });
     const written = (id: string) => store.repositories.outbox.add({ id, aggregateId: MARKET_1, subject: natsSubject("MarketFunded", TENANT_A), type: eventType("MarketFunded"), payload: fundedEvent(id), createdAt: clock.now() });
     const allSent = (): boolean => store.snapshot().outbox.every((row) => row.publishedAt !== null);
-    /** What the markets service does with its own stream. */
+    /** What the markets service does with its own stream. The port may open a moment after the broker says it is ready. */
     const announce = async (body: string): Promise<void> => {
-      const markets = await connect({ servers: address });
+      const markets = await connect({ servers: address, waitOnFirstConnect: true });
       await (await jetstreamManager(markets)).streams.add({ name: "MARKETS", subjects: ["chance.markets.>"] });
       await jetstream(markets).publish(`chance.markets.MarketClosed.${TENANT_A}`, new TextEncoder().encode(body));
       await markets.close();
