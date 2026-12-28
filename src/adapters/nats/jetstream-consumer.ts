@@ -5,9 +5,8 @@ import type { NatsConnection } from "@nats-io/transport-node";
 import type { Logger, ParkedEvent } from "../../usecases/ports.js";
 import { CONSUMER_MAX_ACK_PENDING, MARKET_EVENTS_CONSUMER, PARK_AFTER_DELIVERIES, PAYMENT_EVENTS_CONSUMER, TENANT_CREATED_CONSUMER } from "../../usecases/support.js";
 import { processInTrace } from "../tracing/consumed.js";
-import type { Handling } from "../tracing/consumed.js";
 import { settleMessage } from "./message-handlers.js";
-import type { HandleResult } from "./message-handlers.js";
+import type { Delivery, HandleResult } from "./message-handlers.js";
 
 /** How long one attempt waits for a broker that takes the connection and says nothing. The Pod gets ready only after it. */
 const CONNECTION_WAIT_MS = 3000;
@@ -68,8 +67,8 @@ export interface JetStreamConsumerOptions {
   logger: Logger;
   url: string;
   spec: ConsumerSpec;
-  /** Applies one message body; "ack" only after the use case committed. `handling` takes what the trace says of it. */
-  handle: (data: Uint8Array, handling: Handling) => Promise<HandleResult>;
+  /** Applies one message body; "ack" only after the use case committed. */
+  handle: (data: Uint8Array, delivery: Delivery) => Promise<HandleResult>;
   /** Stores a message that was delivered `parkAfter` times without success. */
   park: (event: ParkedEvent) => Promise<void>;
   /** Default PARK_AFTER_DELIVERIES. */
@@ -193,7 +192,10 @@ export class JetStreamConsumer {
     try {
       for await (const message of messages) {
         const about = { subject: message.subject, traceparent: traceparentOf(message) };
-        await processInTrace(about, async (handling) => settleMessage(message, await handle(message.data, handling), settle));
+        await processInTrace(about, async (handling) => {
+          const delivery = { ...handling, streamSequence: message.seq, subject: message.subject };
+          return settleMessage(message, await handle(message.data, delivery), settle);
+        });
       }
     } finally {
       this.messages = null;

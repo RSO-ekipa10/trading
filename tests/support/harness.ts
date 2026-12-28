@@ -71,7 +71,7 @@ export async function createHarness(options: HarnessOptions = {}) {
   const switches: { keyFailure: Error | null; draining: boolean; started: boolean; consumers: ReturnType<HealthChecks["consumers"]> } = { keyFailure: null, draining: false, started: true, consumers: [] };
   const getKey: JWTVerifyGetKey = (header, token) => (switches.keyFailure ? Promise.reject(switches.keyFailure) : sharedKeys.getKey(header, token));
 
-  const metrics = createMetrics({ tenantOf: tenantOfRequest });
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, version: "test" });
   const publicApp = buildPublicApp({
     logger,
     metrics,

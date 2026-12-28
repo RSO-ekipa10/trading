@@ -71,6 +71,8 @@ export interface OutboxRepository {
    * keeps a second relay away from the same rows.
    */
   claimBatch(max: number): Promise<OutboxRow[]>;
+  /** When the first of the unpublished rows was written; null when none waits. */
+  oldestWaiting(): Promise<Date | null>;
   markPublished(id: string, when: Date): Promise<void>;
   markFailed(id: string, reason: string): Promise<void>;
   purgePublished(before: Date): Promise<number>;

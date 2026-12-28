@@ -69,8 +69,8 @@ beforeEach(async () => {
   consumer = new JetStreamConsumer({
     url: broker.url,
     spec: MARKETS_CONSUMER,
-    handle: async (data, handling) => {
-      const result = await handleMarketMessage(data, record, logger, handling);
+    handle: async (data, delivery) => {
+      const result = await handleMarketMessage(data, record, logger, delivery);
       handled += 1;
       return result;
     },
@@ -141,6 +141,9 @@ describe("the span of a consumed event", () => {
       ["process", true, "unusable_event"],
       ["process", false, undefined],
     ]);
+    // The consumer tells the handlers which message it is, for the lines that ask for a person.
+    const forPerson = lines.map((text) => JSON.parse(text) as Record<string, unknown>).filter((fields) => fields["needsPerson"] === true);
+    expect(forPerson.map((fields) => [fields["streamSequence"], fields["subject"]])).toEqual([[1, SUBJECT], [2, SUBJECT]]);
   });
 
   it.each([

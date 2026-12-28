@@ -25,7 +25,7 @@ the same in every Node service of the platform.
 | `INTERNAL_PORT` | `8081` (`8091` when `APP_ENV=local`) | Port of the internal API (1 to 65535), different from `PORT`, `GRPC_PORT` and `METRICS_PORT`. A local identity provider listens on 8081, hence 8091 |
 | `GRPC_PORT` | `8082` | Port of the gRPC debit (1 to 65535), different from `PORT`, `INTERNAL_PORT` and `METRICS_PORT`, see "gRPC debit" |
 | `METRICS_PORT` | `9464` | Port of the listener that serves `GET /metrics` (1 to 65535), different from the three above, see "Metrics" |
-| `SERVICE_VERSION` | `unknown` | The running version, which the traces name. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `SERVICE_VERSION` | `unknown` | The running version, in the metric `service_info` and in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent, see "Traces" |
 | `AUTH_JWKS_URL` | required (local: `http://localhost:8081/realms/chance/protocol/openid-connect/certs`) | Where the identity provider publishes its signing keys |
 | `AUTH_ISSUER` | required (local: `http://localhost:8081/realms/chance`) | The issuer (`iss`) tokens must carry |
@@ -303,7 +303,7 @@ every query that comes after it, those of the version still serving included; it
   try waits up to 3 seconds to connect and up to 25 for the lock while another Pod migrates, so all of them can take
   almost 11 minutes, and the startup probe of the chart waits longer than that. What fails for one tenant holds up no
   other: the rest are migrated first. A registered tenant whose schema is gone gets no empty one, since the loss has to
-  show: an error in the log names it.
+  show: one line of level error with `needsPerson: true` names it.
   All schemas are looked through again 30 seconds, 2 minutes and 10 minutes after the start, because a Pod of the older
   version may have made a new tenant during the update. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
@@ -318,8 +318,9 @@ every query that comes after it, those of the version still serving included; it
   older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
   takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is
   told to try again (`503`, gRPC `UNAVAILABLE`).
-- **Connections.** Every connection checked out of the pool has an error listener while it is out, and one that failed
-  is destroyed instead of returned, so a database that drops a connection costs a request and never the process.
+- **Connections.** Every connection of the pool has an error listener from the moment it opens, and one that failed while
+  it was checked out is destroyed instead of returned, so a database that drops a connection costs a request and never
+  the process.
 - **Limits.** The database ends a statement after 5 seconds, a wait for a row lock included. When it says nothing at all
   (it hangs, or the network is gone), the service gives up a second later and closes the connection. A transaction
   nobody goes on with ends after 10 seconds. The caller gets `database_unavailable`. A file of the migrations may take 5
@@ -409,6 +410,12 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
   `statusVersion` above 0 is skipped as malformed.
 - **Poison messages.** A body that is not JSON, not a CloudEvent 1.0 or not usable is logged and acknowledged; a second
   delivery would change nothing.
+- **Lines for a person.** What only a person can put right is one line of level error with `needsPerson: true`, on which
+  an alert can listen: a poison message, a parked event, a `WithdrawalFailed` for a withdrawal that was never debited or
+  that differs from its debit, a `MarketResolved` that contradicts the stored outcome, and a tenant whose schema is gone.
+  It comes once for each case, not at each try, and names no user: the ids in it lead to the rest. Only the lost schema is
+  named by every Pod, and again after every start, until it is back. A poison message is kept nowhere else, so its line has
+  `streamSequence` and `subject`, by which it can be read from the stream while the stream still holds it.
 - **Failures.** A use case that fails is delivered again after five seconds. The broker never drops a message (no
   delivery limit), so the consumer parks the one that fails at its twentieth delivery or later: it stores the body in
   `shared.parked_events` with the reason and acknowledges it, and the rest of the stream goes on. An event that fails
@@ -471,12 +478,17 @@ platform (prom-client 15).
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
 | `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
+| `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `trading_trades_total` | counter | `kind` |
 | `trading_orders_refused_total` | counter | `kind`, `reason`, `market_status` |
+| `outbox_oldest_event_age_seconds` | gauge | none |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` |
 | `db_pool_waiting_clients` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
+- `status_code` `499` is a request whose connection closed before its answer was complete, with the time until then: the
+  user closed the page, or the gateway or a calling service stopped waiting. The work goes on: an order whose client is
+  gone is executed all the same, and a repeat with the same `Idempotency-Key` gets its answer.
 - The HTTP series cover the public and the internal port. **gRPC calls are not in them**: a debit over gRPC shows only
   in the logs.
 - `route` is the route's template (`/v1/trading/orders`), or `unmatched` when no route matched, so an id or a raw URL
@@ -495,6 +507,10 @@ platform (prom-client 15).
   `market_not_open` and the refusal is about the status, else `none`. A trade that ended with `503 database_unavailable`
   is in neither counter, because it may have been executed; it is in the HTTP series. A request refused before the use case runs (no
   token, not a trader, a body the schema rejects) is only in the HTTP series.
+- `outbox_oldest_event_age_seconds` says whether the events get out: how long the first unpublished one has waited, 0 or
+  below a second as a rule. While it grows, the other services hear nothing of trades, settlements and refunds. The
+  database is asked at every scrape, also while the relay hangs; when it does not answer within a second, the series is
+  missing from that scrape and the others are there. Every Pod reports the same outbox.
 - The two pool series are read at every scrape and exist only with a database.
 
 In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the container port `metrics` and the Pod annotations

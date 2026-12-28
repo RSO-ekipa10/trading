@@ -348,6 +348,7 @@ describe("shared tables", () => {
   it("hands out unpublished outbox rows in the order of writing, then tracks their fate", async () => {
     const { store } = await setup();
     const rows = store.repositories.outbox;
+    expect(await rows.oldestWaiting()).toBeNull();
     await rows.add(outboxMessage("e2", later(20)));
     await rows.add(outboxMessage("e1", later(10)));
     await rows.add(outboxMessage("e3", later(30)));
@@ -356,7 +357,9 @@ describe("shared tables", () => {
     expect(batch.map((row) => row.id)).toEqual(["e2", "e1"]);
     expect(batch[0]).toMatchObject({ publishedAt: null, attempts: 0, lastError: null });
 
+    expect(await rows.oldestWaiting()).toEqual(later(20));
     await rows.markPublished("e2", later(40));
+    expect(await rows.oldestWaiting()).toEqual(later(10));
     await rows.markFailed("e1", "broker down");
     await rows.markFailed("e1", "broker still down");
     await rows.markPublished("missing", later(40));

@@ -6,7 +6,8 @@ import type { Applied, MarketState } from "../domain/market-state.js";
 import { decideRefundSettlement, decideSettlement } from "../domain/settlement.js";
 import { guardDomain } from "./errors.js";
 import type { TenantRepositories, UseCaseDeps } from "./ports.js";
-import { MARKET_EVENTS_CONSUMER, eventContext, eventMeta, outboxMessage, tenantOfEvent, withConflictRetry } from "./support.js";
+import { MARKET_EVENTS_CONSUMER, eventContext, eventMeta, handledOnce, outboxMessage, tenantOfEvent } from "./support.js";
+import type { Handled } from "./support.js";
 import type { MarketEventResult, RecordMarketEventUseCase } from "./use-cases.js";
 
 /** The copy after the event, under markets' version rule: an event with a version no higher than the copy's changes nothing. */
@@ -34,36 +35,35 @@ export class RecordMarketEvent implements RecordMarketEventUseCase {
     const tenant = await tenantOfEvent(store, MARKET_EVENTS_CONSUMER, notice, clock.now());
     const { marketId } = notice.facts;
 
-    const result = tenant === null ? "duplicate" : await withConflictRetry(() => tenant.transaction((repositories) => this.handle(repositories, notice)));
+    const result = tenant === null ? "duplicate" : await handledOnce(logger, () => tenant.transaction((repositories) => this.handle(repositories, notice)));
     logger.info({ tenantId: notice.tenantId, marketId, eventId: notice.eventId, kind: notice.kind, result, correlationId: notice.correlationId }, "Market event processed");
     return result;
   }
 
-  private async handle(repositories: TenantRepositories, notice: MarketEventNotice): Promise<MarketEventResult> {
+  private async handle(repositories: TenantRepositories, notice: MarketEventNotice): Promise<Handled<MarketEventResult>> {
     const now = this.deps.clock.now();
     const fresh = await repositories.inbox.record({ consumer: MARKET_EVENTS_CONSUMER, eventId: notice.eventId, eventType: notice.eventType, processedAt: now });
-    if (!fresh) return "duplicate";
+    if (!fresh) return { result: "duplicate" };
 
     const applied = await this.updateCopy(repositories, notice, now);
     const { marketId } = notice.facts;
 
     if (notice.kind === "market_opened") {
-      if (applied.kind === "stale") return applied.kind;
+      if (applied.kind === "stale") return { result: applied.kind };
       // A market belongs to one tenant for good; funding registers it in the same order.
       const owner = await repositories.marketDirectory.register(marketId, notice.tenantId, now);
       if (owner !== notice.tenantId) throw new Error(`The market ${marketId} is registered for another tenant than ${notice.tenantId}`);
-      return applied.kind;
+      return { result: applied.kind };
     }
 
     if (applied.kind !== "stale") await repositories.botOrders.clear(marketId);
     if (notice.kind === "market_resolved") {
-      this.reportContradiction(notice, applied);
-      if (needsSettlement(applied.state)) {
-        await this.settle(repositories, applied.state, notice, now);
-        return "settled";
-      }
+      const forPerson = this.contradiction(notice, applied);
+      if (!needsSettlement(applied.state)) return { result: applied.kind, forPerson };
+      await this.settle(repositories, applied.state, notice, now);
+      return { result: "settled", forPerson };
     }
-    return applied.kind;
+    return { result: applied.kind };
   }
 
   /** Reads the copy under its lock, applies the event and stores the result; an insert that loses a race is retried on the winner. */
@@ -88,15 +88,15 @@ export class RecordMarketEvent implements RecordMarketEventUseCase {
 
   /**
    * Markets resolves a market once, so a second MarketResolved with another outcome breaks its contract. It changes
-   * nothing, because the ledger settles the outcome that is stored, and is logged as an error.
+   * nothing, because the ledger settles the outcome that is stored, and is logged for a person.
    */
-  private reportContradiction(notice: MarketEventNotice, applied: Applied): void {
-    if (notice.kind !== "market_resolved" || applied.kind !== "stale") return;
+  private contradiction(notice: Extract<MarketEventNotice, { kind: "market_resolved" }>, applied: Applied): Handled<MarketEventResult>["forPerson"] {
+    if (applied.kind !== "stale") return undefined;
     const { outcome: stored, version: storedVersion } = applied.state;
     const { marketId, outcome: eventOutcome, version: eventVersion } = notice.facts;
-    if (stored === null || stored === eventOutcome) return;
-    this.deps.logger.error(
-      {
+    if (stored === null || stored === eventOutcome) return undefined;
+    return {
+      fields: {
         tenantId: notice.tenantId,
         marketId,
         eventId: notice.eventId,
@@ -106,8 +106,8 @@ export class RecordMarketEvent implements RecordMarketEventUseCase {
         eventVersion,
         correlationId: notice.correlationId,
       },
-      "A MarketResolved contradicts the market's outcome; ignored",
-    );
+      message: "A MarketResolved contradicts the market's outcome; ignored",
+    };
   }
 
   /**

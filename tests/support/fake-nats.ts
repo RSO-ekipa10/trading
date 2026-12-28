@@ -207,7 +207,7 @@ export class FakeNats {
     for (let pull = consumer.pulls[0]; pull !== undefined && consumer.waiting.length > 0; pull = consumer.pulls[0]) {
       const message = consumer.waiting[0] as Message;
       const number = this.delivered + 1;
-      if (!pull.send(message, `$JS.ACK.${streamName}.${name}.1.1.${number}.0.${consumer.waiting.length - 1}`)) {
+      if (!pull.send(message, `$JS.ACK.${streamName}.${name}.1.${number}.${number}.0.${consumer.waiting.length - 1}`)) {
         consumer.pulls.shift();
         continue;
       }

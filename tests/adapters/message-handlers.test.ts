@@ -43,7 +43,7 @@ describe("a message that is not an event trading acts on", () => {
 
     expect(await handle(encode("{ not json"), w)).toEqual({ kind: "ack" });
 
-    expect(w.logger.lines).toEqual([{ level: "warn", fields: { bytes: 10 }, message: `A message of the ${stream} stream is not JSON; it is acknowledged and skipped` }]);
+    expect(w.logger.lines).toEqual([{ level: "error", fields: { bytes: 10, needsPerson: true }, message: `A message of the ${stream} stream is not JSON; it is acknowledged and skipped` }]);
   });
 
   it.each(Object.entries(handlers))("acknowledges a well-formed event of another type on the %s stream at info level", async (stream, handle) => {
@@ -52,16 +52,29 @@ describe("a message that is not an event trading acts on", () => {
     expect(await handle(encode(event("si.chance.other.Something.v1", {})), w)).toEqual({ kind: "ack" });
 
     expect(w.logger.lines).toHaveLength(1);
+    expect(w.logger.lines[0]?.fields).not.toHaveProperty("needsPerson");
     expect(w.logger.lines[0]).toMatchObject({ level: "info", message: `A message of the ${stream} stream is not an event trading acts on; it is acknowledged and skipped` });
   });
 
-  it("acknowledges an event of the right type with unusable data at warn level, and changes nothing", async () => {
+  it("says where in the stream a message is that nothing else keeps, and tells the trace that it failed", async () => {
+    const w = world();
+    const delivery = { streamSequence: 42, subject: "chance.markets.MarketOpened.t", event: vi.fn(), failed: vi.fn() };
+
+    await handleMarketMessage(encode("{ not json"), w.market, w.logger, delivery);
+    await handleMarketMessage(encode(event(MARKET_OPENED_TYPE, {})), w.market, w.logger, delivery);
+
+    expect(w.logger.lines).toHaveLength(2);
+    for (const { fields } of w.logger.lines) expect(fields).toMatchObject({ streamSequence: 42, subject: "chance.markets.MarketOpened.t", needsPerson: true });
+    expect(delivery.failed).toHaveBeenCalledTimes(2);
+  });
+
+  it("acknowledges an event of the right type with unusable data, asks for a person, and changes nothing", async () => {
     const w = world();
     const broken = event(MARKET_OPENED_TYPE, { marketId: "not-a-uuid" });
 
     expect(await handleMarketMessage(encode(broken), w.market, w.logger)).toEqual({ kind: "ack" });
 
-    expect(w.logger.lines[0]).toMatchObject({ level: "warn", message: "A message of the MARKETS stream is not a usable event; it is acknowledged and skipped" });
+    expect(w.logger.lines[0]).toMatchObject({ level: "error", fields: { needsPerson: true }, message: "A message of the MARKETS stream is not a usable event; it is acknowledged and skipped" });
     expect(w.store.snapshot().tenants).toEqual([]);
   });
 });
@@ -96,14 +109,15 @@ describe("tenant events", () => {
     ]);
   });
 
-  it("acknowledges a status event without a usable version at warn level, and changes nothing", async () => {
+  it("acknowledges a status event without a usable version, asks for a person, and changes nothing", async () => {
     const w = world();
 
     for (const data of [{}, { statusVersion: 0 }, { statusVersion: "2" }]) {
       expect(await handleTenantMessage(encode(event(TENANT_SUSPENDED_TYPE, data)), w, w.logger)).toEqual({ kind: "ack" });
     }
 
-    expect(w.logger.lines.map((line) => line.level)).toEqual(["warn", "warn", "warn"]);
+    expect(w.logger.lines).toHaveLength(3);
+    for (const line of w.logger.lines) expect(line).toMatchObject({ level: "error", fields: { needsPerson: true } });
     expect(w.store.snapshot()).toMatchObject({ tenants: [], tenantStatuses: {} });
   });
 
@@ -173,6 +187,7 @@ describe("payment events", () => {
 
     expect(await handlePaymentMessage(encode(deposit), failing, w.logger)).toEqual({ kind: "nak", reason: "Error: deadlock", busy: false });
     expect(w.logger.lines[0]).toMatchObject({ level: "error", message: "A payment event could not be processed; it will be delivered again" });
+    expect(w.logger.lines[0]?.fields).not.toHaveProperty("needsPerson");
   });
 });
 
@@ -264,7 +279,8 @@ describe("settleMessage", () => {
     ]);
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.nak).not.toHaveBeenCalled();
-    expect(logger.lines[0]).toMatchObject({ level: "error", fields: { reason: "boom", streamSequence: 42 } });
+    expect(logger.lines[0]).toMatchObject({ level: "error", fields: { reason: "boom", streamSequence: 42, needsPerson: true } });
+    expect(logger.lines).toHaveLength(1);
   });
 
   it.each([20, 500])("never parks an event that met a busy service, on delivery %i", async (deliveries) => {
@@ -285,5 +301,6 @@ describe("settleMessage", () => {
     expect(message.ack).not.toHaveBeenCalled();
     expect(message.nak).toHaveBeenCalledWith(5000);
     expect(logger.lines[0]).toMatchObject({ level: "error", message: "An event could not be parked; it will be delivered again" });
+    expect(logger.lines[0]?.fields).not.toHaveProperty("needsPerson");
   });
 });

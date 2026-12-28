@@ -63,7 +63,8 @@ paths:
 
         A creator without an account in the tenant has a balance of 0 and gets `409 insufficient_credits`, not `404`.
         If trading has not yet seen the tenant's TenantCreated event (for instance a tenant created before the consumer
-        existed), the first call from markets provisions the tenant, so `503 tenant_not_ready` is never returned here.
+        existed), the first call from markets provisions the tenant. `503 tenant_not_ready` is rare: the tenant is known, but
+        its tables are still being brought up to date after an update of trading.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -173,7 +174,8 @@ paths:
 
         Trading remembers the tenant of each `withdrawalId` across all tenants. The same `withdrawalId` with another
         `tenantId` gets `422` and is never debited twice. A tenant trading does not know is provisioned by the first
-        call from payments, so `tenant_not_ready` does not occur.
+        call from payments. `503 tenant_not_ready` is rare: the tenant is known, but its tables are still being brought up to
+        date after an update of trading, and nothing was debited.
 
         The same debit is offered over gRPC on port 8082 (`trading-debit.proto`). Both share one idempotency store, so a
         call may be repeated over the other transport and gets the stored result.
@@ -630,10 +632,11 @@ components:
     ServiceUnavailable:
       description: |
         The outcome is not final. Repeat the identical request after the `Retry-After` time. Possible codes are
-        `identity_provider_unavailable`, `concurrent_update` and `database_unavailable` (the service's database is out of
-        reach or too busy). After the last one the request may have taken effect all the same, so it is never a refusal:
-        the repeat gets the stored result and changes nothing twice. A tenant that trading has not seen is provisioned on
-        its first call from markets or payments, so this port never answers `tenant_not_ready`.
+        `identity_provider_unavailable`, `concurrent_update`, `tenant_not_ready` and `database_unavailable` (the service's
+        database is out of reach or too busy). After the last one the request may have taken effect all the same, so it is
+        never a refusal: the repeat gets the stored result and changes nothing twice. A tenant that trading has not seen is
+        provisioned on its first call from markets or payments; `tenant_not_ready` means one that is known and whose tables
+        are still being brought up to date after an update of trading.
       headers:
         Retry-After:
           schema:
@@ -659,6 +662,14 @@ components:
                 detail: The accounts changed while the request was decided; try again
                 instance: /v1/internal/debits
                 code: concurrent_update
+            tenant_not_ready:
+              value:
+                type: urn:chance:problem:tenant-not-ready
+                title: Service Unavailable
+                status: 503
+                detail: The tenant is being set up in this service; try again shortly
+                instance: /v1/internal/market-funding
+                code: tenant_not_ready
             database_unavailable:
               value:
                 type: urn:chance:problem:database-unavailable

@@ -2,6 +2,7 @@ import type { JWTVerifyGetKey } from "jose";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
+import { registerOutboxAge } from "./adapters/metrics/outbox-age.js";
 import { countTrades } from "./adapters/metrics/trading-metrics.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
 import type { ConsumerSpec, JetStreamConsumerOptions } from "./adapters/nats/jetstream-consumer.js";
@@ -9,6 +10,7 @@ import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { MIGRATIONS_DIRS, runMigrations } from "./adapters/postgres/migrate.js";
+import { MissingSchemas } from "./adapters/postgres/missing-schemas.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { SchemaRecheck } from "./adapters/postgres/schema-recheck.js";
 import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
@@ -112,9 +114,9 @@ function natsConsumers(
   const park = (event: ParkedEvent): Promise<void> => store.repositories.parkedEvents.park(event);
   const consumer = (spec: ConsumerSpec, handle: JetStreamConsumerOptions["handle"]): JetStreamConsumer => new JetStreamConsumer({ url, spec, handle, park, logger });
   return [
-    consumer(TENANTS_CONSUMER, (data, handling) => handleTenantMessage(data, { provision: useCases.provisionTenant, changeStatus: useCases.changeTenantStatus }, logger, handling)),
-    consumer(MARKETS_CONSUMER, (data, handling) => handleMarketMessage(data, useCases.recordMarketEvent, logger, handling)),
-    consumer(PAYMENTS_CONSUMER, (data, handling) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger, handling)),
+    consumer(TENANTS_CONSUMER, (data, delivery) => handleTenantMessage(data, { provision: useCases.provisionTenant, changeStatus: useCases.changeTenantStatus }, logger, delivery)),
+    consumer(MARKETS_CONSUMER, (data, delivery) => handleMarketMessage(data, useCases.recordMarketEvent, logger, delivery)),
+    consumer(PAYMENTS_CONSUMER, (data, delivery) => handlePaymentMessage(data, useCases.recordPaymentEvent, logger, delivery)),
   ];
 }
 
@@ -186,7 +188,8 @@ async function main(): Promise<void> {
   });
 
   // One registry for both applications; the service calls of the internal port have no tenant label.
-  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, version: config.version, pool: pool ?? undefined });
+  registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });
 
   const events = { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps), changeTenantStatus: new ChangeTenantStatus(deps) };
   const consumers = natsConsumers(config.natsUrl, store, events, logger);
@@ -236,9 +239,11 @@ async function main(): Promise<void> {
   // Callers of the internal port retry, and none of their requests can be served before the schema is there.
   let recheck: SchemaRecheck | null = null;
   if (pool !== null) {
-    await migrateWhenReachable({ migrate: () => runMigrations(pool, logger), logger });
+    // Shared by all the runs, so that a lost schema is reported once and not at each of them.
+    const missing = new MissingSchemas(logger);
+    await migrateWhenReachable({ migrate: () => runMigrations(pool, logger, MIGRATIONS_DIRS, undefined, missing), logger });
     // On the service's own pool, because the database role has no connection to spare while two Pods run.
-    recheck = new SchemaRecheck((signal) => runMigrations(pool, logger, MIGRATIONS_DIRS, signal), logger);
+    recheck = new SchemaRecheck((signal) => runMigrations(pool, logger, MIGRATIONS_DIRS, signal, missing), logger);
     recheck.start();
   }
   await grantSeedCredits(config, store, new GrantCredits(deps), logger);
