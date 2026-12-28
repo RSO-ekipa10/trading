@@ -22,6 +22,7 @@ import type { TenantCreatedNotice, TenantStatusNotice } from "../../src/domain/t
 import type { EventPublisher, ParkedEvent } from "../../src/usecases/ports.js";
 import type { ChangeTenantStatusResult, MarketEventResult, PaymentEventResult, ProvisionTenantResult } from "../../src/usecases/use-cases.js";
 import { MARKET_1, RecordingLogger, TENANT_A, TENANT_B, TRADER, TestClock } from "../support/fakes.js";
+import { ownPorts } from "../support/ports.js";
 import { CREDIT, createCore, trader } from "../usecases/core.js";
 
 // Needs a Docker daemon (npm run test:integration). The adapters in src/adapters/nats are calls to the broker's stream
@@ -33,10 +34,11 @@ let nc: NatsConnection;
 let jsm: JetStreamManager;
 let js: JetStreamClient;
 
-async function startBroker(): Promise<StartedTestContainer> {
+/** A broker with an empty disk, on the given port of this machine or on any. */
+async function startBroker(port?: number): Promise<StartedTestContainer> {
   return new GenericContainer("nats:2.15.2-alpine")
     .withCommand(["-js"])
-    .withExposedPorts(4222)
+    .withExposedPorts(port === undefined ? 4222 : { container: 4222, host: port })
     .withWaitStrategy(Wait.forLogMessage(/Server is ready/))
     .start();
 }
@@ -104,11 +106,11 @@ describe("NatsEventPublisher", () => {
     await publisher.close();
   });
 
-  it("makes the stream TRADING on first use: its subjects, file storage and the configured max age", async () => {
+  it("makes the stream TRADING on first use: its subjects, file storage, the configured max age and a size limit that refuses new messages", async () => {
     await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(1)), eventId(1));
 
     const { config } = await jsm.streams.info(STREAM_NAME);
-    expect(config).toMatchObject({ name: "TRADING", subjects: ["chance.trading.>"], storage: "file", max_age: nanos(MAX_AGE_MS) });
+    expect(config).toMatchObject({ name: "TRADING", subjects: ["chance.trading.>"], storage: "file", max_age: nanos(MAX_AGE_MS), max_bytes: 402_653_184, discard: "new" });
   });
 
   it("stores the event as JSON under its subject with the event id as message id, and drops a repeated id", async () => {
@@ -128,7 +130,7 @@ describe("NatsEventPublisher", () => {
     await jsm.streams.add({ name: STREAM_NAME, subjects: ["chance.trading.>"], max_age: nanos(1000) });
 
     await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(4)), eventId(4));
-    expect((await jsm.streams.info(STREAM_NAME)).config.max_age).toBe(nanos(MAX_AGE_MS));
+    expect((await jsm.streams.info(STREAM_NAME)).config).toMatchObject({ max_age: nanos(MAX_AGE_MS), max_bytes: 402_653_184, discard: "new" });
 
     await publisher.close();
     await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(5)), eventId(5));
@@ -143,6 +145,32 @@ describe("NatsEventPublisher", () => {
       expect((await jsm.streams.info(STREAM_NAME)).config.max_age, `${String(days)} days`).toBe(nanos(streamMaxAgeMs(days)));
       await restarted.close();
     }
+  });
+
+  it("makes the stream again after it vanished, at the publish after the one that found out", async () => {
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(20)), eventId(20));
+    await jsm.streams.delete(STREAM_NAME);
+
+    await expect(publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(21)), eventId(21))).rejects.toThrow();
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(21)), eventId(21));
+
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(1);
+  });
+
+  it("lets no late refusal of the old connection close the new one", async () => {
+    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(30)), eventId(30));
+    await jsm.streams.delete(STREAM_NAME);
+    const ids = Array.from({ length: 20 }, (_, n) => eventId(31 + n));
+
+    await Promise.all(
+      ids.map(async (id) => {
+        const attempt = (): Promise<void> => publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(id), id);
+        await expect(attempt()).rejects.toThrow();
+        await attempt();
+      }),
+    );
+
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(ids.length);
   });
 
   it("refuses a publish while the broker cannot be reached, so the row stays in the outbox", async () => {
@@ -224,6 +252,34 @@ describe("OutboxRelay through NatsEventPublisher", () => {
 
     expect(await new OutboxRelay({ store, publisher, clock, logger, pollMs: 5, streamMaxAgeMs: MAX_AGE_MS }).runOnce()).toEqual({ published: 1, failed: false });
     expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(1);
+  });
+});
+
+describe("OutboxRelay and a full stream", () => {
+  it("keeps the event as unsent, however often it is refused, and sends it once there is room", async () => {
+    await dropStream(STREAM_NAME);
+    const store = new MemoryStore();
+    const clock = new TestClock();
+    const publisher = new NatsEventPublisher(url, new RecordingLogger(), MAX_AGE_MS);
+    const relay = new OutboxRelay({ store, publisher, clock, logger: new RecordingLogger(), pollMs: 5, streamMaxAgeMs: MAX_AGE_MS });
+    try {
+      await publisher.ready();
+      await jsm.streams.update(STREAM_NAME, { max_bytes: 1000 });
+      for (const id of [eventId(210), eventId(211)]) {
+        await store.repositories.outbox.add({ id, aggregateId: MARKET_1, subject: natsSubject("MarketFunded", TENANT_A), type: eventType("MarketFunded"), payload: fundedEvent(id), createdAt: clock.now() });
+      }
+
+      expect(await relay.runOnce()).toEqual({ published: 1, failed: true });
+      // More often than the deliveries after which a consumed event is parked.
+      for (let n = 0; n < 24; n += 1) expect(await relay.runOnce()).toEqual({ published: 0, failed: true });
+      const waiting = store.snapshot().outbox.find((row) => row.id === eventId(211));
+      expect(waiting).toMatchObject({ publishedAt: null, attempts: 25, lastError: "maximum bytes exceeded" });
+
+      await jsm.streams.purge(STREAM_NAME);
+      expect(await relay.runOnce()).toEqual({ published: 1, failed: false });
+    } finally {
+      await publisher.close();
+    }
   });
 });
 
@@ -476,6 +532,52 @@ describe("JetStreamConsumer", () => {
   });
 });
 
+describe("a broker that comes back empty", () => {
+  it("gets the events of the outbox and delivers those of the other services, with no restart of the service", async () => {
+    const { ports, release } = await ownPorts();
+    const [port = 0] = ports;
+    const address = `nats://127.0.0.1:${String(port)}`;
+    const store = new MemoryStore();
+    const clock = new TestClock();
+    const logger = new RecordingLogger();
+    const publisher = new NatsEventPublisher(address, logger, MAX_AGE_MS);
+    const relay = new OutboxRelay({ store, publisher, clock, logger, pollMs: 20, maxBackoffMs: 200, streamMaxAgeMs: MAX_AGE_MS });
+    const handler = new ScriptedHandler();
+    const consumer = new JetStreamConsumer({ logger, url: address, spec: MARKETS_CONSUMER, handle: handler.handle, park: () => Promise.reject(new Error("not expected")), reconnectDelayMs: 50 });
+    const written = (id: string) => store.repositories.outbox.add({ id, aggregateId: MARKET_1, subject: natsSubject("MarketFunded", TENANT_A), type: eventType("MarketFunded"), payload: fundedEvent(id), createdAt: clock.now() });
+    const allSent = (): boolean => store.snapshot().outbox.every((row) => row.publishedAt !== null);
+    /** What the markets service does with its own stream. */
+    const announce = async (body: string): Promise<void> => {
+      const markets = await connect({ servers: address });
+      await (await jetstreamManager(markets)).streams.add({ name: "MARKETS", subjects: ["chance.markets.>"] });
+      await jetstream(markets).publish(`chance.markets.MarketClosed.${TENANT_A}`, new TextEncoder().encode(body));
+      await markets.close();
+    };
+
+    let own = await startBroker(port);
+    try {
+      relay.start();
+      consumer.start();
+      await written(eventId(300));
+      await announce("before");
+      await until(() => allSent() && handler.bodies.length === 1);
+
+      await own.stop();
+      own = await startBroker(port);
+      await written(eventId(301));
+      await announce("after");
+      await until(() => allSent() && handler.bodies.length === 2, 60_000);
+
+      expect(handler.bodies).toEqual(["before", "after"]);
+    } finally {
+      await Promise.all([consumer.stop(), relay.stop()]);
+      await publisher.close();
+      await own.stop();
+      await release();
+    }
+  }, 120_000);
+});
+
 /** The real handlers on the real consumers, wired as main.ts wires them. */
 describe("the message handlers on the consumers", () => {
   let logger: RecordingLogger;
@@ -501,6 +603,26 @@ describe("the message handlers on the consumers", () => {
     data,
   });
   const ackFloor = async (stream: string): Promise<number> => (await jsm.consumers.info(stream, "trading")).ack_floor.stream_seq;
+
+  it("change nothing when a consumer that vanished under a message is made again and reads the whole stream once more", async () => {
+    await jsm.streams.add({ name: "PAYMENTS", subjects: ["chance.payments.>"] });
+    const core = await createCore();
+    const results: PaymentEventResult[] = [];
+    const record = {
+      execute: async (notice: PaymentEventNotice): Promise<PaymentEventResult> => {
+        const result = await core.useCases.recordPaymentEvent.execute(notice);
+        // Gone before the next message is asked for, so nobody answers that request.
+        if (results.push(result) === 1) await jsm.consumers.delete("PAYMENTS", "trading");
+        return result;
+      },
+    };
+    wire(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, record, logger));
+    await send(`chance.payments.DepositSucceeded.${TENANT_A}`, cloudEvent(DEPOSIT_SUCCEEDED_TYPE, 60, TENANT_A, { depositId: eventId(61), userId: TRADER, amount: 25, currency: "EUR", succeededAt: "2026-11-01T10:00:00.000Z" }));
+    await until(() => results.length === 2);
+
+    expect(results).toEqual(["credited", "duplicate"]);
+    expect((await core.useCases.getPortfolio.execute({ actor: trader() })).balanceMicro).toBe(25 * CREDIT);
+  });
 
   it("hand TenantCreated to the provisioning use case", async () => {
     await jsm.streams.add({ name: "TENANTS", subjects: ["chance.tenants.>"] });

@@ -1,16 +1,17 @@
-import { errors, jwtVerify } from "jose";
+import { jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { TradingRole } from "../usecases/ports.js";
 import { TRADERS_ONLY_MESSAGE } from "../usecases/support.js";
 import { isTenantId } from "../domain/tenant.js";
 import { HttpError } from "./problems.js";
+import { failedToGetKeys } from "./signing-keys.js";
 
 /** What checking a bearer token takes. */
 export interface BearerOptions {
   issuer: string;
   audience: string;
-  /** Finds the signing key of a token: the identity provider's key set in production, a local key in tests. */
+  /** Finds the signing key of a token: signingKeys() in production, a local key in tests. */
   getKey: JWTVerifyGetKey;
 }
 
@@ -89,23 +90,12 @@ class KeySetError extends Error {
   }
 }
 
-/**
- * Whether the key resolver failed to get the key set, as opposed to finding the token wrong. That covers a timeout, an
- * unreadable key set, a bad HTTP answer (jose reports the last two with its base error class) and anything that is no
- * jose error (a network failure is a TypeError). An unknown or ambiguous key id is a subclass of JOSEError and counts
- * against the token.
- */
-function failedToFetchKeys(error: unknown): boolean {
-  if (!(error instanceof errors.JOSEError)) return true;
-  return error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid || error.code === errors.JOSEError.code;
-}
-
 function withKeyFailuresMarked(getKey: JWTVerifyGetKey): JWTVerifyGetKey {
   return async (header, token) => {
     try {
       return await getKey(header, token);
     } catch (error) {
-      throw failedToFetchKeys(error) ? new KeySetError(error) : error;
+      throw failedToGetKeys(error) ? new KeySetError(error) : error;
     }
   };
 }

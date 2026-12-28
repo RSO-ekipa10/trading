@@ -178,6 +178,7 @@ export class JetStreamConsumer {
     this.messages = messages;
     this.failures = 0;
     this.latestOutcome = "read";
+    void this.endWhenNobodyAnswers(messages);
     // stop() may have run while this was being set up, when there was nothing to stop yet.
     if (this.stopping) messages.stop();
     logger.info({ stream: spec.stream, durable: spec.durable, filters: spec.filterSubjects }, "Consuming events");
@@ -196,6 +197,16 @@ export class JetStreamConsumer {
       }
     } finally {
       this.messages = null;
+    }
+  }
+
+  /**
+   * A consumer that vanished while a message was handled is not there for the next request. The client then asks again at
+   * once and for ever, and each answer passes for a sign of life; so the reading ends here and the loop makes it again.
+   */
+  private async endWhenNobodyAnswers(messages: ConsumerMessages): Promise<void> {
+    for await (const { type } of messages.status()) {
+      if (type === "no_responders") messages.stop(new Error("Nobody answers for the consumer; it is gone"));
     }
   }
 

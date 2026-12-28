@@ -138,8 +138,8 @@ from the request.
   so the key can be used again once the cause is gone.
 - `403 tenant_suspended` on an order or a sale: the organization is suspended (see "Suspended organizations").
 - `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
-- `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
-  (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
+- `503` with `Retry-After`: the request may simply be repeated. The token's signing key is not at hand and cannot be fetched
+  (`identity_provider_unavailable`; keys once fetched stay in use for an hour while the identity provider is away), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
   changing under the request (`concurrent_update`), trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`) or
   the database is out of reach or too busy (`database_unavailable`). After the last one an order or a sale may have been
   executed, because the answer to its commit can be what got lost: the repeat with the same `Idempotency-Key` gets the
@@ -361,9 +361,13 @@ if and only if they do. The relay in the service reads the outbox and publishes 
 - **At least once.** A crash between the publish and the mark sends the row again. The event id is the message id, which
   the broker drops inside its two minute duplicate window, and it is the id every consumer keeps in its inbox.
 - **Broker down.** The service starts and serves without NATS: the connection is made on first use and again after a
-  failure, and the events wait in the outbox.
-- **Retention.** The stream is created, or brought to `STREAM_MAX_AGE_DAYS`, on every connection (a shorter age deletes
-  older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
+  failure, and the events wait in the outbox. A stream that is gone (a broker that came back with an empty disk) is made
+  again: the publish that finds nobody gives the connection up, and the next try opens one.
+- **Size.** The stream holds at most 384 MiB, which the broker sets aside from its store of 1 GiB, so a flood of trades
+  takes no room from the other services. A full stream refuses new messages: the events wait in the outbox, and the relay
+  tries again until older messages have passed the max age.
+- **Retention.** The stream is created, or brought to its size and `STREAM_MAX_AGE_DAYS`, on every connection (a shorter
+  age deletes older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
   and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay.
 
 Without `NATS_URL` (a local run) the events are logged and not kept.
@@ -403,6 +407,8 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
   a `TenantSuspended` published while an older one was running is not delivered.
 - **Start order.** The service serves without the broker. A stream that does not exist yet (its owner starts later), a
   refused connection or a consumer that cannot be made is logged and tried again every five seconds.
+- **A vanished stream or consumer.** The reading ends, and the consumer is made again as at the start. It then reads the
+  stream from its first message once more, and the inbox turns away what was handled before.
 - **A refused consumer.** While the broker refuses a consumer that has not read since the start (its settings clash with
   what the broker holds), the Pod is not ready, so a rollout stops there and the version before goes on. A broker that
   is away or busy, a missing stream and a consumer that has read before do not count. Until the first attempt of every
