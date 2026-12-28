@@ -4,6 +4,7 @@ import type pg from "pg";
 import { quoteIdentifier, tenantSchemaName } from "../../domain/tenant.js";
 import type { Logger } from "../../usecases/ports.js";
 import { inTransaction, thenUnlock, withClient } from "./connection.js";
+import { MissingSchemas } from "./missing-schemas.js";
 
 /**
  * Advisory lock of everything that changes schemas: a startup migration holds it for its whole run and a transaction
@@ -162,10 +163,16 @@ async function hasEveryFile(db: Db, schema: string, files: readonly MigrationFil
  * holding the migration lock throughout. Instances that start together take turns, and those after the first find
  * nothing left to do. Each schema is one transaction, so a failing file leaves that schema as it was. What fails for one
  * tenant fails the run, but only after all others have had their turn. A registered tenant whose schema is gone is left
- * alone: a new one would look like a tenant without any credits. An aborted `signal` ends the run after the tenant it is
- * at.
+ * alone: a new one would look like a tenant without any credits. `missing` reports it, and runs that share it report it
+ * once. An aborted `signal` ends the run after the tenant it is at.
  */
-export async function runMigrations(pool: pg.Pool, logger: Logger, folders: MigrationFolders = MIGRATIONS_DIRS, signal?: AbortSignal): Promise<MigrationReport> {
+export async function runMigrations(
+  pool: pg.Pool,
+  logger: Logger,
+  folders: MigrationFolders = MIGRATIONS_DIRS,
+  signal?: AbortSignal,
+  missing = new MissingSchemas(logger),
+): Promise<MigrationReport> {
   const sharedFiles = await readMigrationFiles(folders.shared);
   const tenantFiles = await readMigrationFiles(folders.tenant);
   const report: MigrationReport = { shared: [], tenants: {} };
@@ -186,9 +193,10 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, folders: Migr
       for (const { schema, there } of registered.rows) {
         if (signal?.aborted) break;
         if (!there) {
-          logger.error({ schema }, "The schema of a registered tenant is gone or incomplete; it has to be restored");
+          missing.found(schema);
           continue;
         }
+        missing.restored(schema);
         try {
           const done = await inTransaction(client, discard, () => migrateSchema(client, { schema, kind: "tenant", create: false }, tenantFiles, logger));
           if (done.length > 0) report.tenants[schema] = done;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MIGRATIONS_DIRS, provisionTenantSchema, readMigrationFiles, runMigrations, upgradeTenantSchema } from "../../src/adapters/postgres/migrate.js";
+import { MissingSchemas } from "../../src/adapters/postgres/missing-schemas.js";
 import { PostgresStore } from "../../src/adapters/postgres/postgres-store.js";
 import { tenantSchemaName } from "../../src/domain/tenant.js";
 import { TenantNotReady } from "../../src/usecases/errors.js";
@@ -110,6 +111,21 @@ describe("a run over all tenants", () => {
     expect(statements.at(-1)).toContain("pg_advisory_unlock");
   });
 
+  it("reports a schema that is gone once for all the runs that share the report, and again when it is lost anew", async () => {
+    const logger = new RecordingLogger();
+    const missing = new MissingSchemas(logger);
+    const runWith = (gone?: string) => runMigrations(databaseWith({ gone }).pool, logger, MIGRATIONS_DIRS, undefined, missing);
+    const reported = () => logger.lines.filter(({ level }) => level === "error").map(({ fields }) => fields);
+
+    await runWith("tenant_b");
+    await runWith("tenant_b");
+    expect(reported()).toEqual([{ schema: "tenant_b", needsPerson: true }]);
+
+    await runWith();
+    await runWith("tenant_b");
+    expect(reported()).toHaveLength(2);
+  });
+
   it("ends at once when it was the connection that failed", async () => {
     const lost = new Error("Connection terminated unexpectedly");
     const { pool } = databaseWith({ refuse: (_sql, schema) => (schema === "tenant_a" ? lost : null) });
@@ -136,7 +152,7 @@ describe("a run over all tenants", () => {
 
     expect(outcome).toEqual(["tenant_a", "tenant_c"]);
     expect(statements.join("\n")).not.toMatch(/CREATE SCHEMA IF NOT EXISTS "tenant_/);
-    expect(logger.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([{ schema: "tenant_b" }]);
+    expect(logger.lines.filter(({ level }) => level === "error").map(({ fields }) => fields)).toEqual([{ schema: "tenant_b", needsPerson: true }]);
   });
 
   it("ends after the tenant it is at once the signal is aborted", async () => {

@@ -303,7 +303,7 @@ every query that comes after it, those of the version still serving included; it
   try waits up to 3 seconds to connect and up to 25 for the lock while another Pod migrates, so all of them can take
   almost 11 minutes, and the startup probe of the chart waits longer than that. What fails for one tenant holds up no
   other: the rest are migrated first. A registered tenant whose schema is gone gets no empty one, since the loss has to
-  show: an error in the log names it.
+  show: one line of level error with `needsPerson: true` names it.
   All schemas are looked through again 30 seconds, 2 minutes and 10 minutes after the start, because a Pod of the older
   version may have made a new tenant during the update. The internal and the
   gRPC port and the background work (relay, consumers) start after the migrations.
@@ -409,6 +409,12 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
   `statusVersion` above 0 is skipped as malformed.
 - **Poison messages.** A body that is not JSON, not a CloudEvent 1.0 or not usable is logged and acknowledged; a second
   delivery would change nothing.
+- **Lines for a person.** What only a person can put right is one line of level error with `needsPerson: true`, on which
+  an alert can listen: a poison message, a parked event, a `WithdrawalFailed` for a withdrawal that was never debited or
+  that differs from its debit, a `MarketResolved` that contradicts the stored outcome, and a tenant whose schema is gone.
+  It comes once for each case, not at each try, and names no user: the ids in it lead to the rest. Only the lost schema is
+  named by every Pod, and again after every start, until it is back. A poison message is kept nowhere else, so its line has
+  `streamSequence` and `subject`, by which it can be read from the stream while the stream still holds it.
 - **Failures.** A use case that fails is delivered again after five seconds. The broker never drops a message (no
   delivery limit), so the consumer parks the one that fails at its twentieth delivery or later: it stores the body in
   `shared.parked_events` with the reason and acknowledges it, and the rest of the stream goes on. An event that fails

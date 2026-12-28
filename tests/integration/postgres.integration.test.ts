@@ -325,7 +325,7 @@ describe("tenant migrations", () => {
 
     expect(report.tenants[tenantSchemaName(other)]).toEqual(["900_after_loss.sql"]);
     expect(await tablesOf(tenantSchemaName(gone))).toEqual([]);
-    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: { schema: tenantSchemaName(gone) } }));
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: { schema: tenantSchemaName(gone), needsPerson: true } }));
   });
 
   it("provision a tenant once when many requests name it at the same time", async () => {

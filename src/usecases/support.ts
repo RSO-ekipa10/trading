@@ -8,7 +8,7 @@ import type { Side } from "../domain/units.js";
 import { isTenantId } from "../domain/tenant.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
 import { ConcurrentUpdate, Forbidden, LedgerConflict, NotFound, ValidationFailed } from "./errors.js";
-import type { Caller, IdGenerator, OutboxMessage, ServiceCaller, Store, TenantStore, TradingRole } from "./ports.js";
+import type { Caller, IdGenerator, Logger, OutboxMessage, ServiceCaller, Store, TenantStore, TradingRole } from "./ports.js";
 import type { BotMarket, Quote, SaleQuote } from "./use-cases.js";
 
 // --- Names: inbox consumers and idempotency scopes ---
@@ -174,6 +174,22 @@ export async function withConflictRetry<T>(transaction: () => Promise<T>, attemp
       if (tried >= attempts) throw new ConcurrentUpdate();
     }
   }
+}
+
+// --- What only a person can put right ---
+
+/** What handling an event came to, and the log line for a person when only a person can put something right. */
+export type Handled<Result> = { result: Result; forPerson?: { fields: object; message: string } };
+
+/**
+ * Runs the transaction of an event and logs its line for a person after the commit: a transaction that is decided again
+ * or rolled back writes none, so the alert on `needsPerson` counts each case once. When the answer to the commit is lost
+ * or the process ends right after it, there is no line: the event comes again as a duplicate, which has none.
+ */
+export async function handledOnce<Result>(logger: Logger, transaction: () => Promise<Handled<Result>>): Promise<Result> {
+  const { result, forPerson } = await withConflictRetry(transaction);
+  if (forPerson !== undefined) logger.error({ ...forPerson.fields, needsPerson: true }, forPerson.message);
+  return result;
 }
 
 // --- Shapes shared by several use cases ---

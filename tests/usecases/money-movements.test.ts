@@ -255,7 +255,10 @@ describe("RecordPaymentEvent: failed withdrawals", () => {
 
     expect(balanceOf(core, TRADER)).toBe(100 * CREDIT);
     expect(balanceOf(core, "someone-else")).toBe(0);
-    expect(core.logger.lines.find((line) => line.level === "error")?.fields).toMatchObject({ eventUserId: "someone-else", debitedUserId: TRADER, eventAmount: 90, debitedMicro: 40 * CREDIT });
+    const [line, ...more] = core.logger.lines.filter(({ level }) => level === "error");
+    expect(line?.fields).toMatchObject({ withdrawalId: W1, sameUser: false, eventAmount: 90, debitedMicro: 40 * CREDIT, needsPerson: true });
+    expect(JSON.stringify(line)).not.toMatch(new RegExp(`someone-else|${TRADER}`));
+    expect(more).toEqual([]);
     expect(outboxOf(core)[0]?.payload.data).toMatchObject({ userId: TRADER, amount: 40 });
   });
 
@@ -267,16 +270,20 @@ describe("RecordPaymentEvent: failed withdrawals", () => {
     expect(balanceOf(core, TRADER)).toBe(100 * CREDIT);
   });
 
-  it("logs an error and changes nothing for a withdrawal that was never debited", async () => {
+  it("asks for a person once and changes nothing for a withdrawal that was never debited", async () => {
     const core = await createCore();
     await grant(core, TRADER, 10);
     const before = ledgerOf(core).length;
 
-    expect(await core.useCases.recordPaymentEvent.execute(withdrawalFailed(core, W2, TRADER, 5))).toBe("no_debit");
+    const notice = withdrawalFailed(core, W2, TRADER, 5);
+    expect(await core.useCases.recordPaymentEvent.execute(notice)).toBe("no_debit");
+    expect(await core.useCases.recordPaymentEvent.execute(notice)).toBe("duplicate");
 
     expect(ledgerOf(core)).toHaveLength(before);
     expect(outboxOf(core)).toEqual([]);
-    expect(core.logger.messages("error")).toEqual([expect.stringContaining("never debited")]);
+    const lines = core.logger.lines.filter(({ level }) => level === "error");
+    expect(lines).toEqual([{ level: "error", message: expect.stringContaining("never debited"), fields: expect.objectContaining({ withdrawalId: W2, needsPerson: true }) }]);
+    expect(JSON.stringify(lines)).not.toContain(TRADER);
   });
 
   it("fails on a debit that is not on a user stream, and rolls its inbox entry back", async () => {

@@ -232,7 +232,7 @@ describe("RecordMarketEvent: settlement", () => {
     expect(await core.useCases.recordMarketEvent.execute(marketResolved(core, "NO", { version: 4 }))).toBe("stale");
 
     expect(stateOf(core)).toMatchObject({ outcome: "YES", version: 3 });
-    expect(core.logger.lines.find((line) => line.level === "error")).toMatchObject({ message: expect.stringContaining("contradicts"), fields: { storedOutcome: "YES", eventOutcome: "NO", storedVersion: 3, eventVersion: 4 } });
+    expect(core.logger.lines.find((line) => line.level === "error")).toMatchObject({ message: expect.stringContaining("contradicts"), fields: { storedOutcome: "YES", eventOutcome: "NO", storedVersion: 3, eventVersion: 4, needsPerson: true } });
   });
 
   it("is stopped by the ledger's own keys even when the copy forgot that it settled", async () => {

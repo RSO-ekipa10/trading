@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ConcurrentUpdate, LedgerConflict, ValidationFailed } from "../../src/usecases/errors.js";
-import { CONFLICT_ATTEMPTS, pageSize, requestHash, stableStringify, withConflictRetry } from "../../src/usecases/support.js";
+import { CONFLICT_ATTEMPTS, handledOnce, pageSize, requestHash, stableStringify, withConflictRetry } from "../../src/usecases/support.js";
+import { RecordingLogger } from "../support/fakes.js";
 
 describe("withConflictRetry", () => {
   const lost = () => new LedgerConflict("version", "account:a");
@@ -61,5 +62,28 @@ describe("pageSize", () => {
     const refuse = () => pageSize(limit, 100, 500);
     expect(refuse).toThrow(ValidationFailed);
     expect(refuse).toThrow(expect.objectContaining({ fields: [{ field: "limit", message: "limit must be an integer from 1 to 500" }] }));
+  });
+});
+
+describe("handledOnce", () => {
+  const forPerson = { fields: { withdrawalId: "w-1" }, message: "Somebody has to look" };
+
+  it("writes the line for a person once, however often the transaction is decided again", async () => {
+    const logger = new RecordingLogger();
+    let tries = 0;
+    const result = await handledOnce(logger, () => {
+      tries += 1;
+      return tries < 3 ? Promise.reject(new LedgerConflict("version", "stream")) : Promise.resolve({ result: "done", forPerson });
+    });
+
+    expect([result, tries]).toEqual(["done", 3]);
+    expect(logger.lines).toEqual([{ level: "error", fields: { withdrawalId: "w-1", needsPerson: true }, message: "Somebody has to look" }]);
+  });
+
+  it("writes none when the transaction is rolled back or nothing needs a person", async () => {
+    const logger = new RecordingLogger();
+    await expect(handledOnce(logger, () => Promise.reject(new Error("rolled back")))).rejects.toThrow("rolled back");
+    expect(await handledOnce(logger, () => Promise.resolve({ result: "done" }))).toBe("done");
+    expect(logger.lines).toEqual([]);
   });
 });
