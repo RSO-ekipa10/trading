@@ -404,6 +404,8 @@ the inbox entry (`shared.inbox`) is written in the same transaction, so a repeat
   a `TenantSuspended` published while an older one was running is not delivered.
 - **Start order.** The service serves without the broker. A stream that does not exist yet (its owner starts later), a
   refused connection or a consumer that cannot be made is logged and tried again every five seconds.
+- **A vanished stream or consumer.** The reading ends, and the consumer is made again as at the start. It then reads the
+  stream from its first message once more, and the inbox turns away what was handled before.
 - **A refused consumer.** While the broker refuses a consumer that has not read since the start (its settings clash with
   what the broker holds), the Pod is not ready, so a rollout stops there and the version before goes on. A broker that
   is away or busy, a missing stream and a consumer that has read before do not count. Until the first attempt of every

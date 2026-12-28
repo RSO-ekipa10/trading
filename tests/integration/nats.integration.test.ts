@@ -576,6 +576,26 @@ describe("the message handlers on the consumers", () => {
   });
   const ackFloor = async (stream: string): Promise<number> => (await jsm.consumers.info(stream, "trading")).ack_floor.stream_seq;
 
+  it("change nothing when a consumer that vanished under a message is made again and reads the whole stream once more", async () => {
+    await jsm.streams.add({ name: "PAYMENTS", subjects: ["chance.payments.>"] });
+    const core = await createCore();
+    const results: PaymentEventResult[] = [];
+    const record = {
+      execute: async (notice: PaymentEventNotice): Promise<PaymentEventResult> => {
+        const result = await core.useCases.recordPaymentEvent.execute(notice);
+        // Gone before the next message is asked for, so nobody answers that request.
+        if (results.push(result) === 1) await jsm.consumers.delete("PAYMENTS", "trading");
+        return result;
+      },
+    };
+    wire(PAYMENTS_CONSUMER, (data) => handlePaymentMessage(data, record, logger));
+    await send(`chance.payments.DepositSucceeded.${TENANT_A}`, cloudEvent(DEPOSIT_SUCCEEDED_TYPE, 60, TENANT_A, { depositId: eventId(61), userId: TRADER, amount: 25, currency: "EUR", succeededAt: "2026-11-01T10:00:00.000Z" }));
+    await until(() => results.length === 2);
+
+    expect(results).toEqual(["credited", "duplicate"]);
+    expect((await core.useCases.getPortfolio.execute({ actor: trader() })).balanceMicro).toBe(25 * CREDIT);
+  });
+
   it("hand TenantCreated to the provisioning use case", async () => {
     await jsm.streams.add({ name: "TENANTS", subjects: ["chance.tenants.>"] });
     const notices: TenantCreatedNotice[] = [];
