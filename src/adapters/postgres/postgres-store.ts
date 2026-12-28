@@ -118,6 +118,11 @@ function outboxOver(db: Db): OutboxRepository {
       const unsent = await db.query<OutboxColumns>("SELECT * FROM shared.outbox WHERE published_at IS NULL ORDER BY seq LIMIT $1", [max]);
       return unsent.rows.map(outboxRowOf);
     },
+    async oldestWaiting() {
+      // The first in the order of writing, which the index finds at once however many wait behind it.
+      const { rows } = await db.query<{ created_at: Date }>("SELECT created_at FROM shared.outbox WHERE published_at IS NULL ORDER BY seq LIMIT 1");
+      return rows[0]?.created_at ?? null;
+    },
     async markPublished(id, when) {
       await db.query("UPDATE shared.outbox SET published_at = $2 WHERE id = $1", [id, when]);
     },

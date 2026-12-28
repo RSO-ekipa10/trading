@@ -480,6 +480,7 @@ platform (prom-client 15).
 | `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `trading_trades_total` | counter | `kind` |
 | `trading_orders_refused_total` | counter | `kind`, `reason`, `market_status` |
+| `outbox_oldest_event_age_seconds` | gauge | none |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` |
 | `db_pool_waiting_clients` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
@@ -505,6 +506,10 @@ platform (prom-client 15).
   `market_not_open` and the refusal is about the status, else `none`. A trade that ended with `503 database_unavailable`
   is in neither counter, because it may have been executed; it is in the HTTP series. A request refused before the use case runs (no
   token, not a trader, a body the schema rejects) is only in the HTTP series.
+- `outbox_oldest_event_age_seconds` says whether the events get out: how long the first unpublished one has waited, 0 or
+  below a second as a rule. While it grows, the other services hear nothing of trades, settlements and refunds. The
+  database is asked at every scrape, also while the relay hangs; when it does not answer within a second, the series is
+  missing from that scrape and the others are there. Every Pod reports the same outbox.
 - The two pool series are read at every scrape and exist only with a database.
 
 In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the container port `metrics` and the Pod annotations

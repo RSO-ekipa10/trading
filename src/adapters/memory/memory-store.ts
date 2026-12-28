@@ -118,6 +118,7 @@ function sharedRepositories(access: Access): SharedRepositories {
             .slice(0, limit)
             .map((row) => structuredClone(row)),
         ),
+      oldestWaiting: () => run(() => data().outbox.find((row) => row.publishedAt === null)?.createdAt ?? null),
       markPublished: (id, at) =>
         run(() => {
           const row = outboxRow(id);

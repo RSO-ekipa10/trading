@@ -2,6 +2,7 @@ import type { JWTVerifyGetKey } from "jose";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
+import { registerOutboxAge } from "./adapters/metrics/outbox-age.js";
 import { countTrades } from "./adapters/metrics/trading-metrics.js";
 import { MARKETS_CONSUMER, PAYMENTS_CONSUMER, TENANTS_CONSUMER, JetStreamConsumer } from "./adapters/nats/jetstream-consumer.js";
 import type { ConsumerSpec, JetStreamConsumerOptions } from "./adapters/nats/jetstream-consumer.js";
@@ -188,6 +189,7 @@ async function main(): Promise<void> {
 
   // One registry for both applications; the service calls of the internal port have no tenant label.
   const metrics = createMetrics({ tenantOf: tenantOfRequest, version: config.version, pool: pool ?? undefined });
+  registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });
 
   const events = { recordMarketEvent: new RecordMarketEvent(deps), recordPaymentEvent: new RecordPaymentEvent(deps), provisionTenant: new ProvisionTenant(deps), changeTenantStatus: new ChangeTenantStatus(deps) };
   const consumers = natsConsumers(config.natsUrl, store, events, logger);

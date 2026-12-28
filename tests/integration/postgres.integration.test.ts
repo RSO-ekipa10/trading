@@ -1025,6 +1025,7 @@ describe("the shared repositories", () => {
   it("outbox: reads in the order of writing whatever created_at says, then marks, fails and purges", async () => {
     await runMigrations(pool, logger);
     await pool.query("DELETE FROM shared.outbox");
+    expect(await store.repositories.outbox.oldestWaiting()).toBeNull();
     const ids = [1, 2, 3].map((n) => `00000000-0000-7000-8000-00000000b00${String(n)}`);
     await store.transaction(async (r) => {
       // The newest created_at is written first: the batch follows the order of writing, not the stamped time.
@@ -1036,7 +1037,9 @@ describe("the shared repositories", () => {
     const batch = await store.repositories.outbox.claimBatch(2);
     expect(batch.map((row) => row.id)).toEqual([ids[0], ids[1]]);
     expect(batch[0]).toMatchObject({ aggregateId: "agg-1", type: "si.chance.trading.TradeExecuted.v1", publishedAt: null, attempts: 0, lastError: null });
+    expect(await store.repositories.outbox.oldestWaiting()).toEqual(batch[0]?.createdAt);
     await store.repositories.outbox.markPublished(ids[0] as string, now);
+    expect(await store.repositories.outbox.oldestWaiting()).toEqual(batch[1]?.createdAt);
     await store.repositories.outbox.markFailed(ids[1] as string, "x".repeat(3000));
 
     const next = await store.repositories.outbox.claimBatch(10);

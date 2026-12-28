@@ -17,6 +17,10 @@ describe("the metrics in src/main.ts", () => {
     expect(main).toMatch(/useCases: countTrades\( \{ [^}]*placeOrder: new PlaceOrder\(.*?sellShares: new SellShares\(.*?\}, metrics\.registry, \),/);
   });
 
+  it("tell the age of the oldest event that waits in the store's outbox", () => {
+    expect(main).toContain("registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });");
+  });
+
   it("are served on METRICS_PORT before the public port listens, and closed after the APIs", () => {
     const listener = main.indexOf("startMetricsServer(metrics.registry, { port: config.metricsPort })");
     expect(listener).toBeGreaterThan(-1);
