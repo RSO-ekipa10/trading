@@ -95,6 +95,24 @@ describe("a database that goes silent", () => {
   });
 });
 
+describe("a connection that the server ends in the moment it opens", () => {
+  it("does not end the process, though its caller does not listen yet, and the next one is a new connection", async () => {
+    const database = new FakePostgres();
+    const pool = createPool(await database.start(), 1);
+
+    const client = await pool.connect();
+    const lost = new Error("Connection terminated unexpectedly");
+    // Without a listener an emitter throws the error, which ends the process.
+    expect(client.emit("error", lost)).toBe(true);
+    client.release(lost);
+
+    await new PostgresStore(pool).ping();
+    expect(database.parameters).toHaveLength(2);
+    await pool.end();
+    await database.stop();
+  });
+});
+
 describe("what ends the work on a connection", () => {
   const SILENCE = new Error("Query read timeout");
   function recorder(answer: (sql: string) => Promise<unknown> = () => Promise.resolve({ rows: [] })) {

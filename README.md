@@ -318,8 +318,9 @@ every query that comes after it, those of the version still serving included; it
   older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
   takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is
   told to try again (`503`, gRPC `UNAVAILABLE`).
-- **Connections.** Every connection checked out of the pool has an error listener while it is out, and one that failed
-  is destroyed instead of returned, so a database that drops a connection costs a request and never the process.
+- **Connections.** Every connection of the pool has an error listener from the moment it opens, and one that failed while
+  it was checked out is destroyed instead of returned, so a database that drops a connection costs a request and never
+  the process.
 - **Limits.** The database ends a statement after 5 seconds, a wait for a row lock included. When it says nothing at all
   (it hangs, or the network is gone), the service gives up a second later and closes the connection. A transaction
   nobody goes on with ends after 10 seconds. The caller gets `database_unavailable`. A file of the migrations may take 5

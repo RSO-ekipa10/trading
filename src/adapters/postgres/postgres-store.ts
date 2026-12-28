@@ -827,5 +827,8 @@ export function createPool(connectionString: string, max: number, logger: Logger
     idle_in_transaction_session_timeout: 2 * STATEMENT_TIMEOUT_MS,
   });
   pool.on("error", (error) => logger.warn({ err: error }, "An idle database connection failed"));
+  // A server that ends a connection in the moment it opens: the pool has taken its own listener off by then, and
+  // withClient's is not on yet. The next statement fails, and the pool drops the connection.
+  pool.on("connect", (client) => client.on("error", () => undefined));
   return pool;
 }
