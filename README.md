@@ -181,7 +181,7 @@ between the answer is `409 stale_sequence`, so the bot reads the book first.
 |---|---|---|
 | `POST /v1/internal/market-funding` | `markets` | `201` funded, `200` for a repeat, `409 insufficient_credits` or `market_closed`, `422` for a market funded before with other values, `400` |
 | `POST /v1/internal/debits` | `payments` | `200` debited, `409 insufficient_credits`, `422` for a withdrawal id used with other values or for another tenant, `400` |
-| `GET /v1/internal/markets?status=open&limit=&cursor=` | `market-maker` | The open markets of every tenant, by tenant id and then market id; cursor paging, 100 by default and at most 500 |
+| `GET /v1/internal/markets?status=open&limit=&cursor=` | `market-maker` | The open markets of every tenant, by tenant id and then market id; cursor paging, 100 by default and at most 500. A tenant whose schema cannot be read is left out, with an error in the log |
 | `GET /v1/internal/markets/{marketId}/bot-book` | `market-maker` | The bot account's holdings, its resting offers, `tradeSequence`, `offersPricedOnSequence` and `maxOffersPerSide` (the `MAX_OFFERS_PER_SIDE` in force, so the bot quotes no more levels than trading accepts) |
 | `PUT /v1/internal/markets/{marketId}/bot-orders` | `market-maker` | Replaces the bot's offers, `{basedOnSequence, offers}`. `409 stale_sequence` after a trade (read the book again), `409 market_not_open` (stop quoting), `409 insufficient_holdings`, `400` for an invalid book or `crossed_offers` |
 
@@ -299,6 +299,10 @@ every query that comes after it, those of the version still serving included; it
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind. A
   funding or a debit whose tenant could not be set up in time is answered with `database_unavailable`.
+- **A removed tenant.** The registry is read at every use of a tenant, so one that an operator removed while the service
+  runs is `503 tenant_not_ready` in every Pod. An event that was handled before and is read again does not bring it back,
+  since the inbox still knows it. A new event or a call of a trusted service that names it does set it up again, empty and
+  active: nothing here tells it from a tenant whose `TenantCreated` is still on its way.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
   older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
   takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is
@@ -368,7 +372,8 @@ if and only if they do. The relay in the service reads the outbox and publishes 
   tries again until older messages have passed the max age.
 - **Retention.** The stream is created, or brought to its size and `STREAM_MAX_AGE_DAYS`, on every connection (a shorter
   age deletes older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
-  and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay.
+  and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay. Each of the
+  three deletions fails on its own, with a warning in the log, and the others still run.
 
 Without `NATS_URL` (a local run) the events are logged and not kept.
 

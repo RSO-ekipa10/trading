@@ -34,11 +34,13 @@ let nc: NatsConnection;
 let jsm: JetStreamManager;
 let js: JetStreamClient;
 
+const MONITOR_PORT = 8222;
+
 /** A broker with an empty disk, on the given port of this machine or on any. */
 async function startBroker(port?: number): Promise<StartedTestContainer> {
   return new GenericContainer("nats:2.15.2-alpine")
-    .withCommand(["-js"])
-    .withExposedPorts(port === undefined ? 4222 : { container: 4222, host: port })
+    .withCommand(["-js", "-m", String(MONITOR_PORT)])
+    .withExposedPorts(port === undefined ? 4222 : { container: 4222, host: port }, MONITOR_PORT)
     .withWaitStrategy(Wait.forLogMessage(/Server is ready/))
     .start();
 }
@@ -46,7 +48,7 @@ async function startBroker(port?: number): Promise<StartedTestContainer> {
 beforeAll(async () => {
   broker = await startBroker();
   url = `nats://${broker.getHost()}:${String(broker.getMappedPort(4222))}`;
-  nc = await connect({ servers: url });
+  nc = await connect({ servers: url, waitOnFirstConnect: true });
   jsm = await jetstreamManager(nc);
   js = jetstream(nc);
 }, 180_000);
@@ -62,6 +64,13 @@ async function until(condition: () => boolean | Promise<boolean>, timeoutMs = 10
     if (Date.now() > deadline) throw new Error("until: the condition did not hold in time");
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+/** How many clients of that name the broker has. */
+async function openConnections(name: string): Promise<number> {
+  const answer = await fetch(`http://${broker.getHost()}:${String(broker.getMappedPort(MONITOR_PORT))}/connz`);
+  const { connections } = (await answer.json()) as { connections: { name?: string }[] };
+  return connections.filter((connection) => connection.name === name).length;
 }
 
 async function dropStream(name: string): Promise<void> {
@@ -157,20 +166,37 @@ describe("NatsEventPublisher", () => {
     expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(1);
   });
 
-  it("lets no late refusal of the old connection close the new one", async () => {
-    await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(30)), eventId(30));
+  it("lets no late refusal of the old connection give up the new one", async () => {
+    const attempt = (n: number): Promise<void> => publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(n)), eventId(n));
+    const old = await publisher.ready();
     await jsm.streams.delete(STREAM_NAME);
-    const ids = Array.from({ length: 20 }, (_, n) => eventId(31 + n));
+    // The first publish is refused by the broker, but learns of it only when the test lets it.
+    const publish = old.js.publish.bind(old.js);
+    let refused!: () => void;
+    let release!: () => void;
+    const wasRefused = new Promise<void>((resolve) => (refused = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    old.js.publish = async (...args) => {
+      old.js.publish = publish;
+      try {
+        return await publish(...args);
+      } catch (error) {
+        refused();
+        await released;
+        throw error;
+      }
+    };
+    const late = expect(attempt(30)).rejects.toMatchObject({ name: "JetStreamNotEnabled" });
+    await wasRefused;
+    await expect(attempt(31)).rejects.toThrow();
+    await attempt(31);
 
-    await Promise.all(
-      ids.map(async (id) => {
-        const attempt = (): Promise<void> => publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(id), id);
-        await expect(attempt()).rejects.toThrow();
-        await attempt();
-      }),
-    );
+    release();
+    await late;
+    await attempt(32);
 
-    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(ids.length);
+    expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(2);
+    await until(async () => (await openConnections("trading")) === 1);
   });
 
   it("refuses a publish while the broker cannot be reached, so the row stays in the outbox", async () => {
@@ -546,9 +572,9 @@ describe("a broker that comes back empty", () => {
     const consumer = new JetStreamConsumer({ logger, url: address, spec: MARKETS_CONSUMER, handle: handler.handle, park: () => Promise.reject(new Error("not expected")), reconnectDelayMs: 50 });
     const written = (id: string) => store.repositories.outbox.add({ id, aggregateId: MARKET_1, subject: natsSubject("MarketFunded", TENANT_A), type: eventType("MarketFunded"), payload: fundedEvent(id), createdAt: clock.now() });
     const allSent = (): boolean => store.snapshot().outbox.every((row) => row.publishedAt !== null);
-    /** What the markets service does with its own stream. */
+    /** What the markets service does with its own stream. The port may open a moment after the broker says it is ready. */
     const announce = async (body: string): Promise<void> => {
-      const markets = await connect({ servers: address });
+      const markets = await connect({ servers: address, waitOnFirstConnect: true });
       await (await jetstreamManager(markets)).streams.add({ name: "MARKETS", subjects: ["chance.markets.>"] });
       await jetstream(markets).publish(`chance.markets.MarketClosed.${TENANT_A}`, new TextEncoder().encode(body));
       await markets.close();

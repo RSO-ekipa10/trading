@@ -20,10 +20,13 @@ import type { MarketState } from "../../src/domain/market-state.js";
 import type { Offer } from "../../src/domain/order-book.js";
 import { TENANT_CREATED_TYPE, TENANT_SUSPENDED_TYPE, tenantSchemaIdentifier, tenantSchemaName } from "../../src/domain/tenant.js";
 import { ChangeTenantStatus } from "../../src/usecases/change-tenant-status.js";
-import { LedgerConflict } from "../../src/usecases/errors.js";
+import { LedgerConflict, TenantNotReady } from "../../src/usecases/errors.js";
+import { GetPortfolio } from "../../src/usecases/get-portfolio.js";
 import type { OutboxMessage, TenantStore } from "../../src/usecases/ports.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
-import { RecordingLogger, TestClock } from "../support/fakes.js";
+import { RecordMarketEvent } from "../../src/usecases/record-market-event.js";
+import { RecordPaymentEvent } from "../../src/usecases/record-payment-event.js";
+import { RecordingLogger, TestClock, actor } from "../support/fakes.js";
 
 // Needs a Docker daemon (npm run test:integration); "npm test" leaves this folder out. One PostgreSQL 18 container serves
 // the file and every test that writes rows uses a tenant, so a schema, of its own: tests never see each other's data.
@@ -99,6 +102,14 @@ const violationIn = (tenant: string, sql: string, params: unknown[] = []): Promi
 
 const tenantStore = (tenant: string): Promise<TenantStore> => store.ensureTenant(tenant, now);
 
+/** As an operator removes an organization: in one transaction, the schema and every shared row that names it. */
+const removeTenant = (tenant: string): Promise<unknown> =>
+  withClient(pool, (client) =>
+    client.query(`BEGIN; DROP SCHEMA ${tenantSchemaIdentifier(tenant)} CASCADE;
+      DELETE FROM shared.withdrawal_directory WHERE tenant_id = '${tenant}'; DELETE FROM shared.market_directory WHERE tenant_id = '${tenant}';
+      DELETE FROM shared.tenant_registry WHERE tenant_id = '${tenant}'; COMMIT`),
+  );
+
 const columnsOf = async (schema: string, table: string): Promise<string[]> =>
   (await pool.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position", [schema, table])).rows.map(
     (row) => row.column_name,
@@ -136,23 +147,23 @@ const message = (id: string, seq: number, aggregateId = "agg-1"): OutboxMessage 
 describe("shared migrations", () => {
   it("create the shared tables, record each file with its checksum and apply nothing on a second run", async () => {
     const first = await runMigrations(pool, logger);
-    expect(first).toEqual({ shared: ["001_init.sql", "002_tenant_status.sql", "003_outbox_traceparent.sql"], tenants: {} });
+    expect(first).toEqual({ shared: ["001_init.sql", "002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"], tenants: {} });
     expect(await tablesOf("shared")).toEqual(["inbox", "market_directory", "outbox", "parked_events", "schema_migrations", "tenant_registry", "withdrawal_directory"]);
 
     expect(await runMigrations(pool, logger)).toEqual({ shared: [], tenants: {} });
     const recorded = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations");
-    expect(recorded.rows).toHaveLength(3);
+    expect(recorded.rows).toHaveLength(4);
     expect(recorded.rows[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("add the tenant status to a registry that holds tenants already: each is active at version 0", async () => {
     const before = await foldersWith("before-status");
-    for (const file of ["002_tenant_status.sql", "003_outbox_traceparent.sql"]) await rm(join(fileURLToPath(before.shared), file));
+    for (const file of ["002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"]) await rm(join(fileURLToPath(before.shared), file));
     await pool.query("DROP SCHEMA shared CASCADE");
     await runMigrations(pool, logger, before);
     await pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [tenantId(94), tenantSchemaName(tenantId(94)), now]);
 
-    expect((await runMigrations(pool, logger)).shared).toEqual(["002_tenant_status.sql", "003_outbox_traceparent.sql"]);
+    expect((await runMigrations(pool, logger)).shared).toEqual(["002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"]);
 
     const row = await pool.query("SELECT status, status_version FROM shared.tenant_registry WHERE tenant_id = $1", [tenantId(94)]);
     expect(row.rows).toEqual([{ status: "active", status_version: 0 }]);
@@ -161,7 +172,7 @@ describe("shared migrations", () => {
 
   it("add the trace to an outbox that has rows already, and an earlier version can go on writing", async () => {
     const before = await foldersWith("before-traceparent");
-    await rm(join(fileURLToPath(before.shared), "003_outbox_traceparent.sql"));
+    for (const file of ["003_outbox_traceparent.sql", "004_outbox_published_index.sql"]) await rm(join(fileURLToPath(before.shared), file));
     await pool.query("DROP SCHEMA shared CASCADE");
     await runMigrations(pool, logger, before);
     const writeAsBefore = (id: string) =>
@@ -169,7 +180,7 @@ describe("shared migrations", () => {
     const ids = ["00000000-0000-7000-8000-00000000e001", "00000000-0000-7000-8000-00000000e002"];
     await writeAsBefore(ids[0] as string);
 
-    expect((await runMigrations(pool, logger)).shared).toEqual(["003_outbox_traceparent.sql"]);
+    expect((await runMigrations(pool, logger)).shared).toEqual(["003_outbox_traceparent.sql", "004_outbox_published_index.sql"]);
     await writeAsBefore(ids[1] as string);
 
     const rows = await store.repositories.outbox.claimBatch(10);
@@ -1095,6 +1106,18 @@ describe("the shared repositories", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM shared.outbox WHERE published_at IS NULL")).rows[0]).toEqual({ n: 0 });
   });
 
+  it("outbox: finds the rows to purge through an index, not by reading the table", async () => {
+    await runMigrations(pool, logger);
+    await pool.query(`INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at, published_at)
+      SELECT gen_random_uuid(), 'indexed', 's', 't', '{}', $1, $1 FROM generate_series(1, 5000)`, [now]);
+    await pool.query("ANALYZE shared.outbox");
+
+    const plan = await pool.query<{ "QUERY PLAN": string }>("EXPLAIN SELECT ctid FROM shared.outbox WHERE published_at IS NOT NULL AND published_at < $1 LIMIT 1000", [new Date(now.getTime() - 86_400_000)]);
+
+    expect(plan.rows.map((row) => row["QUERY PLAN"]).join("\n")).toContain("outbox_published_idx");
+    await pool.query("DELETE FROM shared.outbox WHERE aggregate_id = 'indexed'");
+  });
+
   it("inbox: records an event once per consumer and purges the old entries", async () => {
     await runMigrations(pool, logger);
     const entry = (consumer: string, eventId: string, processedAt = now) => ({ consumer, eventId, eventType: "T", processedAt });
@@ -1177,8 +1200,8 @@ describe("the shared repositories", () => {
     const row = await pool.query("SELECT status, status_version FROM shared.tenant_registry WHERE tenant_id = $1", [tenant]);
     expect(row.rows).toEqual([{ status: "active", status_version: 3 }]);
     await expect(tenants.applyStatus(tenantId(55), "suspended", 1)).rejects.toThrow("is not registered");
-    expect(await tenants.isSuspended(tenantId(55))).toBe(false);
-    expect(await tenants.isSuspended("not-a-tenant")).toBe(false);
+    expect(await tenants.isSuspended(tenantId(55))).toBeNull();
+    expect(await tenants.isSuspended("not-a-tenant")).toBeNull();
   });
 
   it("ChangeTenantStatus: a suspension that arrives before TenantCreated registers the tenant with its schema, and the later TenantCreated keeps the status", async () => {
@@ -1189,7 +1212,7 @@ describe("the shared repositories", () => {
 
     expect(await changeStatus.execute(notice)).toBe("applied");
     expect(await changeStatus.execute(notice)).toBe("duplicate");
-    expect(await store.forTenant(tenant)).not.toBeNull();
+    expect(await store.forTenant(tenant)).toMatchObject({ suspended: true });
     expect(await store.repositories.tenants.isSuspended(tenant)).toBe(true);
 
     await new ProvisionTenant({ store, clock: new TestClock(), logger }).execute({ eventId: "created-ev-1", eventType: TENANT_CREATED_TYPE, tenantId: tenant, correlationId: null });
@@ -1209,5 +1232,47 @@ describe("the shared repositories", () => {
     const listed = await store.repositories.tenants.list();
     expect([...listed].sort()).toEqual(listed);
     await expect(store.ensureTenant("junk", now)).rejects.toThrow();
+  });
+
+  it("forgets a tenant that was removed: not ready while it is gone, and its schema brought up to date when it is back", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(57);
+    const folders = await foldersWith("after-removal", { "901_marker.sql": "CREATE TABLE after_removal_marker (id integer PRIMARY KEY);" });
+    const running = new PostgresStore(pool, logger, folders);
+    await running.ensureTenant(tenant, now);
+    const portfolio = () => new GetPortfolio({ store: running, clock: new TestClock(), logger, ids: { newId: () => "unused" } }).execute({ actor: actor("user-1", "trader", tenant) });
+    expect(await portfolio()).toMatchObject({ balanceMicro: 0 });
+    await running.repositories.marketDirectory.register(marketId(570), tenant, now);
+
+    await removeTenant(tenant);
+
+    await expect(portfolio()).rejects.toBeInstanceOf(TenantNotReady);
+
+    // A Pod of the version before, without the newest file, sets it up again.
+    await tenantStore(tenant);
+    expect(await portfolio()).toMatchObject({ balanceMicro: 0 });
+    expect(await tablesOf(tenantSchemaName(tenant))).toContain("after_removal_marker");
+  });
+
+  it("leaves a removed tenant gone when events that were handled before are read again, of every stream", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(58);
+    let made = 0;
+    const deps = { store, clock: new TestClock(), logger, ids: { newId: () => marketId(5800 + (made += 1)) } };
+    const about = (eventId: string, eventType: string) => ({ eventId, eventType, tenantId: tenant, correlationId: null });
+    const facts = { marketId: marketId(580), version: 1, question: "Will it rain?", closeTime: new Date(deps.clock.now().getTime() + 86_400_000), startingPriceMicro: 500_000, creatorId: "creator-1", openedAt: deps.clock.now() };
+    const deliver = async () => [
+      await new ProvisionTenant(deps).execute(about("gone-1", TENANT_CREATED_TYPE)),
+      await new RecordMarketEvent(deps).execute({ ...about("gone-2", "market-opened"), kind: "market_opened", facts, fundingAmount: 100 }),
+      await new RecordPaymentEvent(deps).execute({ ...about("gone-3", "deposit"), kind: "deposit_succeeded", depositId: marketId(581), userId: "user-1", amount: 5 }),
+      await new ChangeTenantStatus(deps).execute({ ...about("gone-4", TENANT_SUSPENDED_TYPE), status: "suspended", statusVersion: 1 }),
+    ];
+    expect(await deliver()).toEqual(["provisioned", "applied", "credited", "applied"]);
+    await removeTenant(tenant);
+
+    expect(await deliver()).toEqual(["duplicate", "duplicate", "duplicate", "duplicate"]);
+
+    expect(await store.forTenant(tenant)).toBeNull();
+    expect(await tablesOf(tenantSchemaName(tenant))).toEqual([]);
   });
 });

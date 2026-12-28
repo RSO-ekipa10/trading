@@ -6,7 +6,7 @@ import { withdrawalRefundedEvent } from "../domain/events.js";
 import { emptyUserAccount, parseStreamId, userStreamId } from "../domain/ledger.js";
 import { guardDomain } from "./errors.js";
 import type { RecordedLedgerEvent, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { PAYMENT_EVENTS_CONSUMER, eventContext, eventMeta, outboxMessage, withConflictRetry } from "./support.js";
+import { PAYMENT_EVENTS_CONSUMER, eventContext, eventMeta, outboxMessage, tenantOfEvent, withConflictRetry } from "./support.js";
 import type { PaymentEventResult, RecordPaymentEventUseCase } from "./use-cases.js";
 
 type DepositNotice = Extract<PaymentEventNotice, { kind: "deposit_succeeded" }>;
@@ -27,9 +27,9 @@ export class RecordPaymentEvent implements RecordPaymentEventUseCase {
   constructor(private readonly deps: UseCaseDeps) {}
 
   async execute(notice: PaymentEventNotice): Promise<PaymentEventResult> {
-    const tenant = await this.deps.store.ensureTenant(notice.tenantId, this.deps.clock.now());
+    const tenant = await tenantOfEvent(this.deps.store, PAYMENT_EVENTS_CONSUMER, notice, this.deps.clock.now());
 
-    const result = await withConflictRetry(() => tenant.transaction((repositories) => this.handle(repositories, notice)));
+    const result = tenant === null ? "duplicate" : await withConflictRetry(() => tenant.transaction((repositories) => this.handle(repositories, notice)));
 
     const { tenantId, eventId, kind, userId, correlationId } = notice;
     this.deps.logger.info({ tenantId, eventId, kind, result, userId, correlationId }, "Payment event processed");

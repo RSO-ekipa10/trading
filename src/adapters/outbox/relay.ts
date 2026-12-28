@@ -96,7 +96,7 @@ export class OutboxRelay {
   /**
    * Deletes what is past its retention, unless the last attempt was less than the purge interval ago (the first call
    * always runs). Returns the number of outbox rows deleted. A failed attempt counts too, so a database that is down is
-   * not asked again at every poll; the steps run in turn and an earlier one stands when a later one throws.
+   * not asked again at every poll. Each step fails on its own, with a warning, and the others still run.
    */
   async purgeIfDue(): Promise<number> {
     const { store, clock, logger } = this.options;
@@ -104,12 +104,25 @@ export class OutboxRelay {
     if (this.lastPurgeAt !== null && now - this.lastPurgeAt < this.purgeGapMs) return 0;
     this.lastPurgeAt = now;
 
-    const rows = await store.repositories.outbox.purgePublished(new Date(now - this.options.streamMaxAgeMs));
-    if (rows > 0) logger.info({ purged: rows }, "Deleted published events from the outbox");
-    const entries = await store.repositories.inbox.purge(new Date(now - this.keepInboxMs));
-    if (entries > 0) logger.info({ purged: entries }, "Deleted old entries of the inbox");
-    await this.purgeOrderKeys(new Date(now - this.keepOrderKeysMs));
+    let rows = 0;
+    await this.purgeStep("published events", async () => {
+      rows = await store.repositories.outbox.purgePublished(new Date(now - this.options.streamMaxAgeMs));
+      if (rows > 0) logger.info({ purged: rows }, "Deleted published events from the outbox");
+    });
+    await this.purgeStep("inbox entries", async () => {
+      const entries = await store.repositories.inbox.purge(new Date(now - this.keepInboxMs));
+      if (entries > 0) logger.info({ purged: entries }, "Deleted old entries of the inbox");
+    });
+    await this.purgeStep("order keys", () => this.purgeOrderKeys(new Date(now - this.keepOrderKeysMs)));
     return rows;
+  }
+
+  private async purgeStep(what: string, step: () => Promise<void>): Promise<void> {
+    try {
+      await step();
+    } catch (error) {
+      this.options.logger.warn({ err: error }, `The outbox relay could not delete old ${what}`);
+    }
   }
 
   /** One tenant that cannot be reached is logged and skipped; it does not hold back the others. */
@@ -144,7 +157,7 @@ export class OutboxRelay {
   private async poll(): Promise<void> {
     while (!this.stopping) {
       const wait = await this.pollOnce();
-      if (!this.stopping) await this.purgeQuietly();
+      if (!this.stopping) await this.purgeIfDue();
       if (wait > 0 && !this.stopping) await this.nap(wait);
     }
   }
@@ -162,14 +175,6 @@ export class OutboxRelay {
     this.failureStreak = 0;
     // A full batch means there is probably more.
     return result.published >= this.batch ? 0 : this.options.pollMs;
-  }
-
-  private async purgeQuietly(): Promise<void> {
-    try {
-      await this.purgeIfDue();
-    } catch (error) {
-      this.options.logger.warn({ err: error }, "The outbox relay could not delete old published events, inbox entries or order keys");
-    }
   }
 
   /** Doubles the wait with every failure in a row, up to the cap, with jitter between half and all of it. */

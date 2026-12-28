@@ -105,6 +105,8 @@ describe("the startup probe", () => {
     const period = Number(/periodSeconds: (\d+)/.exec(startup)?.[1]);
     const worstCaseMs = MIGRATION_ATTEMPTS * (CONNECT_TIMEOUT_MS + MIGRATION_LOCK_WAIT_MS + 1000 + MIGRATION_PAUSE_MS);
     expect(threshold * period * 1000).toBeGreaterThan(worstCaseMs);
+    const deadline = Number(/^ {2}progressDeadlineSeconds: (\d+)\r?$/m.exec(chartFile("helm/templates/deployment.yaml"))?.[1]);
+    expect(deadline).toBeGreaterThan(threshold * period);
   });
 });
 

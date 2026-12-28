@@ -77,10 +77,10 @@ describe("tenants", () => {
     expect(store.snapshot().tenantStatuses).toEqual({ [TENANT_A]: { status: "active", statusVersion: 4 } });
   });
 
-  it("refuses a status for a tenant that is not registered, and calls an unknown tenant not suspended", async () => {
+  it("refuses a status for a tenant that is not registered, and has no answer whether an unknown tenant is suspended", async () => {
     const { tenants } = new MemoryStore().repositories;
     await expect(tenants.applyStatus(TENANT_B, "suspended", 1)).rejects.toThrow("is not registered");
-    expect(await tenants.isSuspended(TENANT_B)).toBe(false);
+    expect(await tenants.isSuspended(TENANT_B)).toBeNull();
   });
 
   it("registers an unknown tenant when asked to ensure it", async () => {

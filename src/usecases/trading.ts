@@ -39,10 +39,8 @@ export async function executeTrade<Placed extends { result: { tradeId: string };
 ): Promise<Placed> {
   const tenant = await deps.store.forTenant(actor.tenantId);
   if (tenant === null) throw new TenantNotReady();
-  // Read here, not in the transaction: the shared repositories are not part of the tenant's.
-  const suspended = await deps.store.repositories.tenants.isSuspended(actor.tenantId);
 
-  const placed = await withConflictRetry(() => tenant.transaction((repositories) => trade(repositories, suspended)));
+  const placed = await withConflictRetry(() => tenant.transaction((repositories) => trade(repositories, tenant.suspended)));
 
   const fields = { tenantId: actor.tenantId, marketId, tradeId: placed.result.tradeId, correlationId: actor.correlationId };
   deps.logger.info(fields, placed.replayed ? messages.replayed : messages.executed);

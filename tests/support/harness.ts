@@ -179,7 +179,7 @@ export function callInternal(h: Harness, method: Method, url: string, options: I
  */
 export function loseNextCommit(core: Core): void {
   const { store } = core;
-  const losing = (tenant: TenantStore): TenantStore => ({
+  const losing = <Found extends TenantStore>(tenant: Found): Found => ({
     ...tenant,
     transaction: async (body) => {
       await tenant.transaction(body);

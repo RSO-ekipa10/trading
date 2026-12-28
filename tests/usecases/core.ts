@@ -301,7 +301,7 @@ export function wrapRepositories(store: Store, wrap: (repositories: TenantReposi
     ensureTenant: async (tenantId, when) => wrapTenant(await store.ensureTenant(tenantId, when)),
     forTenant: async (tenantId) => {
       const tenant = await store.forTenant(tenantId);
-      return tenant === null ? null : wrapTenant(tenant);
+      return tenant === null ? null : { ...wrapTenant(tenant), suspended: tenant.suspended };
     },
   };
 }

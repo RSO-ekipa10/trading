@@ -237,8 +237,11 @@ describe("a debit whose commit got no answer", () => {
     expect(await balance()).toBe(before - 5 * CREDIT);
   });
 
-  it("is answered the same way when the tenant's schema did not get a lock in time", async () => {
-    const ensureTenant = vi.spyOn(h.core.store, "ensureTenant").mockRejectedValueOnce(new MigrationLockTimeout("nothing of it was kept"));
+  it.each([
+    ["a schema that did not get a lock in time", new MigrationLockTimeout("nothing of it was kept")],
+    ["a deadlock", Object.assign(new Error("deadlock detected"), { code: "40P01" })],
+  ])("is answered the same way after %s", async (_case, failure) => {
+    const ensureTenant = vi.spyOn(h.core.store, "ensureTenant").mockRejectedValueOnce(failure);
     cleanups.push(() => ensureTenant.mockRestore());
 
     const answer = await debit(request(32, 5));
