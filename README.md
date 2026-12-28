@@ -363,8 +363,11 @@ if and only if they do. The relay in the service reads the outbox and publishes 
 - **Broker down.** The service starts and serves without NATS: the connection is made on first use and again after a
   failure, and the events wait in the outbox. A stream that is gone (a broker that came back with an empty disk) is made
   again: the publish that finds nobody gives the connection up, and the next try opens one.
-- **Retention.** The stream is created, or brought to `STREAM_MAX_AGE_DAYS`, on every connection (a shorter age deletes
-  older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
+- **Size.** The stream holds at most 384 MiB, which the broker sets aside from its store of 1 GiB, so a flood of trades
+  takes no room from the other services. A full stream refuses new messages: the events wait in the outbox, and the relay
+  tries again until older messages have passed the max age.
+- **Retention.** The stream is created, or brought to its size and `STREAM_MAX_AGE_DAYS`, on every connection (a shorter
+  age deletes older messages). Once an hour the relay deletes published rows older than that, inbox entries older than it plus a day,
   and the idempotency keys of orders older than seven days in every tenant; funding and debit keys stay.
 
 Without `NATS_URL` (a local run) the events are logged and not kept.

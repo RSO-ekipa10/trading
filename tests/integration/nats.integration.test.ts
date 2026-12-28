@@ -106,11 +106,11 @@ describe("NatsEventPublisher", () => {
     await publisher.close();
   });
 
-  it("makes the stream TRADING on first use: its subjects, file storage and the configured max age", async () => {
+  it("makes the stream TRADING on first use: its subjects, file storage, the configured max age and a size limit that refuses new messages", async () => {
     await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(1)), eventId(1));
 
     const { config } = await jsm.streams.info(STREAM_NAME);
-    expect(config).toMatchObject({ name: "TRADING", subjects: ["chance.trading.>"], storage: "file", max_age: nanos(MAX_AGE_MS) });
+    expect(config).toMatchObject({ name: "TRADING", subjects: ["chance.trading.>"], storage: "file", max_age: nanos(MAX_AGE_MS), max_bytes: 402_653_184, discard: "new" });
   });
 
   it("stores the event as JSON under its subject with the event id as message id, and drops a repeated id", async () => {
@@ -130,7 +130,7 @@ describe("NatsEventPublisher", () => {
     await jsm.streams.add({ name: STREAM_NAME, subjects: ["chance.trading.>"], max_age: nanos(1000) });
 
     await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(4)), eventId(4));
-    expect((await jsm.streams.info(STREAM_NAME)).config.max_age).toBe(nanos(MAX_AGE_MS));
+    expect((await jsm.streams.info(STREAM_NAME)).config).toMatchObject({ max_age: nanos(MAX_AGE_MS), max_bytes: 402_653_184, discard: "new" });
 
     await publisher.close();
     await publisher.publish(natsSubject("MarketFunded", TENANT_A), fundedEvent(eventId(5)), eventId(5));
@@ -252,6 +252,34 @@ describe("OutboxRelay through NatsEventPublisher", () => {
 
     expect(await new OutboxRelay({ store, publisher, clock, logger, pollMs: 5, streamMaxAgeMs: MAX_AGE_MS }).runOnce()).toEqual({ published: 1, failed: false });
     expect((await jsm.streams.info(STREAM_NAME)).state.messages).toBe(1);
+  });
+});
+
+describe("OutboxRelay and a full stream", () => {
+  it("keeps the event as unsent, however often it is refused, and sends it once there is room", async () => {
+    await dropStream(STREAM_NAME);
+    const store = new MemoryStore();
+    const clock = new TestClock();
+    const publisher = new NatsEventPublisher(url, new RecordingLogger(), MAX_AGE_MS);
+    const relay = new OutboxRelay({ store, publisher, clock, logger: new RecordingLogger(), pollMs: 5, streamMaxAgeMs: MAX_AGE_MS });
+    try {
+      await publisher.ready();
+      await jsm.streams.update(STREAM_NAME, { max_bytes: 1000 });
+      for (const id of [eventId(210), eventId(211)]) {
+        await store.repositories.outbox.add({ id, aggregateId: MARKET_1, subject: natsSubject("MarketFunded", TENANT_A), type: eventType("MarketFunded"), payload: fundedEvent(id), createdAt: clock.now() });
+      }
+
+      expect(await relay.runOnce()).toEqual({ published: 1, failed: true });
+      // More often than the deliveries after which a consumed event is parked.
+      for (let n = 0; n < 24; n += 1) expect(await relay.runOnce()).toEqual({ published: 0, failed: true });
+      const waiting = store.snapshot().outbox.find((row) => row.id === eventId(211));
+      expect(waiting).toMatchObject({ publishedAt: null, attempts: 25, lastError: "maximum bytes exceeded" });
+
+      await jsm.streams.purge(STREAM_NAME);
+      expect(await relay.runOnce()).toEqual({ published: 1, failed: false });
+    } finally {
+      await publisher.close();
+    }
   });
 });
 
