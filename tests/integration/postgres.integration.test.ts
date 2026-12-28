@@ -20,10 +20,11 @@ import type { MarketState } from "../../src/domain/market-state.js";
 import type { Offer } from "../../src/domain/order-book.js";
 import { TENANT_CREATED_TYPE, TENANT_SUSPENDED_TYPE, tenantSchemaIdentifier, tenantSchemaName } from "../../src/domain/tenant.js";
 import { ChangeTenantStatus } from "../../src/usecases/change-tenant-status.js";
-import { LedgerConflict } from "../../src/usecases/errors.js";
+import { LedgerConflict, TenantNotReady } from "../../src/usecases/errors.js";
+import { GetPortfolio } from "../../src/usecases/get-portfolio.js";
 import type { OutboxMessage, TenantStore } from "../../src/usecases/ports.js";
 import { ProvisionTenant } from "../../src/usecases/provision-tenant.js";
-import { RecordingLogger, TestClock } from "../support/fakes.js";
+import { RecordingLogger, TestClock, actor } from "../support/fakes.js";
 
 // Needs a Docker daemon (npm run test:integration); "npm test" leaves this folder out. One PostgreSQL 18 container serves
 // the file and every test that writes rows uses a tenant, so a schema, of its own: tests never see each other's data.
@@ -1189,8 +1190,8 @@ describe("the shared repositories", () => {
     const row = await pool.query("SELECT status, status_version FROM shared.tenant_registry WHERE tenant_id = $1", [tenant]);
     expect(row.rows).toEqual([{ status: "active", status_version: 3 }]);
     await expect(tenants.applyStatus(tenantId(55), "suspended", 1)).rejects.toThrow("is not registered");
-    expect(await tenants.isSuspended(tenantId(55))).toBe(false);
-    expect(await tenants.isSuspended("not-a-tenant")).toBe(false);
+    expect(await tenants.isSuspended(tenantId(55))).toBeNull();
+    expect(await tenants.isSuspended("not-a-tenant")).toBeNull();
   });
 
   it("ChangeTenantStatus: a suspension that arrives before TenantCreated registers the tenant with its schema, and the later TenantCreated keeps the status", async () => {
@@ -1201,7 +1202,7 @@ describe("the shared repositories", () => {
 
     expect(await changeStatus.execute(notice)).toBe("applied");
     expect(await changeStatus.execute(notice)).toBe("duplicate");
-    expect(await store.forTenant(tenant)).not.toBeNull();
+    expect(await store.forTenant(tenant)).toMatchObject({ suspended: true });
     expect(await store.repositories.tenants.isSuspended(tenant)).toBe(true);
 
     await new ProvisionTenant({ store, clock: new TestClock(), logger }).execute({ eventId: "created-ev-1", eventType: TENANT_CREATED_TYPE, tenantId: tenant, correlationId: null });
@@ -1221,5 +1222,30 @@ describe("the shared repositories", () => {
     const listed = await store.repositories.tenants.list();
     expect([...listed].sort()).toEqual(listed);
     await expect(store.ensureTenant("junk", now)).rejects.toThrow();
+  });
+
+  it("forgets a tenant that was removed: not ready while it is gone, and its schema brought up to date when it is back", async () => {
+    await runMigrations(pool, logger);
+    const tenant = tenantId(57);
+    const folders = await foldersWith("after-removal", { "901_marker.sql": "CREATE TABLE after_removal_marker (id integer PRIMARY KEY);" });
+    const running = new PostgresStore(pool, logger, folders);
+    await running.ensureTenant(tenant, now);
+    const portfolio = () => new GetPortfolio({ store: running, clock: new TestClock(), logger, ids: { newId: () => "unused" } }).execute({ actor: actor("user-1", "trader", tenant) });
+    expect(await portfolio()).toMatchObject({ balanceMicro: 0 });
+    await running.repositories.marketDirectory.register(marketId(570), tenant, now);
+
+    // As an operator removes an organization: in one transaction, the schema and every shared row that names it.
+    await withClient(pool, (client) =>
+      client.query(`BEGIN; DROP SCHEMA ${tenantSchemaIdentifier(tenant)} CASCADE;
+        DELETE FROM shared.withdrawal_directory WHERE tenant_id = '${tenant}'; DELETE FROM shared.market_directory WHERE tenant_id = '${tenant}';
+        DELETE FROM shared.tenant_registry WHERE tenant_id = '${tenant}'; COMMIT`),
+    );
+
+    await expect(portfolio()).rejects.toBeInstanceOf(TenantNotReady);
+
+    // A Pod of the version before, without the newest file, sets it up again.
+    await tenantStore(tenant);
+    expect(await portfolio()).toMatchObject({ balanceMicro: 0 });
+    expect(await tablesOf(tenantSchemaName(tenant))).toContain("after_removal_marker");
   });
 });

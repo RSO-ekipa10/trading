@@ -128,8 +128,8 @@ export interface TenantRegistry {
    * active at version 0.
    */
   applyStatus(tenantId: string, status: TenantStatus, statusVersion: number): Promise<boolean>;
-  /** True while the tenant is suspended. A tenant that is not registered is not suspended. */
-  isSuspended(tenantId: string): Promise<boolean>;
+  /** Whether the tenant is suspended; null for one that is not registered. */
+  isSuspended(tenantId: string): Promise<boolean | null>;
 }
 
 /**
@@ -325,11 +325,19 @@ export interface TenantStore {
   readonly repositories: TenantRepositories;
 }
 
+/** A tenant found in the registry, with its status as it was at that moment. */
+export interface RegisteredTenant extends TenantStore {
+  readonly suspended: boolean;
+}
+
 export interface Store {
   readonly repositories: SharedRepositories;
   transaction<T>(body: (repositories: SharedRepositories) => Promise<T>): Promise<T>;
-  /** The tenant's store, or null while the tenant is not registered (the caller answers "not ready"). */
-  forTenant(tenantId: string): Promise<TenantStore | null>;
+  /**
+   * The tenant's store, or null while the tenant is not registered (the caller answers "not ready"). The registry is read
+   * at every call, since an operator can remove a tenant while the service runs.
+   */
+  forTenant(tenantId: string): Promise<RegisteredTenant | null>;
   /**
    * The tenant's store, provisioning the tenant first when it is unknown. Only for tenant ids that come from services
    * we trust, never from a user's token.

@@ -299,6 +299,9 @@ every query that comes after it, those of the version still serving included; it
 - **A new tenant** (`TenantCreated`, or the first call of a trusted service that names it) gets its schema, its tables
   and its registry row in one transaction under the same lock; if the transaction fails, no schema is left behind. A
   funding or a debit whose tenant could not be set up in time is answered with `database_unavailable`.
+- **A removed tenant.** The registry is read at every use of a tenant, so one that an operator removed while the service
+  runs is `503 tenant_not_ready` in every Pod. An event or a call of a trusted service that names it later sets it up again,
+  empty and active: nothing here tells it from a tenant whose `TenantCreated` is still on its way.
 - **On first use** a process also brings the schema of a tenant it has not touched yet up to date, because a Pod of an
   older version may have provisioned that tenant during a rollout. It reads the schema's `schema_migrations` first and
   takes the migration lock only for a schema that is behind. When a missing file does not get its lock, the caller is

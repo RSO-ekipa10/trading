@@ -11,7 +11,7 @@ import type { AccountKind, AccountState, Holding, LedgerEvent, LedgerEventType }
 import type { CloudEvent } from "../../domain/events.js";
 import type { AccountRepository, BotOrderBook, BotOrderRepository, IdempotencyRepository, InboxRepository, LedgerRepository, MarketDirectory } from "../../usecases/ports.js";
 import type { MarketStateRepository, OutboxRepository, TenantRegistry, WithdrawalDirectory } from "../../usecases/ports.js";
-import type { Logger, OutboxRow, ParkedEvent, ParkedEventRepository, RecordedLedgerEvent, SharedRepositories, Store, TenantRepositories, TenantStore } from "../../usecases/ports.js";
+import type { Logger, OutboxRow, ParkedEvent, ParkedEventRepository, RecordedLedgerEvent, RegisteredTenant, SharedRepositories, Store, TenantRepositories, TenantStore } from "../../usecases/ports.js";
 import { currentTraceparent } from "../tracing/events.js";
 import { inTransaction, thenUnlock, withClient } from "./connection.js";
 import { MIGRATIONS_DIRS, MigrationLockTimeout, provisionTenantSchema, upgradeTenantSchema } from "./migrate.js";
@@ -222,9 +222,10 @@ function registryOver(db: Db, inTransaction: boolean, logger: Logger, folders: M
       return false;
     },
     async isSuspended(tenantId) {
-      if (!isTenantId(tenantId)) return false;
+      if (!isTenantId(tenantId)) return null;
       const found = await db.query<{ status: string }>("SELECT status FROM shared.tenant_registry WHERE tenant_id = $1", [tenantId.toLowerCase()]);
-      return found.rows[0]?.status === "suspended";
+      const row = found.rows[0];
+      return row === undefined ? null : row.status === "suspended";
     },
   };
   return registry;
@@ -685,11 +686,10 @@ function deadlockAsConflict(error: unknown): unknown {
 
 export class PostgresStore implements Store {
   readonly repositories: SharedRepositories;
-  /** A registration is never undone, so a tenant found once is not looked up again. */
-  private readonly registered = new Set<string>();
   /**
    * Tenants whose schema this process has brought up to date, by the check that is running or has finished: during a
-   * rollout an older Pod may provision a tenant and leave its schema behind this version's files.
+   * rollout an older Pod may provision a tenant and leave its schema behind this version's files. A tenant that is no
+   * longer registered was removed, and is checked anew should it come back.
    */
   private readonly upToDate = new Map<string, Promise<void>>();
 
@@ -742,15 +742,16 @@ export class PostgresStore implements Store {
     return check;
   }
 
-  async forTenant(tenantId: string): Promise<TenantStore | null> {
+  async forTenant(tenantId: string): Promise<RegisteredTenant | null> {
     if (!isTenantId(tenantId)) return null;
     const id = tenantId.toLowerCase();
-    if (!this.registered.has(id)) {
-      if (!(await this.repositories.tenants.isRegistered(id))) return null;
-      this.registered.add(id);
+    const suspended = await this.repositories.tenants.isSuspended(id);
+    if (suspended === null) {
+      this.upToDate.delete(id);
+      return null;
     }
     await this.ensureUpToDate(id);
-    return this.tenantStore(id);
+    return { ...this.tenantStore(id), suspended };
   }
 
   async ensureTenant(tenantId: string, when: Date): Promise<TenantStore> {
@@ -759,7 +760,6 @@ export class PostgresStore implements Store {
     if (known !== null) return known;
     // The work TenantCreated does: schema, migrations and registry row, under the migration lock.
     await this.inTransaction((client) => provisionTenantSchema(client, id, when, this.logger, this.folders));
-    this.registered.add(id);
     this.upToDate.set(id, Promise.resolve());
     return this.tenantStore(id);
   }

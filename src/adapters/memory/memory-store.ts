@@ -32,6 +32,7 @@ import type {
   Store,
   TenantRepositories,
   TenantStore,
+  RegisteredTenant,
 } from "../../usecases/ports.js";
 import { currentTraceparent } from "../tracing/events.js";
 
@@ -181,7 +182,7 @@ function sharedRepositories(access: Access): SharedRepositories {
           world.tenantStatuses[tenantId] = { status, statusVersion };
           return true;
         }),
-      isSuspended: (tenantId) => run(() => data().tenantStatuses[tenantId.toLowerCase()]?.status === "suspended"),
+      isSuspended: (tenantId) => run(() => (data().tenants.includes(tenantId.toLowerCase()) ? data().tenantStatuses[tenantId.toLowerCase()]?.status === "suspended" : null)),
     },
     marketDirectory: {
       register: (marketId, tenantId) =>
@@ -585,7 +586,7 @@ export class MemoryStore implements Store {
     return this.inTransaction((access) => work(sharedRepositories(access)));
   }
 
-  async forTenant(tenantId: string): Promise<TenantStore | null> {
+  async forTenant(tenantId: string): Promise<RegisteredTenant | null> {
     const found = await this.inQueue((): "known" | "created" | "unknown" => {
       if (this.world.tenants.includes(tenantId)) return "known";
       if (!this.autoProvision) return "unknown";
@@ -594,7 +595,7 @@ export class MemoryStore implements Store {
     });
     if (found === "unknown") return null;
     if (found === "created") this.logger?.info({ tenantId }, "Tenant provisioned on first use");
-    return this.storeOf(tenantId);
+    return { ...this.storeOf(tenantId), suspended: (await this.repositories.tenants.isSuspended(tenantId)) === true };
   }
 
   /** The time is for the registry row of a real database; the memory registry keeps none. */
