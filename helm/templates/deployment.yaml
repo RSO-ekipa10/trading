@@ -10,6 +10,8 @@ metadata:
     {{- include "trading.labels" . | nindent 4 }}
   name: {{ $fullname }}
 spec:
+  # Longer than the startup probe waits (660 s): the default of 600 s would call a rollout failed that may still succeed.
+  progressDeadlineSeconds: 780
   strategy:
     type: RollingUpdate
     rollingUpdate:
