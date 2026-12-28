@@ -1,4 +1,3 @@
-import { createRemoteJWKSet } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
@@ -49,10 +48,9 @@ import { buildPublicApp } from "./web/public-app.js";
 import { tenantOfRequest } from "./web/auth.js";
 import type { AuthOptions } from "./web/auth.js";
 import type { ServiceAuthOptions } from "./web/service-auth.js";
+import { signingKeys } from "./web/signing-keys.js";
 
 // Composition root: the only place that knows the concrete store, clock and web applications.
-
-const JWKS_TIMEOUT_MS = 3000;
 
 /** The configuration, or the process ends with the list of problems. */
 function readConfigOrExit(): Config {
@@ -182,8 +180,10 @@ async function main(): Promise<void> {
   // The public port listens before the migrations run, so the probes can answer 503 meanwhile.
   let started = false;
 
-  // Both ports trust the same issuer and keys, so they share one key set and its cache.
-  const getKey = createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: JWKS_TIMEOUT_MS });
+  // Both HTTP ports and gRPC trust the same issuer and keys, so they share one key set and its cache.
+  const getKey = signingKeys(new URL(config.auth.jwksUrl), {
+    onStale: (error) => logger.warn({ err: error }, "The signing keys cannot be fetched; the last ones stay in use for up to an hour"),
+  });
 
   // One registry for both applications; the service calls of the internal port have no tenant label.
   const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });

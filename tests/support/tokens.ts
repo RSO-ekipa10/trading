@@ -1,5 +1,5 @@
-import { SignJWT, generateKeyPair } from "jose";
-import type { JWTVerifyGetKey } from "jose";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import type { JWK, JWTVerifyGetKey } from "jose";
 
 export const KEY_ID = "test-key";
 export const ISSUER = "http://localhost:8081/realms/test";
@@ -60,6 +60,9 @@ export async function createTestKeys() {
     return jwt.sign(key);
   };
 
+  /** What the identity provider publishes: the trusted key as a key set. */
+  const jwks = async (): Promise<{ keys: JWK[] }> => ({ keys: [{ ...(await exportJWK(trusted.publicKey)), alg: "RS256", use: "sig", kid: KEY_ID }] });
+
   /** `signWithStrangerKey` makes a token with a key the service does not trust. */
-  return { getKey, sign: signWith(trusted.privateKey), signWithStrangerKey: signWith(stranger.privateKey) };
+  return { getKey, jwks, sign: signWith(trusted.privateKey), signWithStrangerKey: signWith(stranger.privateKey) };
 }

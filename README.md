@@ -138,8 +138,8 @@ from the request.
   so the key can be used again once the cause is gone.
 - `403 tenant_suspended` on an order or a sale: the organization is suspended (see "Suspended organizations").
 - `422 idempotency_key_reused`: the same key with another body. A key belongs to its user.
-- `503` with `Retry-After`: the request may simply be repeated. The signing keys cannot be fetched
-  (`identity_provider_unavailable`), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
+- `503` with `Retry-After`: the request may simply be repeated. The token's signing key is not at hand and cannot be fetched
+  (`identity_provider_unavailable`; keys once fetched stay in use for an hour while the identity provider is away), the tenant is still being set up here (`tenant_not_ready`), the ledger kept
   changing under the request (`concurrent_update`), trading is paused (`orders_paused`, runtime key `ORDERS_ENABLED`) or
   the database is out of reach or too busy (`database_unavailable`). After the last one an order or a sale may have been
   executed, because the answer to its commit can be what got lost: the repeat with the same `Idempotency-Key` gets the
