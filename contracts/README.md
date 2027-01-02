@@ -42,9 +42,9 @@ repository alone. They are byte copies of the `main` branch of their repository 
 | Copy | Origin | SHA-256 |
 |---|---|---|
 | `external/markets-trading-market-funding.openapi.yaml` | `markets`, `contracts/outgoing/trading-market-funding.openapi.yaml` | `6c937d068e10f15c52624d72f52408be40535a3f5306c74fd4e73aaf96861415` |
-| `external/payments-trading-debit.openapi.yaml` | `payments`, `contracts/trading-debit.openapi.yaml` | `370a9ab969581bd1e102a6376d7352f5a7f26a117c4c824025cd1c118f4d9fdb` |
-| `external/payments-asyncapi.yaml` | `payments`, `contracts/asyncapi.yaml` | `10e5ad19d87402ae5e76b39baf8a4d7fed527758f2e774c2130db3152b4a59ea` |
-| `external/tenants-asyncapi.yaml` | `tenants`, `contracts/asyncapi.yaml` | `6322c5d38f51cc21a485ec9508228761d7d9af036b89bc4d047fedbadeb4d54e` |
+| `external/payments-trading-debit.openapi.yaml` | `payments`, `contracts/trading-debit.openapi.yaml` | `330ea7c7dcf78da21eaee5a87d1e6bda415fc0c9118e60b19cc8543be0aad1db` |
+| `external/payments-asyncapi.yaml` | `payments`, `contracts/asyncapi.yaml` | `688bbc3b39399f18d20361aca079994f29260312be15ee42a4f5a466e0002717` |
+| `external/tenants-asyncapi.yaml` | `tenants`, `contracts/asyncapi.yaml` | `d5e9d6bc9482f7ecde16c7949cef1b2572d3d6e256aa951fcf02e204e18fe33b` |
 
 To refresh a copy, download the file again, for example
 `gh api -H "Accept: application/vnd.github.raw" repos/RSO-ekipa10/payments/contents/contracts/trading-debit.openapi.yaml`,
