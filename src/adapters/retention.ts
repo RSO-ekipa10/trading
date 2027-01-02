@@ -1,7 +1,7 @@
+import { DAY_MS } from "../usecases/support.js";
+
 // STREAM_MAX_AGE_DAYS is the one setting behind every retention in the service. main.ts turns it into milliseconds once
 // and gives that number to the stream (as its max age) and to the relay (for its purges), so they cannot disagree.
-
-export const DAY_MS = 86_400_000;
 
 /** A month by default, so that a service started late still finds the older events. The chart's schema repeats the bounds. */
 export const STREAM_AGE_DAYS = { min: 1, default: 30, max: 365 } as const;

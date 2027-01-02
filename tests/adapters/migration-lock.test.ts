@@ -94,7 +94,7 @@ describe("a run over all tenants", () => {
   }
   const run = async (pool: Parameters<typeof runMigrations>[0], signal?: AbortSignal) => {
     const logger = new RecordingLogger();
-    const outcome = await runMigrations(pool, logger, MIGRATIONS_DIRS, signal).then((report) => Object.keys(report.tenants), (error: unknown) => error);
+    const outcome = await runMigrations(pool, logger, { signal }).then((report) => Object.keys(report.tenants), (error: unknown) => error);
     const applied = logger.lines.filter(({ message }) => message === "Applied a migration").map(({ fields }) => (fields as { schema: string }).schema);
     return { outcome, logger, migrated: [...new Set(applied)] };
   };
@@ -114,7 +114,7 @@ describe("a run over all tenants", () => {
   it("reports a schema that is gone once for all the runs that share the report, and again when it is lost anew", async () => {
     const logger = new RecordingLogger();
     const missing = new MissingSchemas(logger);
-    const runWith = (gone?: string) => runMigrations(databaseWith({ gone }).pool, logger, MIGRATIONS_DIRS, undefined, missing);
+    const runWith = (gone?: string) => runMigrations(databaseWith({ gone }).pool, logger, { missing });
     const reported = () => logger.lines.filter(({ level }) => level === "error").map(({ fields }) => fields);
 
     await runWith("tenant_b");

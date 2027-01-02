@@ -6,7 +6,7 @@ import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
-import { DAY_MS } from "../../src/adapters/retention.js";
+import { DAY_MS } from "../../src/usecases/support.js";
 import { randomIds, systemClock } from "../../src/adapters/system.js";
 import { traceDatabase } from "../../src/adapters/tracing/database.js";
 import { inSpan } from "../../src/adapters/tracing/span.js";

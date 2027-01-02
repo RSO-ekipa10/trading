@@ -3,10 +3,10 @@ import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import type { RelayOptions } from "../../src/adapters/outbox/relay.js";
-import { DAY_MS, inboxRetentionFor, streamMaxAgeMs } from "../../src/adapters/retention.js";
+import { inboxRetentionFor, streamMaxAgeMs } from "../../src/adapters/retention.js";
 import type { CloudEvent } from "../../src/domain/events.js";
 import type { Store } from "../../src/usecases/ports.js";
-import { DEBIT_SCOPE, FUNDING_SCOPE, ORDER_KEY_RETENTION_MS, orderScope } from "../../src/usecases/support.js";
+import { DAY_MS, DEBIT_SCOPE, FUNDING_SCOPE, ORDER_KEY_RETENTION_MS, orderScope } from "../../src/usecases/support.js";
 import { RecordingLogger, TENANT_A, TENANT_B, TestClock } from "../support/fakes.js";
 
 const MAX_AGE_DAYS = 7;

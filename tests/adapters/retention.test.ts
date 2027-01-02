@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DAY_MS, INBOX_MARGIN_MS, STREAM_AGE_DAYS, inboxRetentionFor, streamMaxAgeMs } from "../../src/adapters/retention.js";
+import { INBOX_MARGIN_MS, STREAM_AGE_DAYS, inboxRetentionFor, streamMaxAgeMs } from "../../src/adapters/retention.js";
+import { DAY_MS } from "../../src/usecases/support.js";
 
 describe("retention", () => {
   it("accepts a stream age of 1 to 365 days and defaults to 30", () => {

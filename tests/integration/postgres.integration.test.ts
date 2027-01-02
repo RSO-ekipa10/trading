@@ -160,7 +160,7 @@ describe("shared migrations", () => {
     const before = await foldersWith("before-status");
     for (const file of ["002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"]) await rm(join(fileURLToPath(before.shared), file));
     await pool.query("DROP SCHEMA shared CASCADE");
-    await runMigrations(pool, logger, before);
+    await runMigrations(pool, logger, { folders: before });
     await pool.query("INSERT INTO shared.tenant_registry (tenant_id, schema_name, created_at) VALUES ($1, $2, $3)", [tenantId(94), tenantSchemaName(tenantId(94)), now]);
 
     expect((await runMigrations(pool, logger)).shared).toEqual(["002_tenant_status.sql", "003_outbox_traceparent.sql", "004_outbox_published_index.sql"]);
@@ -174,7 +174,7 @@ describe("shared migrations", () => {
     const before = await foldersWith("before-traceparent");
     for (const file of ["003_outbox_traceparent.sql", "004_outbox_published_index.sql"]) await rm(join(fileURLToPath(before.shared), file));
     await pool.query("DROP SCHEMA shared CASCADE");
-    await runMigrations(pool, logger, before);
+    await runMigrations(pool, logger, { folders: before });
     const writeAsBefore = (id: string) =>
       pool.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, 'a', 's', 't', '{}', $2)", [id, now]);
     const ids = ["00000000-0000-7000-8000-00000000e001", "00000000-0000-7000-8000-00000000e002"];
@@ -220,7 +220,7 @@ describe("shared migrations", () => {
     const folders = await foldersWith("changed");
     await writeFile(join(fileURLToPath(folders.shared), "001_init.sql"), "-- edited after it was applied\nSELECT 1;\n");
 
-    await expect(runMigrations(pool, logger, folders)).rejects.toThrow("Migration 001_init.sql of schema shared was changed after it was applied");
+    await expect(runMigrations(pool, logger, { folders })).rejects.toThrow("Migration 001_init.sql of schema shared was changed after it was applied");
 
     // The session lock is gone: another session takes it at once.
     const probe = await pool.query<{ got: boolean }>("SELECT pg_try_advisory_lock(737001) AS got");
@@ -270,14 +270,14 @@ describe("tenant migrations", () => {
       "1000_fill_column.sql": "UPDATE accounts SET note = 'filled'; CREATE INDEX accounts_note_idx ON accounts (note);",
     });
 
-    const report = await runMigrations(pool, logger, folders);
+    const report = await runMigrations(pool, logger, { folders });
     expect(report.shared).toEqual([]);
     expect(report.tenants[tenantSchemaName(tenant)]).toEqual(["999_extra_column.sql", "1000_fill_column.sql"]);
     expect(await columnsOf(tenantSchemaName(tenant), "accounts")).toContain("note");
-    expect(await runMigrations(pool, logger, folders)).toEqual({ shared: [], tenants: {} });
+    expect(await runMigrations(pool, logger, { folders })).toEqual({ shared: [], tenants: {} });
 
     await writeFile(join(fileURLToPath(folders.tenant), "999_extra_column.sql"), "ALTER TABLE accounts ADD COLUMN note text; -- edited");
-    await expect(runMigrations(pool, logger, folders)).rejects.toThrow(/^Migration 999_extra_column\.sql of schema tenant_[0-9a-f]{32} was changed after it was applied$/);
+    await expect(runMigrations(pool, logger, { folders })).rejects.toThrow(/^Migration 999_extra_column\.sql of schema tenant_[0-9a-f]{32} was changed after it was applied$/);
   });
 
   it("bring a registered schema up to date when a process first uses it, once per process", async () => {
@@ -321,7 +321,7 @@ describe("tenant migrations", () => {
     await pool.query(`DROP SCHEMA ${tenantSchemaIdentifier(gone)} CASCADE`);
     const folders = await foldersWith("gone", { "900_after_loss.sql": "CREATE TABLE after_loss (id integer PRIMARY KEY);" });
 
-    const report = await runMigrations(pool, logger, folders);
+    const report = await runMigrations(pool, logger, { folders });
 
     expect(report.tenants[tenantSchemaName(other)]).toEqual(["900_after_loss.sql"]);
     expect(await tablesOf(tenantSchemaName(gone))).toEqual([]);
@@ -371,7 +371,7 @@ describe("a migration that needs a table in use", () => {
       await busy.query("BEGIN");
       await busy.query(`SELECT count(*) FROM ${accounts}`);
 
-      await expect(runMigrations(pool, logger, folders)).rejects.toThrow(/^Migration 900_add_remark\.sql of schema tenant_[0-9a-f]{32} did not get a lock within 2000 ms/);
+      await expect(runMigrations(pool, logger, { folders })).rejects.toThrow(/^Migration 900_add_remark\.sql of schema tenant_[0-9a-f]{32} did not get a lock within 2000 ms/);
       expect(await columnsOf(schema, "accounts")).not.toContain("remark");
       // Nothing waits for the table any more, so a new query is answered while that transaction is still open.
       expect((await pool.query(`SELECT count(*) FROM ${accounts}`)).rowCount).toBe(1);
@@ -380,7 +380,7 @@ describe("a migration that needs a table in use", () => {
       busy.release();
     }
 
-    expect((await runMigrations(pool, logger, folders)).tenants[schema]).toEqual(["900_add_remark.sql"]);
+    expect((await runMigrations(pool, logger, { folders })).tenants[schema]).toEqual(["900_add_remark.sql"]);
   });
 });
 
