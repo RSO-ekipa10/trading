@@ -18,6 +18,8 @@ describe("databaseUnavailable", () => {
     ["a server that starts", failing("the database system is starting up", "57P03")],
     ["a server without a free connection", failing("sorry, too many clients already", "53300")],
     ["a transaction ended to resolve a deadlock", failing("deadlock detected", "40P01")],
+    ["a database that is being replaced and lets nobody in", failing('database "x" is not currently accepting connections', "55000")],
+    ["a database that has another name for a moment", failing('database "x" does not exist', "3D000")],
     ["any connection exception", failing("connection failure", "08006")],
     ["nobody listening", failing("connect ECONNREFUSED 127.0.0.1:5432", "ECONNREFUSED")],
     ["a name that does not resolve", failing("getaddrinfo ENOTFOUND postgres", "ENOTFOUND")],
