@@ -9,7 +9,7 @@ import type { ConsumerSpec, JetStreamConsumerOptions } from "./adapters/nats/jet
 import { handleMarketMessage, handlePaymentMessage, handleTenantMessage } from "./adapters/nats/message-handlers.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
-import { MIGRATIONS_DIRS, runMigrations } from "./adapters/postgres/migrate.js";
+import { runMigrations } from "./adapters/postgres/migrate.js";
 import { MissingSchemas } from "./adapters/postgres/missing-schemas.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { SchemaRecheck } from "./adapters/postgres/schema-recheck.js";
@@ -241,9 +241,9 @@ async function main(): Promise<void> {
   if (pool !== null) {
     // Shared by all the runs, so that a lost schema is reported once and not at each of them.
     const missing = new MissingSchemas(logger);
-    await migrateWhenReachable({ migrate: () => runMigrations(pool, logger, MIGRATIONS_DIRS, undefined, missing), logger });
+    await migrateWhenReachable({ migrate: () => runMigrations(pool, logger, { missing }), logger });
     // On the service's own pool, because the database role has no connection to spare while two Pods run.
-    recheck = new SchemaRecheck((signal) => runMigrations(pool, logger, MIGRATIONS_DIRS, signal, missing), logger);
+    recheck = new SchemaRecheck((signal) => runMigrations(pool, logger, { signal, missing }), logger);
     recheck.start();
   }
   await grantSeedCredits(config, store, new GrantCredits(deps), logger);

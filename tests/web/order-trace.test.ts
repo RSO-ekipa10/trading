@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { NatsEventPublisher, STREAM_NAME } from "../../src/adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
-import { DAY_MS } from "../../src/adapters/retention.js";
+import { DAY_MS } from "../../src/usecases/support.js";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../../src/adapters/tracing/tracing.js";
 import { tenantOfRequest } from "../../src/web/auth.js";

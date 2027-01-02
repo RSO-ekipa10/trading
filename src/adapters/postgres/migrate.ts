@@ -55,7 +55,10 @@ type Db = Pick<pg.PoolClient, "query">;
 
 type MigrationFile = { version: string; sql: string; checksum: string };
 
-export type MigrationReport = {
+/** What a run may do differently: other scripts, an end before the last tenant, a report that several runs share. */
+export type MigrationOptions = { folders?: MigrationFolders; signal?: AbortSignal; missing?: MissingSchemas };
+
+type MigrationReport = {
   /** Files this run applied to `shared`. */
   shared: string[];
   /** Files this run applied, by tenant schema; schemas that were up to date are left out. */
@@ -169,9 +172,7 @@ async function hasEveryFile(db: Db, schema: string, files: readonly MigrationFil
 export async function runMigrations(
   pool: pg.Pool,
   logger: Logger,
-  folders: MigrationFolders = MIGRATIONS_DIRS,
-  signal?: AbortSignal,
-  missing = new MissingSchemas(logger),
+  { folders = MIGRATIONS_DIRS, signal, missing = new MissingSchemas(logger) }: MigrationOptions = {},
 ): Promise<MigrationReport> {
   const sharedFiles = await readMigrationFiles(folders.shared);
   const tenantFiles = await readMigrationFiles(folders.tenant);

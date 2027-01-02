@@ -8,13 +8,11 @@ import type { Offer } from "../domain/order-book.js";
 import type { StreamDecision } from "../domain/accounts.js";
 import { IdempotencyKeyReused, MarketNotOpen, NotFound, OrdersPaused, TenantNotReady, TenantSuspended, TooManyTrades, guardDomain } from "./errors.js";
 import type { Actor, BotOrderBook, RuleDeps, TenantRepositories, UseCaseDeps } from "./ports.js";
-import { eventContext, orderScope, outboxMessage, requestHash, userMeta, withConflictRetry } from "./support.js";
+import { DAY_MS, eventContext, orderScope, outboxMessage, requestHash, userMeta, withConflictRetry } from "./support.js";
 
 // What a buy and a sale share: what their quotes read, and for the trade itself the one transaction, its key, locks,
 // limits and writes. Lock order: the market row, the bot account, the trader's account, and close to the limit of the
 // organization its trade count.
-
-const DAY_MS = 86_400_000;
 
 /**
  * With at most this many trades left, the trades of an organization take turns. It is far more than run at once, which a

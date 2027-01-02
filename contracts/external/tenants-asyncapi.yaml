@@ -6,8 +6,10 @@ info:
     The integration events that the tenants service publishes to NATS JetStream. It consumes none itself.
 
     - Every message body is a whole CloudEvent 1.0 in structured JSON mode.
-    - Stream `TENANTS` holds the subjects `chance.tenants.>`, on file storage with limits retention; it keeps a message
-      30 days and drops a repeated `Nats-Msg-Id` within 2 minutes. That header carries the event `id`.
+    - Stream `TENANTS` holds the subjects `chance.tenants.>`, on file storage with limits retention, and drops a
+      repeated `Nats-Msg-Id` within 2 minutes. That header carries the event `id`.
+    - The stream keeps a message 30 days unless `STREAM_MAX_AGE_DAYS` says otherwise. Every service of the platform
+      sets the same value, so a consumer that starts later still finds the older events.
     - A message goes to the subject `chance.tenants.<Event>.<tenantId>`.
     - Delivery is at least once, and the events of one tenant arrive in the order they were written. A consumer drops
       repeats by the event `id`, takes the tenant from `tenantid` and ignores fields it does not know.
